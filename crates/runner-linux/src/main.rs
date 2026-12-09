@@ -15,7 +15,7 @@ use axum::routing::get;
 use runner::agent::Agent;
 use runner::hub::{EVENT_BACKLOG, Events, Hub};
 use runner::session::Session;
-use runner::tools::Toolbox;
+use runner::tools::{Tool, Toolbox};
 use runner::transport::Transport;
 use tokio::task::JoinError;
 
@@ -24,7 +24,7 @@ use platform::credentials::{Auth, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
-use tools::{ConfinedFolder, ReadTool};
+use tools::{ConfinedFolder, Journalctl, ReadTool, ServiceLogsTool};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -94,12 +94,25 @@ fn build_agent(hub: &'static Hub, auth: Auth, config: &Config) -> anyhow::Result
 }
 
 fn build_tools(runner: &RunnerConfig) -> anyhow::Result<Toolbox> {
+    let tools = [read_tool(runner)?, service_logs_tool(runner)];
+    Ok(Toolbox::new(tools.into_iter().flatten().collect()))
+}
+
+fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn Tool>>> {
     let Some(folder) = &runner.read_folder else {
-        return Ok(Toolbox::default());
+        return Ok(None);
     };
     tracing::info!(folder = %folder.display(), "the agent may read this folder");
-    let read = ReadTool::new(Arc::new(ConfinedFolder::open(folder)?));
-    Ok(Toolbox::new(vec![Box::new(read)]))
+    let folder = Arc::new(ConfinedFolder::open(folder)?);
+    Ok(Some(Box::new(ReadTool::new(folder))))
+}
+
+fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
+    if !runner.service_logs {
+        return None;
+    }
+    tracing::info!("the agent may read the logs of any service");
+    Some(Box::new(ServiceLogsTool::new(Arc::new(Journalctl::new()))))
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {

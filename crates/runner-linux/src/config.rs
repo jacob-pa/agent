@@ -15,6 +15,8 @@ pub struct RunnerConfig {
     pub listen: String,
     pub session_file: PathBuf,
     pub read_folder: Option<PathBuf>,
+    #[serde(default)]
+    pub service_logs: bool,
 }
 
 impl Config {
@@ -82,6 +84,17 @@ mod tests {
             Config::parse(&text).unwrap().runner.read_folder,
             Some(PathBuf::from("work"))
         );
+    }
+
+    #[test]
+    fn service_logs_are_off_by_default() {
+        assert!(!Config::parse(VALID).unwrap().runner.service_logs);
+    }
+
+    #[test]
+    fn service_logs_can_be_turned_on() {
+        let text = VALID.replace("[runner]", "[runner]\nservice_logs = true");
+        assert!(Config::parse(&text).unwrap().runner.service_logs);
     }
 
     #[test]

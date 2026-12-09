@@ -10,10 +10,10 @@ pub struct LineWindow {
     pub limit: usize,
 }
 
-struct Page {
-    lines: Vec<Vec<u8>>,
-    cut_short: bool,
-    more: bool,
+pub struct Page {
+    pub lines: Vec<Vec<u8>>,
+    pub cut_short: bool,
+    pub more: bool,
 }
 
 pub fn read_window(mut reader: impl BufRead, window: LineWindow) -> anyhow::Result<String> {
@@ -37,7 +37,7 @@ fn skip_lines(reader: &mut impl BufRead, count: usize) -> std::io::Result<usize>
     Ok(count)
 }
 
-fn collect_lines(reader: &mut impl BufRead, limit: usize) -> std::io::Result<Page> {
+pub fn collect_lines(reader: &mut impl BufRead, limit: usize) -> std::io::Result<Page> {
     let mut budget = MAX_OUTPUT_BYTES;
     let mut lines = Vec::new();
     while lines.len() < limit && budget > 0 {
@@ -81,7 +81,7 @@ fn render(offset: usize, page: &Page) -> String {
     output
 }
 
-fn text_of(line: &[u8]) -> String {
+pub fn text_of(line: &[u8]) -> String {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     String::from_utf8_lossy(line).into_owned()

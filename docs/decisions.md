@@ -66,11 +66,14 @@ Appending one message at a time is cheap and survives a crash: a partial last li
 
 ## Tools
 
-**The `read` tool is Linux only and lives in `runner-linux` (`src/tools/`).**
-It needs a file system, which the ESP32 lacks. It implements the core's `Tool` trait, so the agent loop is unchanged.
+**The `read` and `service_logs` tools are Linux only and live in `runner-linux` (`src/tools/`).**
+They need a file system or a journal, which the ESP32 lacks. Each implements the core's `Tool` trait, so the agent loop is unchanged. Each tool is off until `agent.toml` turns it on.
 
 **Each tool implements `Tool` (one spec, one `run`); the agent holds a `Toolbox`, a plain collection that finds a tool by name.**
 A tool then only knows about itself, and name lookup and the unknown-tool error live in one place. Each platform fills the toolbox with the tools it can offer; the ESP32 offers none.
+
+**`service_logs` runs `journalctl` rather than reading journal files itself.**
+journalctl already knows the journal format and enforces who may read what, so the agent sees no more than the runner's user could. The unit name is passed as one `--unit=` argument and restricted to systemd's unit-name characters, so it cannot become an option or a glob. To read from the end it runs `--reverse` and puts the lines back in time order, keeping indented continuation lines with their entry. Either way the runner stops reading after `limit` lines or 256 KiB and kills journalctl, so a large journal is never read whole.
 
 **A path is allowed if, once canonicalized, it lies inside the canonicalized folder.**
 The threat is the model asking for a path outside the folder, not someone changing the folder while it reads, so a plain `canonicalize` and prefix check is enough; races with symlinks or renames made by others are out of scope. Absolute paths and `..` steps that climb above the folder are refused from the text alone, before the disk is touched, so the agent can't probe whether files outside exist. Anything that is neither a regular file nor a folder is refused before it is opened, so a FIFO or device can't hang a read. The agent only sees relative paths and errors carry no absolute path, so it is never told where the folder is.

@@ -27,8 +27,11 @@ Answer the user's messages directly and concisely."""
 listen = "127.0.0.1:7801"
 session_file = "session.jsonl"
 # Linux only: lets the agent read files and list folders inside this folder, and nowhere else.
-# The agent is not told where the folder is. Leave it out to give the agent no tools.
+# The agent is not told where the folder is. Leave it out to give the agent no read tool.
 # read_folder = "workspace"
+# Linux only: lets the agent read the journal of any systemd service it names, as far as the
+# runner's user may read it. Off unless set.
+# service_logs = true
 
 [frontend]
 listen = "127.0.0.1:7800"

@@ -5,8 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, anyhow, bail};
 
 use super::folder::Folder;
-use super::lines::{LineWindow, read_window};
 use super::listing::read_listing;
+use crate::tools::lines::{LineWindow, read_window};
 
 pub struct ConfinedFolder {
     root: PathBuf,

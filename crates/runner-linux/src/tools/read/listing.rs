@@ -2,7 +2,7 @@ use std::fs::DirEntry;
 use std::io::Cursor;
 use std::path::Path;
 
-use super::lines::{LineWindow, read_window};
+use crate::tools::lines::{LineWindow, read_window};
 
 const MAX_ENTRIES: usize = 10_000;
 

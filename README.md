@@ -5,7 +5,7 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 | Crate | What it is |
 |---|---|
 | `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, streams replies from Anthropic, OpenAI (or any Chat Completions server) or Gemini, runs the agent loop, and will run tool calls (`src/tools.rs`). Everything platform-specific (HTTP, storage, credentials, timers, the client transport) sits behind a trait in `src/ports/`. |
-| `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum (`src/platform/`). Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. Offers the agent a `read` tool for one folder (`src/tools/`) when `[runner].read_folder` is set. |
+| `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum (`src/platform/`). Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. Offers the agent a `read` tool for one folder (`src/tools/read/`) when `[runner].read_folder` is set, and a `service_logs` tool (`src/tools/logs/`) when `[runner].service_logs` is true. |
 | `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Kept outside the workspace because it only builds for the chip. |
 | `crates/frontend` | Front ends, with no state of their own. `frontend web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and relays its WebSocket to the runner. `frontend terminal` is a chat in your terminal that connects to the runner directly. |
 | `crates/web` | The chat page: Rust compiled to wasm (web-sys) and built with `trunk`. |
@@ -95,9 +95,13 @@ The core `runner` crate must keep building without `std`. The C3 has no atomic c
 
 Set `read_folder` under `[runner]` in `package/agent.toml` and the Linux runner gives the agent a `read` tool. It reads a text file, with numbered lines and an optional `offset` and `limit`, or lists a folder, and takes paths relative to that folder; the agent is never told the folder's real location. Absolute paths and `..` steps that climb above the folder are refused without touching the disk. Any other path is resolved (following symbolic links) and refused unless it ends up inside the folder; anything that is not a regular file or a folder is refused too. One read returns at most 256 KiB.
 
+## Reading service logs (Linux)
+
+Set `service_logs = true` under `[runner]` and the Linux runner gives the agent a `service_logs` tool. It takes a systemd unit name (`service`), reads from the `end` (the newest lines, the default) or the `start` (the oldest), and returns at most `limit` lines (200 by default), always oldest first, through `journalctl`. The agent sees only what the runner's user may read in the journal; add that user to the `systemd-journal` group to show it every service's logs. Unit names may only hold letters, digits and `: - _ . @ \`, so globs and anything that looks like an option are refused. One read returns at most 256 KiB.
+
 ## Adding a tool
 
-Linux-only tools live in `crates/runner-linux/src/tools/`, which implements `Tools` itself. A tool for every platform goes in the core:
+Linux-only tools live in their own folder under `crates/runner-linux/src/tools/`, each implementing `Tool`; add one to the `Toolbox` in `build_tools` (`crates/runner-linux/src/main.rs`). A tool for every platform goes in the core:
 
 1. Add a `ToolSpec` (name, description, JSON Schema for its input) to `Toolbox::definitions()` in `crates/runner/src/tools.rs`. Every provider gets the same spec.
 2. Add a match arm for it in `Toolbox::run()`.
