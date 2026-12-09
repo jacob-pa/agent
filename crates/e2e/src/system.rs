@@ -60,7 +60,7 @@ impl System {
     }
 }
 
-pub fn typed_input(lines: &[&str]) -> String {
+fn typed_input(lines: &[&str]) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
@@ -84,7 +84,7 @@ impl Binaries {
     }
 }
 
-pub fn built_executable(cargo_messages: &str, name: &str) -> anyhow::Result<PathBuf> {
+fn built_executable(cargo_messages: &str, name: &str) -> anyhow::Result<PathBuf> {
     cargo_messages
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -94,7 +94,7 @@ pub fn built_executable(cargo_messages: &str, name: &str) -> anyhow::Result<Path
         .with_context(|| format!("cargo built no `{name}` executable"))
 }
 
-pub fn workspace_root() -> PathBuf {
+fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
@@ -123,9 +123,9 @@ async fn run_quietly(command: &mut Command, name: &str) -> anyhow::Result<String
     Ok(String::from_utf8(output.stdout)?)
 }
 
-pub struct Ports {
-    pub runner: u16,
-    pub web: u16,
+struct Ports {
+    runner: u16,
+    web: u16,
 }
 
 impl Ports {
@@ -143,7 +143,7 @@ fn write_config(dir: &Path, api_base: &str, ports: &Ports) -> anyhow::Result<Pat
     Ok(path)
 }
 
-pub fn config_text(dir: &Path, api_base: &str, ports: &Ports) -> String {
+fn config_text(dir: &Path, api_base: &str, ports: &Ports) -> String {
     format!(
         r#"
 [agent]

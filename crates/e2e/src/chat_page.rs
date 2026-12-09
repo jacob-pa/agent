@@ -62,10 +62,6 @@ impl ChatPage {
             .with_context(|| format!("the page never showed {count} entries while idle"))?
     }
 
-    pub async fn close(self) -> anyhow::Result<()> {
-        self.browser.close().await
-    }
-
     async fn poll_until_idle_with(&mut self, count: usize) -> anyhow::Result<RenderedChat> {
         loop {
             let chat = self.rendered().await?;
@@ -85,7 +81,7 @@ impl ChatPage {
 }
 
 impl RenderedChat {
-    pub fn is_idle_with(&self, count: usize) -> bool {
+    fn is_idle_with(&self, count: usize) -> bool {
         self.status.is_empty() && self.entries.len() == count
     }
 }

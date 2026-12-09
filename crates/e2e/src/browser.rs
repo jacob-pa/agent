@@ -1,5 +1,4 @@
 use std::process::Stdio;
-use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -13,7 +12,6 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::net::{free_port, wait_for_port};
 
 const ENTER_KEY: &str = "\u{E007}";
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -21,7 +19,7 @@ pub struct Browser {
     socket: Socket,
     context: String,
     next_id: u64,
-    process: Child,
+    _process: Child,
     _profile: TempDir,
 }
 
@@ -37,7 +35,7 @@ impl Browser {
             socket,
             context: String::new(),
             next_id: 0,
-            process,
+            _process: process,
             _profile: profile,
         };
         browser.start_session().await?;
@@ -62,14 +60,6 @@ impl Browser {
     pub async fn type_text(&mut self, text: &str) -> anyhow::Result<()> {
         let params = json!({"context": self.context, "actions": [key_actions(text)]});
         self.command("input.performActions", params).await?;
-        Ok(())
-    }
-
-    pub async fn close(mut self) -> anyhow::Result<()> {
-        self.command("browser.close", json!({})).await.ok();
-        tokio::time::timeout(CLOSE_TIMEOUT, self.process.wait())
-            .await
-            .context("Firefox did not exit")??;
         Ok(())
     }
 
@@ -101,15 +91,10 @@ impl Browser {
 
     async fn next_frame(&mut self) -> anyhow::Result<Value> {
         loop {
-            match self
-                .socket
-                .next()
-                .await
-                .context("Firefox closed the connection")??
-            {
-                Message::Text(text) => return Ok(serde_json::from_str(&text)?),
-                Message::Close(_) => bail!("Firefox closed the connection"),
-                _ => continue,
+            match self.socket.next().await.transpose()? {
+                Some(Message::Text(text)) => return Ok(serde_json::from_str(&text)?),
+                None | Some(Message::Close(_)) => bail!("Firefox closed the connection"),
+                Some(_) => continue,
             }
         }
     }
@@ -130,11 +115,11 @@ fn spawn_firefox(profile: &TempDir, port: u16) -> anyhow::Result<Child> {
         .context("starting Firefox, which the end-to-end test needs to drive the web page")
 }
 
-pub fn command_frame(id: u64, method: &str, params: Value) -> Value {
+fn command_frame(id: u64, method: &str, params: Value) -> Value {
     json!({"id": id, "method": method, "params": params})
 }
 
-pub fn response_for(frame: &Value, id: u64) -> Option<anyhow::Result<Value>> {
+fn response_for(frame: &Value, id: u64) -> Option<anyhow::Result<Value>> {
     if frame["id"] != id {
         return None;
     }
@@ -144,21 +129,21 @@ pub fn response_for(frame: &Value, id: u64) -> Option<anyhow::Result<Value>> {
     })
 }
 
-pub fn evaluation_value(result: Value) -> anyhow::Result<Value> {
+fn evaluation_value(result: Value) -> anyhow::Result<Value> {
     if result["type"] != "success" {
         bail!("script failed: {}", result["exceptionDetails"]);
     }
     Ok(result["result"]["value"].clone())
 }
 
-pub fn first_context(tree: &Value) -> anyhow::Result<String> {
+fn first_context(tree: &Value) -> anyhow::Result<String> {
     tree["contexts"][0]["context"]
         .as_str()
         .map(str::to_owned)
         .context("Firefox has no browsing context")
 }
 
-pub fn key_actions(text: &str) -> Value {
+fn key_actions(text: &str) -> Value {
     let actions: Vec<Value> = text.chars().map(key_value).flat_map(key_press).collect();
     json!({"type": "key", "id": "keyboard", "actions": actions})
 }

@@ -116,7 +116,7 @@ fn no_reply_left() -> Response {
     (StatusCode::BAD_REQUEST, Json(error)).into_response()
 }
 
-pub fn stream_events(reply: &Reply) -> Vec<Value> {
+fn stream_events(reply: &Reply) -> Vec<Value> {
     let mut events = vec![message_start()];
     events.extend(thinking_block(0, &reply.thinking));
     events.extend(text_block(1, &reply.text));
@@ -180,11 +180,11 @@ fn message_delta() -> Value {
     json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 10}})
 }
 
-pub fn word_chunks(text: &str) -> Vec<String> {
+fn word_chunks(text: &str) -> Vec<String> {
     text.split_inclusive(' ').map(str::to_owned).collect()
 }
 
-pub fn sse_frame(event: &Value) -> String {
+fn sse_frame(event: &Value) -> String {
     format!(
         "event: {}\ndata: {event}\n\n",
         event["type"].as_str().unwrap_or("message")
