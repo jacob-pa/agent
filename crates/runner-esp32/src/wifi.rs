@@ -1,0 +1,53 @@
+use anyhow::anyhow;
+use embassy_time::Timer;
+use esp_hal::peripherals::WIFI;
+use esp_radio::wifi::sta::StationConfig;
+use esp_radio::wifi::{
+    AuthenticationMethodConfig, Config, ControllerConfig, Interface, Password, Ssid, WifiController,
+};
+
+use crate::secrets::Secrets;
+
+const RECONNECT_DELAY_SECONDS: u64 = 5;
+
+pub fn start(
+    wifi: WIFI<'static>,
+    secrets: &Secrets,
+) -> anyhow::Result<(WifiController<'static>, Interface)> {
+    let config = ControllerConfig::default().with_initial_config(station_config(secrets)?);
+    let controller =
+        WifiController::new(wifi, config).map_err(|error| anyhow!("starting Wi-Fi: {error:?}"))?;
+    let station = Interface::try_station().ok_or_else(|| anyhow!("the Wi-Fi station is taken"))?;
+    Ok((controller, station))
+}
+
+fn station_config(secrets: &Secrets) -> anyhow::Result<Config> {
+    let ssid = Ssid::try_from(secrets.wifi_ssid)
+        .map_err(|error| anyhow!("WIFI_SSID is not a valid SSID: {error:?}"))?;
+    let password = Password::try_from(secrets.wifi_password)
+        .map_err(|error| anyhow!("WIFI_PASSWORD is not a valid password: {error:?}"))?;
+    Ok(Config::Station(
+        StationConfig::default()
+            .with_ssid(ssid)
+            .with_authentication(AuthenticationMethodConfig::WpaWpa2Personal(password)),
+    ))
+}
+
+#[embassy_executor::task]
+pub async fn stay_connected(mut controller: WifiController<'static>) {
+    loop {
+        match controller.connect_async().await {
+            Ok(_) => wait_for_disconnect(&controller).await,
+            Err(error) => log::warn!("Wi-Fi connection failed: {error:?}"),
+        }
+        Timer::after_secs(RECONNECT_DELAY_SECONDS).await;
+    }
+}
+
+async fn wait_for_disconnect(controller: &WifiController<'static>) {
+    log::info!("Wi-Fi connected");
+    if let Err(error) = controller.wait_for_disconnect_async().await {
+        log::warn!("watching the Wi-Fi connection failed: {error:?}");
+    }
+    log::warn!("Wi-Fi disconnected");
+}

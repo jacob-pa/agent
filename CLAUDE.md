@@ -21,16 +21,12 @@
 - Put dependencies behind traits so they can be mocked, and use the `autospy` crate for test doubles where it fits.
 
 ## Before finishing any code change
-Run all of the following and fix every warning, lint and failure before calling the work done:
+Run the check script and fix every warning, lint and failure before calling the work done:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+script/check.sh
 ```
 
-`--workspace` matters: the `web` crate is outside `default-members`, so plain `cargo clippy` and `cargo test` skip it. Its logic tests run natively. When it changes, also lint the wasm build:
+It checks formatting, runs clippy for the native, wasm and ESP32 (`riscv32imc-unknown-none-elf`) targets, runs every test in the workspace, and builds all the binaries, including the web page, the ESP32 firmware (`crates/runner-esp32`, outside the workspace) and the Pi Zero 2 W cross compile. When you add a new kind of check, crate or target, add it to `script/check.sh` too.
 
-```sh
-cargo clippy -p web --target wasm32-unknown-unknown -- -D warnings
-```
+`script/install-dev-deps.sh` installs everything the checks need.

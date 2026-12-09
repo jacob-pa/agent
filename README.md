@@ -4,7 +4,9 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 
 | Crate | What it is |
 |---|---|
-| `crates/runner` | Owns the session, calls `POST /v1/messages` (streaming), runs the agent loop, and will run tool calls (`src/tools.rs`). Serves one WebSocket client on `127.0.0.1:7801`. Saves the history to `session.json` after every message. |
+| `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, calls `POST /v1/messages` (streaming), runs the agent loop, and will run tool calls (`src/tools.rs`). Everything platform-specific (HTTP, storage, credentials, timers, the client transport) sits behind a trait. |
+| `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum. Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. |
+| `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Kept outside the workspace because it only builds for the chip. |
 | `crates/ui` | Front ends, with no state of their own. `ui web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and relays its WebSocket to the runner. `ui terminal` is a chat in your terminal that connects to the runner directly. |
 | `crates/web` | The chat page: Rust compiled to wasm (web-sys) and built with `trunk`. |
 | `crates/protocol` | The JSON messages exchanged between browser and runner. |
@@ -20,7 +22,7 @@ cargo run --bin ui -- web      # terminal 2, then open http://127.0.0.1:7800/
 cargo run --bin ui -- terminal
 ```
 
-`package/agent.toml` sets the model, effort, system prompt, thinking display, ports and session file. To reset the session, stop the runner and delete `session.json`.
+`package/agent.toml` sets the model, effort, system prompt, thinking display, ports and session file. To reset the session, stop the runner and delete `session.jsonl`.
 
 Both binaries read `package/agent.toml` (relative to the working directory) by default. To use another file, pass the path as the runner's first argument, or `-c <path>` to `ui`.
 
@@ -35,7 +37,43 @@ In `ui terminal`, a line entered while the agent is working is not sent. Piped i
 
 ## Testing
 
+`script/install-dev-deps.sh` installs the toolchain, targets and tools the build needs. `script/check.sh` runs formatting, lints and all tests, then builds every binary, including the wasm page and the ESP32 cross compile.
+
 `cargo test` also runs `crates/e2e/tests/end_to_end.rs`. That test builds the real `runner` and `ui` binaries and the wasm page, and points them at a fake Anthropic API (`crates/e2e/src/fake_anthropic.rs`). A scripted human then chats through `ui terminal` and through the page in headless Firefox, and the test checks what each interface renders. It needs `trunk` and `firefox` on the `PATH`.
+
+## Embedded targets
+
+### Raspberry Pi Zero 2 W
+
+The Linux runner cross compiles to a static binary. `cargo zigbuild` uses zig as the C cross compiler that `aws-lc-sys` needs:
+
+```sh
+cargo zigbuild --release -p runner-linux --target aarch64-unknown-linux-musl
+scp target/aarch64-unknown-linux-musl/release/runner package/agent.toml pi@<pi>:
+```
+
+### ESP32-C3
+
+The firmware takes its secrets when it is built, and they end up inside the image:
+
+```sh
+export WIFI_SSID=... WIFI_PASSWORD=... ANTHROPIC_API_KEY=...
+export ANTHROPIC_CA_CERT=/path/to/root-ca.der   # DER root certificate of api.anthropic.com's chain
+cd crates/runner-esp32
+cargo run --release                             # flashes with espflash and opens the serial monitor
+```
+
+The serial log prints the device's address once DHCP is done; point `ui terminal` or the web page at `ws://<address>:7801/ws`. It reads `[agent]` and `[esp32]` from `package/agent.toml` at build time, and a broken file fails the build.
+
+Without `ANTHROPIC_CA_CERT`, the device refuses to call the API rather than connecting without verification. To find the right root, run `openssl s_client -connect api.anthropic.com:443 -showcerts` on a network without a TLS-inspecting proxy, then convert the last certificate in the chain with `openssl x509 -outform der`. embedded-tls checks the chain, and checks the hostname against the certificate's Common Name only (not its alternative names). The chip has no clock, so it doesn't check expiry. TLS 1.3 only.
+
+Limits on the chip:
+
+- The session is kept in RAM (`MemoryStore`), so a restart loses it.
+- `[esp32].max_tokens` replaces `[agent].max_tokens`, because a whole reply is held in memory.
+- Running out of heap is the one failure that can't be returned as an error. The panic handler prints a backtrace and restarts the chip, and so does any startup error, after a 10 second pause.
+
+The core `runner` crate must keep building without `std`. The C3 has no atomic compare-and-swap, so the core shares state through `&'static` references instead of `Arc`, and its locks come from `embassy-sync`. Its network stack is not `Send`, so the firmware turns off the core's default `send` feature, which makes the platform traits drop their `Send` bounds.
 
 ## Adding a tool
 

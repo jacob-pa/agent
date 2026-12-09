@@ -1,16 +1,17 @@
-use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
-use futures_util::FutureExt;
+use anyhow::anyhow;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
-use crate::model::{Model, Response, StreamEvent};
+use crate::model::{Model, Response};
 use crate::state::App;
 use crate::tools::Tools;
 
 pub struct Agent {
-    app: Arc<App>,
+    app: &'static App,
     model: Box<dyn Model>,
     tools: Box<dyn Tools>,
     max_steps: u32,
@@ -31,7 +32,7 @@ enum Action {
 
 impl Agent {
     pub fn new(
-        app: Arc<App>,
+        app: &'static App,
         model: Box<dyn Model>,
         tools: Box<dyn Tools>,
         max_steps: u32,
@@ -44,108 +45,82 @@ impl Agent {
         }
     }
 
-    pub async fn run(self, mut wake: mpsc::Receiver<()>) {
-        while wake.recv().await.is_some() {
-            let stop_reason = self.run_turn_surviving_panics().await;
-            self.app.lock().finish_turn(stop_reason);
+    pub async fn run(&self) {
+        loop {
+            self.serve_next_turn().await;
         }
     }
 
-    async fn run_turn_surviving_panics(&self) -> Option<String> {
-        AssertUnwindSafe(self.run_turn())
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| self.report_crash())
+    async fn serve_next_turn(&self) {
+        self.app.wait_for_turn().await;
+        let stop_reason = self.run_turn().await;
+        self.app.lock().await.finish_turn(stop_reason);
     }
 
     async fn run_turn(&self) -> Option<String> {
-        for _ in 0..self.max_steps {
-            if let Step::Stop(stop_reason) = self.step().await {
-                return stop_reason;
-            }
+        match self.run_steps().await {
+            Ok(stop_reason) => stop_reason,
+            Err(error) => self.fail(error).await,
         }
-        self.stop_at_step_limit()
     }
 
-    fn stop_at_step_limit(&self) -> Option<String> {
-        self.app.lock().notice(format!(
+    async fn run_steps(&self) -> anyhow::Result<Option<String>> {
+        for _ in 0..self.max_steps {
+            if let Step::Stop(stop_reason) = self.step().await? {
+                return Ok(stop_reason);
+            }
+        }
+        Ok(self.stop_at_step_limit().await)
+    }
+
+    async fn stop_at_step_limit(&self) -> Option<String> {
+        self.app.lock().await.notice(format!(
             "Stopped after {} model calls in one turn.",
             self.max_steps
         ));
         None
     }
 
-    fn report_crash(&self) -> Option<String> {
-        self.app
-            .lock()
-            .report_error("The agent crashed during this turn.".into());
-        None
-    }
-
-    async fn step(&self) -> Step {
-        match self.call_model().await {
-            Ok(response) if is_refusal(&response) => self.discard_refused_output(&response),
-            Ok(response) => self.handle_response(response).await,
-            Err(error) => self.fail(error),
+    async fn step(&self) -> anyhow::Result<Step> {
+        let response = self.call_model().await?;
+        if is_refusal(&response) {
+            return Ok(self.discard_refused_output(&response).await);
         }
+        self.handle_response(response).await
     }
 
     async fn call_model(&self) -> anyhow::Result<Response> {
-        let messages = self.app.lock().messages();
+        let messages = self.app.lock().await.messages();
         let definitions = self.tools.definitions();
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        let response = self.model.stream(&messages, &definitions, sender);
-        tokio::pin!(response);
-        loop {
-            tokio::select! {
-                biased;
-                Some(event) = receiver.recv() => self.forward(event),
-                response = &mut response => return self.forward_remaining(receiver, response),
-            }
-        }
+        self.model.stream(&messages, &definitions, self.app).await
     }
 
-    fn forward(&self, event: StreamEvent) {
-        self.app.lock().apply_stream_event(event);
-    }
-
-    fn forward_remaining(
-        &self,
-        mut receiver: mpsc::UnboundedReceiver<StreamEvent>,
-        response: anyhow::Result<Response>,
-    ) -> anyhow::Result<Response> {
-        while let Ok(event) = receiver.try_recv() {
-            self.forward(event);
-        }
-        response
-    }
-
-    async fn handle_response(&self, response: Response) -> Step {
+    async fn handle_response(&self, response: Response) -> anyhow::Result<Step> {
         let stop_reason = response.stop_reason.clone();
         let action = next_action(&response);
         self.app
             .lock()
-            .commit_assistant_output(content_to_keep(response.content, &action));
-        match action {
-            Action::RunTools(tool_uses) => self.run_tools(&tool_uses, stop_reason).await,
+            .await
+            .commit_assistant_output(content_to_keep(response.content, &action))
+            .await?;
+        Ok(match action {
+            Action::RunTools(tool_uses) => self.run_tools(&tool_uses).await?,
             Action::ResumePausedTurn => Step::Continue,
             Action::Stop => Step::Stop(stop_reason),
-        }
+        })
     }
 
-    async fn run_tools(&self, tool_uses: &[Value], stop_reason: Option<String>) -> Step {
+    async fn run_tools(&self, tool_uses: &[Value]) -> anyhow::Result<Step> {
         let mut results = Vec::new();
         for tool_use in tool_uses {
             results.push(self.tool_result(tool_use).await);
         }
-        match self
-            .app
+        self.app
             .lock()
+            .await
             .commit(json!({ "role": "user", "content": results }))
-        {
-            true => Step::Continue,
-            false => Step::Stop(stop_reason),
-        }
+            .await?;
+        Ok(Step::Continue)
     }
 
     async fn tool_result(&self, tool_use: &Value) -> Value {
@@ -153,30 +128,30 @@ impl Agent {
         tool_result_block(&tool_use["id"], outcome)
     }
 
-    async fn run_tool(&self, tool_use: &Value) -> Result<String, String> {
+    async fn run_tool(&self, tool_use: &Value) -> anyhow::Result<String> {
         if tool_use["input"].get("__invalid_json").is_some() {
-            return Err("tool input was not valid JSON".into());
+            return Err(anyhow!("tool input was not valid JSON"));
         }
         let name = tool_use["name"].as_str().unwrap_or_default();
         self.tools.run(name, &tool_use["input"]).await
     }
 
-    fn discard_refused_output(&self, response: &Response) -> Step {
+    async fn discard_refused_output(&self, response: &Response) -> Step {
         let category = response
             .stop_details
             .as_ref()
             .and_then(|d| d["category"].as_str())
             .unwrap_or("unspecified");
-        self.app.lock().notice(format!(
+        self.app.lock().await.notice(format!(
             "The request was declined (category: {category}); output discarded."
         ));
         Step::Stop(response.stop_reason.clone())
     }
 
-    fn fail(&self, error: anyhow::Error) -> Step {
-        tracing::error!("{error:#}");
-        self.app.lock().report_error(format!("{error:#}"));
-        Step::Stop(None)
+    async fn fail(&self, error: anyhow::Error) -> Option<String> {
+        log::error!("{error:#}");
+        self.app.lock().await.report_error(format!("{error:#}"));
+        None
     }
 }
 
@@ -214,7 +189,7 @@ fn after_last_fallback(content: &[Value]) -> &[Value] {
         .iter()
         .rposition(|block| block["type"] == "fallback")
         .unwrap_or(0);
-    &content[start..]
+    content.get(start..).unwrap_or_default()
 }
 
 // A tool_use that is never run would leave the session without its tool_result, which the API rejects.
@@ -236,36 +211,33 @@ fn is_tool_use(block: &Value) -> bool {
     block["type"] == "tool_use"
 }
 
-fn tool_result_block(tool_use_id: &Value, outcome: Result<String, String>) -> Value {
+fn tool_result_block(tool_use_id: &Value, outcome: anyhow::Result<String>) -> Value {
     let is_error = outcome.is_err();
-    let content = outcome.unwrap_or_else(|error| error);
+    let content = outcome.unwrap_or_else(|error| format!("{error:#}"));
     json!({ "type": "tool_result", "tool_use_id": tool_use_id, "content": content, "is_error": is_error })
 }
 
 #[cfg(test)]
 mod tests {
     use protocol::{BlockKind, ServerMsg};
-    use tokio::sync::broadcast;
 
     use super::*;
-    use crate::model::ModelSpy;
-    use crate::session::test_session;
-    use crate::state::drain;
+    use crate::broadcast::Receiver;
+    use crate::model::{EventSink, ModelSpy, StreamEvent};
+    use crate::state::{Event, drain, test_app};
     use crate::tools::ToolsSpy;
 
     struct Harness {
         agent: Agent,
         model: ModelSpy,
         tools: ToolsSpy,
-        events: broadcast::Receiver<ServerMsg>,
+        events: Receiver<'static, Event>,
     }
 
-    fn harness() -> Harness {
-        let (session, store) = test_session(vec![json!({"role": "user", "content": "hi"})]);
-        store.save.returns.set_fn(|_| Ok(()));
-        let (wake, _) = mpsc::channel(1);
-        let app = Arc::new(App::new(session, wake));
-        let events = app.lock().connect_client().events;
+    async fn harness() -> Harness {
+        let (app, store) = test_app(vec![json!({"role": "user", "content": "hi"})]);
+        store.append.returns.set_fn(|_| Ok(()));
+        let events = app.lock().await.connect_client().events;
         let (model, tools) = (ModelSpy::default(), ToolsSpy::default());
         tools
             .definitions
@@ -280,18 +252,21 @@ mod tests {
         }
     }
 
-    // A spy cannot stand in here: panicking inside it poisons its own lock.
-    struct PanickingModel;
+    // The spy does not capture the event sink, so streaming needs a hand-written model.
+    struct StreamingModel;
 
-    #[async_trait::async_trait]
-    impl Model for PanickingModel {
+    #[cfg_attr(feature = "send", async_trait::async_trait)]
+    #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+    impl Model for StreamingModel {
         async fn stream(
             &self,
             _messages: &[Value],
             _tools: &[Value],
-            _events: mpsc::UnboundedSender<StreamEvent>,
+            events: &dyn EventSink,
         ) -> anyhow::Result<Response> {
-            panic!("boom")
+            events.emit(StreamEvent::BlockStart(BlockKind::Text)).await;
+            events.emit(StreamEvent::Delta("hel".into())).await;
+            reply("end_turn", vec![text("hel")])
         }
     }
 
@@ -311,13 +286,13 @@ mod tests {
         json!({"type": "tool_use", "id": id, "name": "echo", "input": input})
     }
 
-    fn messages(harness: &Harness) -> Vec<Value> {
-        harness.agent.app.lock().messages()
+    async fn messages(harness: &Harness) -> Vec<Value> {
+        harness.agent.app.lock().await.messages()
     }
 
     #[tokio::test]
     async fn end_turn_commits_reply_and_stops() {
-        let harness = harness();
+        let harness = harness().await;
         harness
             .model
             .stream
@@ -325,36 +300,35 @@ mod tests {
             .set([reply("end_turn", vec![text("hello")])]);
         assert_eq!(harness.agent.run_turn().await.as_deref(), Some("end_turn"));
         assert_eq!(
-            messages(&harness)[1],
+            messages(&harness).await[1],
             json!({"role": "assistant", "content": [text("hello")]})
         );
     }
 
     #[tokio::test]
     async fn sends_session_and_tool_definitions_to_model() {
-        let harness = harness();
+        let harness = harness().await;
         harness
             .model
             .stream
             .returns
             .set([reply("end_turn", vec![])]);
         harness.agent.run_turn().await;
-        let (messages, tools, _) = harness.model.stream.arguments.take().remove(0);
+        let (messages, tools) = harness.model.stream.arguments.take().remove(0);
         assert_eq!(messages, [json!({"role": "user", "content": "hi"})]);
         assert_eq!(tools, [json!({"name": "echo"})]);
     }
 
     #[tokio::test]
     async fn forwards_stream_events_to_clients() {
-        let mut harness = harness();
-        harness.model.stream.returns.set_fn(|(_, _, events)| {
-            events
-                .send(StreamEvent::BlockStart(BlockKind::Text))
-                .unwrap();
-            events.send(StreamEvent::Delta("hel".into())).unwrap();
-            reply("end_turn", vec![text("hel")])
-        });
-        harness.agent.run_turn().await;
+        let mut harness = harness().await;
+        let agent = Agent::new(
+            harness.agent.app,
+            Box::new(StreamingModel),
+            Box::new(harness.tools.clone()),
+            3,
+        );
+        agent.run_turn().await;
         assert_eq!(
             drain(&mut harness.events),
             [
@@ -368,7 +342,7 @@ mod tests {
 
     #[tokio::test]
     async fn runs_tools_and_continues() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([
             reply("tool_use", vec![tool_use("t1", json!({"x": 1}))]),
             reply("end_turn", vec![text("done")]),
@@ -380,7 +354,7 @@ mod tests {
             [("echo".to_owned(), json!({"x": 1}))]
         );
         assert_eq!(
-            messages(&harness)[2],
+            messages(&harness).await[2],
             json!({"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "t1", "content": "out", "is_error": false}
             ]})
@@ -389,20 +363,20 @@ mod tests {
 
     #[tokio::test]
     async fn tool_failure_becomes_error_result() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([
             reply("tool_use", vec![tool_use("t1", json!({}))]),
             reply("end_turn", vec![]),
         ]);
-        harness.tools.run.returns.set([Err("boom".into())]);
+        harness.tools.run.returns.set([Err(anyhow!("boom"))]);
         harness.agent.run_turn().await;
-        assert_eq!(messages(&harness)[2]["content"][0]["is_error"], true);
-        assert_eq!(messages(&harness)[2]["content"][0]["content"], "boom");
+        assert_eq!(messages(&harness).await[2]["content"][0]["is_error"], true);
+        assert_eq!(messages(&harness).await[2]["content"][0]["content"], "boom");
     }
 
     #[tokio::test]
     async fn invalid_tool_input_is_not_run() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([
             reply(
                 "tool_use",
@@ -413,14 +387,14 @@ mod tests {
         harness.agent.run_turn().await;
         assert!(harness.tools.run.arguments.is_empty());
         assert_eq!(
-            messages(&harness)[2]["content"][0]["content"],
+            messages(&harness).await[2]["content"][0]["content"],
             "tool input was not valid JSON"
         );
     }
 
     #[tokio::test]
     async fn runs_every_tool_use_in_order() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([
             reply(
                 "tool_use",
@@ -438,7 +412,7 @@ mod tests {
             .returns
             .set([Ok("1".into()), Ok("2".into())]);
         harness.agent.run_turn().await;
-        let ids: Vec<_> = messages(&harness)[2]["content"]
+        let ids: Vec<_> = messages(&harness).await[2]["content"]
             .as_array()
             .unwrap()
             .iter()
@@ -449,7 +423,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_use_cut_off_by_max_tokens_is_not_kept() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([reply(
             "max_tokens",
             vec![
@@ -463,26 +437,26 @@ mod tests {
         );
         assert!(harness.tools.run.arguments.is_empty());
         assert_eq!(
-            messages(&harness)[1],
+            messages(&harness).await[1],
             json!({"role": "assistant", "content": [text("checking")]})
         );
     }
 
     #[tokio::test]
     async fn reply_that_is_only_a_cut_off_tool_use_is_not_committed() {
-        let harness = harness();
+        let harness = harness().await;
         harness
             .model
             .stream
             .returns
             .set([reply("max_tokens", vec![tool_use("t1", json!({}))])]);
         harness.agent.run_turn().await;
-        assert_eq!(messages(&harness).len(), 1);
+        assert_eq!(messages(&harness).await.len(), 1);
     }
 
     #[tokio::test]
     async fn tool_uses_before_a_fallback_are_not_run() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([
             reply(
                 "tool_use",
@@ -496,7 +470,7 @@ mod tests {
         ]);
         harness.tools.run.returns.set([Ok("out".into())]);
         harness.agent.run_turn().await;
-        let results = messages(&harness)[2]["content"].clone();
+        let results = messages(&harness).await[2]["content"].clone();
         assert_eq!(results.as_array().unwrap().len(), 1);
         assert_eq!(results[0]["tool_use_id"], "live");
     }
@@ -515,7 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn pause_turn_resends() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([
             reply("pause_turn", vec![text("a")]),
             reply("end_turn", vec![text("b")]),
@@ -526,14 +500,14 @@ mod tests {
 
     #[tokio::test]
     async fn refusal_discards_output_with_notice() {
-        let mut harness = harness();
+        let mut harness = harness().await;
         harness.model.stream.returns.set([Ok(Response {
             content: vec![text("partial")],
             stop_reason: Some("refusal".into()),
             stop_details: Some(json!({"category": "cyber"})),
         })]);
         assert_eq!(harness.agent.run_turn().await.as_deref(), Some("refusal"));
-        assert_eq!(messages(&harness).len(), 1);
+        assert_eq!(messages(&harness).await.len(), 1);
         assert_eq!(
             drain(&mut harness.events),
             [ServerMsg::Notice {
@@ -544,7 +518,7 @@ mod tests {
 
     #[tokio::test]
     async fn refusal_without_category_says_unspecified() {
-        let mut harness = harness();
+        let mut harness = harness().await;
         harness.model.stream.returns.set([reply("refusal", vec![])]);
         harness.agent.run_turn().await;
         let events = drain(&mut harness.events);
@@ -553,7 +527,7 @@ mod tests {
 
     #[tokio::test]
     async fn model_error_is_reported() {
-        let mut harness = harness();
+        let mut harness = harness().await;
         harness
             .model
             .stream
@@ -569,29 +543,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_finishes_turn_when_woken() {
-        let harness = harness();
-        let mut events = harness.events.resubscribe();
+    async fn submitted_message_is_answered_and_the_turn_finished() {
+        let mut harness = harness().await;
         harness
             .model
             .stream
             .returns
             .set([reply("end_turn", vec![])]);
-        let (wake, woken) = mpsc::channel(1);
-        wake.send(()).await.unwrap();
-        drop(wake);
-        harness.agent.run(woken).await;
+        harness.agent.app.submit("go").await.unwrap();
+        harness.agent.serve_next_turn().await;
         assert_eq!(
-            drain(&mut events),
-            [ServerMsg::TurnDone {
-                stop_reason: Some("end_turn".into())
-            }]
+            drain(&mut harness.events),
+            [
+                ServerMsg::TurnStarted { text: "go".into() },
+                ServerMsg::TurnDone {
+                    stop_reason: Some("end_turn".into())
+                }
+            ]
         );
     }
 
     #[tokio::test]
     async fn turn_stops_at_the_step_limit() {
-        let mut harness = harness();
+        let mut harness = harness().await;
         harness
             .model
             .stream
@@ -609,38 +583,13 @@ mod tests {
 
     #[tokio::test]
     async fn turn_may_use_every_step() {
-        let harness = harness();
+        let harness = harness().await;
         harness.model.stream.returns.set([
             reply("pause_turn", vec![]),
             reply("pause_turn", vec![]),
             reply("end_turn", vec![]),
         ]);
         assert_eq!(harness.agent.run_turn().await.as_deref(), Some("end_turn"));
-    }
-
-    #[tokio::test]
-    async fn panicking_turn_is_reported_and_finished() {
-        let harness = harness();
-        let mut events = harness.events.resubscribe();
-        let agent = Agent::new(
-            harness.agent.app.clone(),
-            Box::new(PanickingModel),
-            Box::new(harness.tools.clone()),
-            3,
-        );
-        let (wake, woken) = mpsc::channel(1);
-        wake.send(()).await.unwrap();
-        drop(wake);
-        agent.run(woken).await;
-        assert_eq!(
-            drain(&mut events),
-            [
-                ServerMsg::Error {
-                    message: "The agent crashed during this turn.".into()
-                },
-                ServerMsg::TurnDone { stop_reason: None }
-            ]
-        );
     }
 
     #[test]

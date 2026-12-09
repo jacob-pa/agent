@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
+use runner::credentials::{AuthHeader, Credentials};
 
 #[cfg_attr(test, autospy::autospy)]
 pub trait Environment {
@@ -62,21 +63,6 @@ fn non_empty_token(token: &str) -> anyhow::Result<String> {
     Ok(token.to_owned())
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum AuthHeader {
-    ApiKey(String),
-    Bearer(String),
-}
-
-impl AuthHeader {
-    pub fn into_pair(self) -> (String, String) {
-        match self {
-            AuthHeader::ApiKey(key) => ("x-api-key".into(), key),
-            AuthHeader::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub enum Auth {
     ApiKey(String),
@@ -105,8 +91,11 @@ impl Auth {
             Auth::AntCli(_) => "ant CLI sign-in",
         }
     }
+}
 
-    pub async fn header(&self) -> anyhow::Result<AuthHeader> {
+#[async_trait]
+impl Credentials for Auth {
+    async fn header(&self) -> anyhow::Result<AuthHeader> {
         Ok(match self {
             Auth::ApiKey(key) => AuthHeader::ApiKey(key.clone()),
             Auth::Bearer(token) => AuthHeader::Bearer(token.clone()),
@@ -236,18 +225,6 @@ mod tests {
             .returns
             .set([Err(anyhow::anyhow!("signed out"))]);
         assert!(Auth::AntCli(Arc::new(ant)).header().await.is_err());
-    }
-
-    #[test]
-    fn api_key_header_pair() {
-        let pair = AuthHeader::ApiKey("k".into()).into_pair();
-        assert_eq!(pair, ("x-api-key".into(), "k".into()));
-    }
-
-    #[test]
-    fn bearer_header_pair() {
-        let pair = AuthHeader::Bearer("t".into()).into_pair();
-        assert_eq!(pair, ("authorization".into(), "Bearer t".into()));
     }
 
     #[test]

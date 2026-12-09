@@ -1,3 +1,7 @@
+use alloc::borrow::ToOwned;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use protocol::{Block, BlockKind, Entry, Role};
 use serde_json::Value;
 

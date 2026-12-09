@@ -1,103 +1,107 @@
-use std::path::{Path, PathBuf};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use anyhow::Context;
 use protocol::Entry;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::transcript;
 
 #[cfg_attr(test, autospy::autospy)]
-pub trait Store: Send {
-    fn load(&self) -> anyhow::Result<Vec<Value>>;
-    fn save(&self, messages: &[Value]) -> anyhow::Result<()>;
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+pub trait Store: crate::MaybeSend {
+    async fn load(&mut self) -> anyhow::Result<Vec<Vec<u8>>>;
+    async fn append(&mut self, record: &[u8]) -> anyhow::Result<()>;
 }
 
 pub struct Session {
     store: Box<dyn Store>,
     messages: Vec<Value>,
+    saved: usize,
 }
 
 impl Session {
-    pub fn load(store: Box<dyn Store>) -> anyhow::Result<Self> {
-        let messages = store.load()?;
-        Ok(Self { store, messages })
+    pub async fn load(mut store: Box<dyn Store>) -> anyhow::Result<Self> {
+        let messages = parse_records(store.load().await?)?;
+        let saved = messages.len();
+        Ok(Self {
+            store,
+            messages,
+            saved,
+        })
     }
 
     pub fn messages(&self) -> &[Value] {
         &self.messages
     }
 
-    pub fn push(&mut self, message: Value) -> anyhow::Result<()> {
+    pub async fn push(&mut self, message: Value) -> anyhow::Result<()> {
         self.messages.push(message);
-        self.store.save(&self.messages)
+        self.save_unsaved().await
     }
 
-    pub fn push_or_undo(&mut self, message: Value) -> anyhow::Result<()> {
-        self.push(message).inspect_err(|_| {
+    pub async fn push_or_undo(&mut self, message: Value) -> anyhow::Result<()> {
+        let pushed = self.push(message).await;
+        if pushed.is_err() {
             self.messages.pop();
-        })
+        }
+        pushed
     }
 
     pub fn display(&self) -> Vec<Entry> {
         transcript::entries(&self.messages)
     }
-}
 
-#[derive(Default, Serialize, Deserialize)]
-struct OnDisk {
-    messages: Vec<Value>,
-}
-
-pub struct FileStore {
-    path: PathBuf,
-}
-
-impl FileStore {
-    pub fn new(path: &Path) -> Self {
-        Self {
-            path: path.to_owned(),
+    // Retrying earlier failures first keeps the stored log in the same order as the session.
+    async fn save_unsaved(&mut self) -> anyhow::Result<()> {
+        while self.saved < self.messages.len() {
+            let record = serde_json::to_vec(&self.messages[self.saved])?;
+            self.store.append(&record).await?;
+            self.saved += 1;
         }
-    }
-
-    fn read(&self) -> anyhow::Result<Vec<Value>> {
-        let text = std::fs::read_to_string(&self.path)
-            .with_context(|| format!("reading {}", self.path.display()))?;
-        let on_disk: OnDisk = serde_json::from_str(&text)
-            .with_context(|| format!("parsing {}", self.path.display()))?;
-        Ok(on_disk.messages)
-    }
-
-    fn write_atomically(&self, data: &[u8]) -> anyhow::Result<()> {
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, data)
-            .with_context(|| format!("writing {}", temporary.display()))?;
-        std::fs::rename(&temporary, &self.path)
-            .with_context(|| format!("renaming to {}", self.path.display()))
+        Ok(())
     }
 }
 
-impl Store for FileStore {
-    fn load(&self) -> anyhow::Result<Vec<Value>> {
-        if !self.path.exists() {
-            return Ok(Vec::new());
-        }
-        self.read()
+// Keeps the session in RAM only, for devices whose persistent storage is not decided yet. The
+// session is lost on restart.
+#[derive(Default)]
+pub struct MemoryStore {
+    records: Vec<Vec<u8>>,
+}
+
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+impl Store for MemoryStore {
+    async fn load(&mut self) -> anyhow::Result<Vec<Vec<u8>>> {
+        Ok(self.records.clone())
     }
 
-    fn save(&self, messages: &[Value]) -> anyhow::Result<()> {
-        let data = serde_json::to_vec_pretty(&OnDisk {
-            messages: messages.to_vec(),
-        })?;
-        self.write_atomically(&data)
+    async fn append(&mut self, record: &[u8]) -> anyhow::Result<()> {
+        self.records.push(record.to_vec());
+        Ok(())
     }
+}
+
+fn parse_records(records: Vec<Vec<u8>>) -> anyhow::Result<Vec<Value>> {
+    records
+        .iter()
+        .enumerate()
+        .map(|(index, record)| {
+            serde_json::from_slice(record).with_context(|| alloc::format!("parsing record {index}"))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 pub fn test_session(messages: Vec<Value>) -> (Session, StoreSpy) {
     let store = StoreSpy::default();
-    store.load.returns.set([Ok(messages)]);
-    let session = Session::load(Box::new(store.clone())).unwrap();
+    let records = messages.iter().map(|m| serde_json::to_vec(m).unwrap());
+    store.load.returns.set([Ok(records.collect())]);
+    let session = futures_util::FutureExt::now_or_never(Session::load(Box::new(store.clone())))
+        .unwrap()
+        .unwrap();
     (session, store)
 }
 
@@ -108,6 +112,16 @@ mod tests {
 
     use super::*;
 
+    fn appended(store: &StoreSpy) -> Vec<Value> {
+        store
+            .append
+            .arguments
+            .take()
+            .iter()
+            .map(|record| serde_json::from_slice(record).unwrap())
+            .collect()
+    }
+
     #[test]
     fn load_takes_messages_from_store() {
         let (session, _) = test_session(vec![json!({"role": "user", "content": "hi"})]);
@@ -117,43 +131,73 @@ mod tests {
         );
     }
 
-    #[test]
-    fn load_propagates_store_error() {
+    #[tokio::test]
+    async fn load_propagates_store_error() {
         let store = StoreSpy::default();
         store.load.returns.set([Err(anyhow::anyhow!("corrupt"))]);
-        assert!(Session::load(Box::new(store)).is_err());
+        assert!(Session::load(Box::new(store)).await.is_err());
     }
 
-    #[test]
-    fn push_appends_and_saves_everything() {
+    #[tokio::test]
+    async fn load_reports_unparsable_record() {
+        let store = StoreSpy::default();
+        store
+            .load
+            .returns
+            .set([Ok(vec![b"1".to_vec(), b"{".to_vec()])]);
+        let error = Session::load(Box::new(store)).await.err().unwrap();
+        assert_eq!(error.to_string(), "parsing record 1");
+    }
+
+    #[tokio::test]
+    async fn push_appends_only_the_new_message() {
         let (mut session, store) = test_session(vec![json!(1)]);
-        store.save.returns.set([Ok(())]);
-        session.push(json!(2)).unwrap();
+        store.append.returns.set([Ok(())]);
+        session.push(json!(2)).await.unwrap();
         assert_eq!(session.messages(), [json!(1), json!(2)]);
-        assert_eq!(store.save.arguments, [vec![json!(1), json!(2)]]);
+        assert_eq!(appended(&store), [json!(2)]);
     }
 
-    #[test]
-    fn push_reports_save_failure_but_keeps_message() {
+    #[tokio::test]
+    async fn push_reports_save_failure_but_keeps_message() {
         let (mut session, store) = test_session(vec![]);
-        store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
-        assert!(session.push(json!(1)).is_err());
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full"))]);
+        assert!(session.push(json!(1)).await.is_err());
         assert_eq!(session.messages().len(), 1);
     }
 
-    #[test]
-    fn push_or_undo_keeps_saved_message() {
+    #[tokio::test]
+    async fn next_push_saves_a_message_that_failed_to_save() {
         let (mut session, store) = test_session(vec![]);
-        store.save.returns.set([Ok(())]);
-        session.push_or_undo(json!(1)).unwrap();
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full")), Ok(()), Ok(())]);
+        let _ = session.push(json!(1)).await;
+        appended(&store);
+        session.push(json!(2)).await.unwrap();
+        assert_eq!(appended(&store), [json!(1), json!(2)]);
+    }
+
+    #[tokio::test]
+    async fn push_or_undo_keeps_saved_message() {
+        let (mut session, store) = test_session(vec![]);
+        store.append.returns.set([Ok(())]);
+        session.push_or_undo(json!(1)).await.unwrap();
         assert_eq!(session.messages(), [json!(1)]);
     }
 
-    #[test]
-    fn push_or_undo_drops_unsaved_message() {
+    #[tokio::test]
+    async fn push_or_undo_drops_unsaved_message() {
         let (mut session, store) = test_session(vec![json!(1)]);
-        store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
-        assert!(session.push_or_undo(json!(2)).is_err());
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full"))]);
+        assert!(session.push_or_undo(json!(2)).await.is_err());
         assert_eq!(session.messages(), [json!(1)]);
     }
 
@@ -169,66 +213,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn file_store_missing_file_loads_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(
-            FileStore::new(&dir.path().join("s.json"))
-                .load()
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn file_store_round_trips() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FileStore::new(&dir.path().join("s.json"));
-        store
-            .save(&[json!({"role": "user", "content": "hi"})])
-            .unwrap();
+    #[tokio::test]
+    async fn memory_store_loads_what_was_appended() {
+        let mut store = MemoryStore::default();
+        store.append(b"one").await.unwrap();
+        store.append(b"two").await.unwrap();
         assert_eq!(
-            store.load().unwrap(),
-            [json!({"role": "user", "content": "hi"})]
+            store.load().await.unwrap(),
+            [b"one".to_vec(), b"two".to_vec()]
         );
     }
 
-    #[test]
-    fn file_store_leaves_no_temporary_file() {
-        let dir = tempfile::tempdir().unwrap();
-        FileStore::new(&dir.path().join("s.json"))
-            .save(&[])
+    #[tokio::test]
+    async fn session_on_memory_store_round_trips() {
+        let mut session = Session::load(Box::new(MemoryStore::default()))
+            .await
             .unwrap();
-        assert!(!dir.path().join("s.json.tmp").exists());
-    }
-
-    #[test]
-    fn file_store_writes_messages_object() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        FileStore::new(&path).save(&[json!(1)]).unwrap();
-        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(on_disk, json!({"messages": [1]}));
-    }
-
-    #[test]
-    fn file_store_reports_corrupt_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("s.json");
-        std::fs::write(&path, "{").unwrap();
-        let error = FileStore::new(&path).load().unwrap_err();
-        assert!(error.to_string().starts_with("parsing"));
-    }
-
-    #[test]
-    fn file_store_reports_unwritable_directory() {
-        let store = FileStore::new(Path::new("/nonexistent/dir/s.json"));
-        assert!(
-            store
-                .save(&[])
-                .unwrap_err()
-                .to_string()
-                .starts_with("writing")
-        );
+        session
+            .push(json!({"role": "user", "content": "hi"}))
+            .await
+            .unwrap();
+        assert_eq!(session.messages().len(), 1);
     }
 }

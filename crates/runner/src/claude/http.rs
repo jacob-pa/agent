@@ -1,15 +1,11 @@
-use std::pin::Pin;
-use std::time::Duration;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::time::Duration;
 
-use async_trait::async_trait;
+use anyhow::Context;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-// The API pings during long responses, so this much silence means the stream has stalled.
-const READ_TIMEOUT: Duration = Duration::from_secs(300);
-
-pub type ByteStream = Pin<Box<dyn Stream<Item = anyhow::Result<Vec<u8>>> + Send>>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HttpRequest {
@@ -25,8 +21,9 @@ pub struct HttpFailure {
     pub body: String,
 }
 
+#[derive(Debug)]
 pub enum HttpReply {
-    Streaming(ByteStream),
+    Delivered(anyhow::Result<()>),
     Failed(HttpFailure),
 }
 
@@ -36,161 +33,123 @@ pub enum SendError {
     Fatal(String),
 }
 
-#[cfg_attr(test, autospy::autospy)]
-#[async_trait]
-pub trait Http: Send + Sync {
-    async fn post(&self, request: HttpRequest) -> Result<HttpReply, SendError>;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reading {
+    More,
+    Done,
 }
 
-pub struct ReqwestHttp {
-    client: reqwest::Client,
+// A successful body is pushed into the sink rather than returned, so a platform can keep its
+// connection and buffers on its own stack while the response streams.
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+pub trait Http: crate::MaybeSend + crate::MaybeSync {
+    async fn post(
+        &self,
+        request: &HttpRequest,
+        body: &mut dyn BodySink,
+    ) -> Result<HttpReply, SendError>;
 }
 
-impl ReqwestHttp {
-    pub fn new() -> anyhow::Result<Self> {
-        Self::with_read_timeout(READ_TIMEOUT)
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+pub trait BodySink: crate::MaybeSend {
+    async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading>;
+}
+
+pub async fn deliver<C, E>(
+    chunks: impl Stream<Item = Result<C, E>>,
+    sink: &mut dyn BodySink,
+) -> anyhow::Result<()>
+where
+    C: AsRef<[u8]>,
+    E: core::error::Error + Send + Sync + 'static,
+{
+    let mut chunks = core::pin::pin!(chunks);
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.context("reading response stream")?;
+        if sink.chunk(chunk.as_ref()).await? == Reading::Done {
+            break;
+        }
     }
-
-    fn with_read_timeout(read_timeout: Duration) -> anyhow::Result<Self> {
-        let client = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(read_timeout)
-            .build()?;
-        Ok(Self { client })
-    }
+    Ok(())
 }
 
-#[async_trait]
-impl Http for ReqwestHttp {
-    async fn post(&self, request: HttpRequest) -> Result<HttpReply, SendError> {
-        let builder = request
-            .headers
-            .iter()
-            .fold(self.client.post(&request.url), |builder, (name, value)| {
-                builder.header(name, value)
-            });
-        let response = builder
-            .json(&request.body)
-            .send()
-            .await
-            .map_err(classify_send_error)?;
-        Ok(into_reply(response).await)
-    }
-}
-
-fn classify_send_error(error: reqwest::Error) -> SendError {
-    if error.is_connect() || error.is_timeout() {
-        SendError::Transient(error.to_string())
-    } else {
-        SendError::Fatal(error.to_string())
-    }
-}
-
-async fn into_reply(response: reqwest::Response) -> HttpReply {
-    if response.status().is_success() {
-        return HttpReply::Streaming(byte_stream(response));
-    }
-    HttpReply::Failed(HttpFailure {
-        status: response.status().as_u16(),
-        retry_after: retry_after(response.headers()),
-        body: response.text().await.unwrap_or_default(),
-    })
-}
-
-fn byte_stream(response: reqwest::Response) -> ByteStream {
-    Box::pin(response.bytes_stream().map(|chunk| Ok(chunk?.to_vec())))
-}
-
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let seconds = headers.get("retry-after")?.to_str().ok()?.parse().ok()?;
+pub fn parse_retry_after(value: &[u8]) -> Option<Duration> {
+    let seconds = core::str::from_utf8(value).ok()?.trim().parse().ok()?;
     Some(Duration::from_secs(seconds))
 }
 
 #[cfg(test)]
 mod tests {
-    use reqwest::header::{HeaderMap, HeaderValue};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::io;
+
+    use futures_util::stream;
 
     use super::*;
 
-    fn headers_with_retry_after(value: &str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert("retry-after", HeaderValue::from_str(value).unwrap());
-        headers
+    #[derive(Default)]
+    struct Collect {
+        bytes: Vec<u8>,
+        done_after: Option<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl BodySink for Collect {
+        async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading> {
+            self.bytes.extend_from_slice(bytes);
+            match self.done_after {
+                Some(limit) if self.bytes.len() >= limit => Ok(Reading::Done),
+                _ => Ok(Reading::More),
+            }
+        }
+    }
+
+    fn chunks(parts: &[&'static str]) -> impl Stream<Item = io::Result<&'static [u8]>> {
+        stream::iter(
+            parts
+                .iter()
+                .map(|part| Ok(part.as_bytes()))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[tokio::test]
+    async fn delivers_every_chunk() {
+        let mut sink = Collect::default();
+        deliver(chunks(&["ab", "cd"]), &mut sink).await.unwrap();
+        assert_eq!(sink.bytes, b"abcd");
+    }
+
+    #[tokio::test]
+    async fn stops_when_the_sink_is_done() {
+        let mut sink = Collect {
+            done_after: Some(2),
+            ..Collect::default()
+        };
+        deliver(chunks(&["ab", "cd"]), &mut sink).await.unwrap();
+        assert_eq!(sink.bytes, b"ab");
+    }
+
+    #[tokio::test]
+    async fn read_error_is_reported() {
+        let broken = stream::iter([Err::<&[u8], _>(io::Error::other("reset"))]);
+        let error = deliver(broken, &mut Collect::default()).await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "reading response stream: reset");
     }
 
     #[test]
     fn retry_after_seconds_are_parsed() {
-        assert_eq!(
-            retry_after(&headers_with_retry_after("12")),
-            Some(Duration::from_secs(12))
-        );
+        assert_eq!(parse_retry_after(b" 12 "), Some(Duration::from_secs(12)));
     }
 
     #[test]
     fn retry_after_http_date_is_ignored() {
-        assert_eq!(
-            retry_after(&headers_with_retry_after("Wed, 21 Oct 2026 07:28:00 GMT")),
-            None
-        );
+        assert_eq!(parse_retry_after(b"Wed, 21 Oct 2026 07:28:00 GMT"), None);
     }
 
     #[test]
-    fn missing_retry_after_is_none() {
-        assert_eq!(retry_after(&HeaderMap::new()), None);
-    }
-
-    #[tokio::test]
-    async fn connection_refused_is_transient() {
-        let http = ReqwestHttp::new().unwrap();
-        let request = HttpRequest {
-            url: "http://127.0.0.1:1/".into(),
-            headers: vec![],
-            body: Value::Null,
-        };
-        assert!(matches!(
-            http.post(request).await,
-            Err(SendError::Transient(_))
-        ));
-    }
-
-    async fn server_that_stalls_after_headers() -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 4096];
-            let _ = socket.read(&mut request).await;
-            let headers = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
-            socket.write_all(headers.as_bytes()).await.unwrap();
-            std::future::pending::<()>().await;
-        });
-        format!("http://{address}/")
-    }
-
-    #[tokio::test]
-    async fn stalled_stream_times_out() {
-        let http = ReqwestHttp::with_read_timeout(Duration::from_millis(100)).unwrap();
-        let request = HttpRequest {
-            url: server_that_stalls_after_headers().await,
-            headers: vec![],
-            body: Value::Null,
-        };
-        let Ok(HttpReply::Streaming(mut bytes)) = http.post(request).await else {
-            panic!("expected a streaming reply");
-        };
-        let next = tokio::time::timeout(Duration::from_secs(5), bytes.next()).await;
-        assert!(matches!(next, Ok(Some(Err(_)))));
-    }
-
-    #[tokio::test]
-    async fn invalid_url_is_fatal() {
-        let http = ReqwestHttp::new().unwrap();
-        let request = HttpRequest {
-            url: "not a url".into(),
-            headers: vec![],
-            body: Value::Null,
-        };
-        assert!(matches!(http.post(request).await, Err(SendError::Fatal(_))));
+    fn retry_after_that_is_not_utf8_is_ignored() {
+        assert_eq!(parse_retry_after(&[0xff, 0x31]), None);
     }
 }

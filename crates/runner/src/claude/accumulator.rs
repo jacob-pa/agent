@@ -1,8 +1,17 @@
-use anyhow::{Context, bail};
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use anyhow::{Context, bail, ensure};
 use protocol::BlockKind;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::model::{Response, StreamEvent};
+
+// The API numbers content blocks from zero. A far larger index means a corrupt stream, and
+// growing the block list to reach it could exhaust the memory of a small device.
+const MAX_BLOCKS: usize = 1024;
 
 #[derive(Default)]
 pub struct Accumulator {
@@ -51,44 +60,51 @@ impl Accumulator {
     fn start_block(&mut self, event: &Value) -> anyhow::Result<Option<StreamEvent>> {
         let index = block_index(event)?;
         let block = event["content_block"].clone();
+        ensure!(block.is_object(), "content block {index} is not an object");
         let stream_event = block_start_event(&block);
-        self.ensure_slot(index);
-        self.blocks[index] = block;
+        *self.slot(index)? = block;
         Ok(stream_event)
     }
 
-    fn ensure_slot(&mut self, index: usize) {
+    fn slot(&mut self, index: usize) -> anyhow::Result<&mut Value> {
         if self.blocks.len() <= index {
             self.blocks.resize(index + 1, Value::Null);
             self.partial_json.resize(index + 1, String::new());
         }
+        self.blocks.get_mut(index).context("block slot")
     }
 
     fn apply_delta(&mut self, event: &Value) -> anyhow::Result<Option<StreamEvent>> {
         let index = block_index(event)?;
-        let block = self
-            .blocks
-            .get_mut(index)
-            .context("delta for unknown block")?;
         let delta = &event["delta"];
         if delta["type"] == "input_json_delta" {
-            self.partial_json[index].push_str(delta["partial_json"].as_str().unwrap_or_default());
+            let json = self
+                .partial_json
+                .get_mut(index)
+                .context("delta for unknown block")?;
+            json.push_str(delta["partial_json"].as_str().unwrap_or_default());
             return Ok(None);
         }
-        Ok(apply_block_delta(block, delta))
+        let block = self.block(index).context("delta for unknown block")?;
+        apply_block_delta(block, delta)
     }
 
     fn stop_block(&mut self, event: &Value) -> anyhow::Result<()> {
         let index = block_index(event)?;
-        let json = std::mem::take(
+        let json = core::mem::take(
             self.partial_json
                 .get_mut(index)
                 .context("stop for unknown block")?,
         );
         if !json.is_empty() {
-            self.blocks[index]["input"] = parse_tool_input(json);
+            let block = self.block(index).context("stop for unknown block")?;
+            block.insert("input".into(), parse_tool_input(json));
         }
         Ok(())
+    }
+
+    fn block(&mut self, index: usize) -> Option<&mut Map<String, Value>> {
+        self.blocks.get_mut(index)?.as_object_mut()
     }
 
     fn record_stop(&mut self, delta: &Value) -> Option<StreamEvent> {
@@ -108,7 +124,11 @@ impl Accumulator {
 }
 
 fn block_index(event: &Value) -> anyhow::Result<usize> {
-    Ok(event["index"].as_u64().context("block index")? as usize)
+    let index = event["index"].as_u64().context("block index")?;
+    usize::try_from(index)
+        .ok()
+        .filter(|index| *index < MAX_BLOCKS)
+        .with_context(|| format!("block index {index} is out of range"))
 }
 
 fn block_start_event(block: &Value) -> Option<StreamEvent> {
@@ -128,36 +148,50 @@ fn fallback_notice(block: &Value) -> String {
     )
 }
 
-fn apply_block_delta(block: &mut Value, delta: &Value) -> Option<StreamEvent> {
-    match delta["type"].as_str().unwrap_or_default() {
-        "text_delta" => Some(append_text(block, "text", delta)),
-        "thinking_delta" => Some(append_text(block, "thinking", delta)),
+fn apply_block_delta(
+    block: &mut Map<String, Value>,
+    delta: &Value,
+) -> anyhow::Result<Option<StreamEvent>> {
+    Ok(match delta["type"].as_str().unwrap_or_default() {
+        "text_delta" => Some(append_text(block, "text", delta)?),
+        "thinking_delta" => Some(append_text(block, "thinking", delta)?),
         "signature_delta" => set_signature(block, delta),
-        "citations_delta" => push_citation(block, delta),
+        "citations_delta" => push_citation(block, delta)?,
         _ => None,
-    }
+    })
 }
 
-fn append_text(block: &mut Value, field: &str, delta: &Value) -> StreamEvent {
+fn append_text(
+    block: &mut Map<String, Value>,
+    field: &str,
+    delta: &Value,
+) -> anyhow::Result<StreamEvent> {
     let text = delta[field].as_str().unwrap_or_default();
-    let current = block[field].as_str().unwrap_or_default();
-    block[field] = Value::String(format!("{current}{text}"));
-    StreamEvent::Delta(text.to_owned())
-}
-
-fn set_signature(block: &mut Value, delta: &Value) -> Option<StreamEvent> {
-    block["signature"] = delta["signature"].clone();
-    None
-}
-
-fn push_citation(block: &mut Value, delta: &Value) -> Option<StreamEvent> {
-    if !block["citations"].is_array() {
-        block["citations"] = json!([]);
+    let current = block
+        .entry(field)
+        .or_insert_with(|| Value::String(String::new()));
+    match current {
+        Value::String(current) => current.push_str(text),
+        _ => bail!("the {field} of a content block is not a string"),
     }
-    block["citations"]
-        .as_array_mut()?
-        .push(delta["citation"].clone());
+    Ok(StreamEvent::Delta(text.to_owned()))
+}
+
+fn set_signature(block: &mut Map<String, Value>, delta: &Value) -> Option<StreamEvent> {
+    block.insert("signature".into(), delta["signature"].clone());
     None
+}
+
+fn push_citation(
+    block: &mut Map<String, Value>,
+    delta: &Value,
+) -> anyhow::Result<Option<StreamEvent>> {
+    let citations = block.entry("citations").or_insert_with(|| json!([]));
+    citations
+        .as_array_mut()
+        .context("the citations of a content block are not a list")?
+        .push(delta["citation"].clone());
+    Ok(None)
 }
 
 fn parse_tool_input(json: String) -> Value {
@@ -415,5 +449,58 @@ mod tests {
             message_stop(),
         ]);
         assert_eq!(response.content, [json!({"type": "text", "text": "x"})]);
+    }
+
+    #[test]
+    fn huge_block_index_is_an_error() {
+        let error = Accumulator::default()
+            .handle(&start(MAX_BLOCKS, json!({"type": "text"})))
+            .unwrap_err();
+        assert!(error.to_string().contains("out of range"));
+    }
+
+    #[test]
+    fn content_block_that_is_not_an_object_is_an_error() {
+        assert!(
+            Accumulator::default()
+                .handle(&start(0, json!("text")))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn text_field_that_is_not_a_string_is_an_error() {
+        let mut accumulator = Accumulator::default();
+        accumulator
+            .handle(&start(0, json!({"type": "text", "text": 1})))
+            .unwrap();
+        assert!(
+            accumulator
+                .handle(&delta(0, json!({"type": "text_delta", "text": "a"})))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn citations_that_are_not_a_list_are_an_error() {
+        let mut accumulator = Accumulator::default();
+        accumulator
+            .handle(&start(0, json!({"type": "text", "citations": 1})))
+            .unwrap();
+        assert!(
+            accumulator
+                .handle(&delta(0, json!({"type": "citations_delta", "citation": 1})))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn missing_text_field_is_created() {
+        let response = finished(&[
+            start(0, json!({"type": "text"})),
+            delta(0, json!({"type": "text_delta", "text": "a"})),
+            message_stop(),
+        ]);
+        assert_eq!(response.content[0]["text"], "a");
     }
 }

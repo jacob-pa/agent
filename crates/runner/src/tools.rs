@@ -1,23 +1,28 @@
-use async_trait::async_trait;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use serde_json::Value;
 
 #[cfg_attr(test, autospy::autospy)]
-#[async_trait]
-pub trait Tools: Send + Sync {
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+pub trait Tools: crate::MaybeSend + crate::MaybeSync {
     fn definitions(&self) -> Vec<Value>;
-    async fn run(&self, name: &str, input: &Value) -> Result<String, String>;
+    async fn run(&self, name: &str, input: &Value) -> anyhow::Result<String>;
 }
 
 pub struct Toolbox;
 
-#[async_trait]
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tools for Toolbox {
     fn definitions(&self) -> Vec<Value> {
         Vec::new()
     }
 
-    async fn run(&self, name: &str, _input: &Value) -> Result<String, String> {
-        Err(format!("unknown tool: {name}"))
+    async fn run(&self, name: &str, _input: &Value) -> anyhow::Result<String> {
+        Err(anyhow::anyhow!("unknown tool: {name}"))
     }
 }
 
@@ -32,9 +37,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_tool_is_an_error() {
-        assert_eq!(
-            Toolbox.run("grep", &Value::Null).await,
-            Err("unknown tool: grep".into())
-        );
+        let error = Toolbox.run("grep", &Value::Null).await.unwrap_err();
+        assert_eq!(error.to_string(), "unknown tool: grep");
     }
 }

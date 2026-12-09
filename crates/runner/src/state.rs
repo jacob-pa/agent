@@ -1,46 +1,78 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use alloc::borrow::ToOwned;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
 
+use anyhow::{Context, bail};
+
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::{Mutex, MutexGuard};
+use embassy_sync::signal::Signal;
 use protocol::{Block, Role, ServerMsg};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc, oneshot};
 
-use crate::model::StreamEvent;
+use crate::broadcast::{Broadcast, Receiver};
+use crate::model::{EventSink, StreamEvent};
 use crate::session::Session;
 use crate::transcript;
 
 pub const EVENT_BACKLOG: usize = 4096;
 
+type RawMutex = CriticalSectionRawMutex;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Server(ServerMsg),
+    ClientReplaced,
+}
+
+pub type Events = Broadcast<Event>;
+
 pub struct App {
-    shared: Mutex<Shared>,
-    wake_agent: mpsc::Sender<()>,
+    shared: Mutex<RawMutex, Shared>,
+    wake_agent: Signal<RawMutex, ()>,
 }
 
 impl App {
-    pub fn new(session: Session, wake_agent: mpsc::Sender<()>) -> Self {
+    pub fn new(session: Session, events: &'static Events) -> Self {
         Self {
-            shared: Mutex::new(Shared::new(session)),
-            wake_agent,
+            shared: Mutex::new(Shared::new(session, events)),
+            wake_agent: Signal::new(),
         }
     }
 
-    // A panic while holding the lock must not take every later request down with it.
-    pub fn lock(&self) -> MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    pub async fn lock(&self) -> MutexGuard<'_, RawMutex, Shared> {
+        self.shared.lock().await
     }
 
-    pub fn submit(&self, text: &str) -> Result<(), String> {
-        if self.lock().begin_turn(text)? == TurnRequest::Started {
-            let _ = self.wake_agent.try_send(());
+    pub async fn submit(&self, text: &str) -> anyhow::Result<()> {
+        if self.lock().await.begin_turn(text).await? == TurnRequest::Started {
+            self.wake_agent.signal(());
         }
         Ok(())
+    }
+
+    pub async fn wait_for_turn(&self) {
+        self.wake_agent.wait().await;
+    }
+}
+
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+impl EventSink for App {
+    async fn emit(&self, event: StreamEvent) {
+        self.lock().await.apply_stream_event(event);
     }
 }
 
 pub struct Connected {
     pub history: ServerMsg,
-    pub events: broadcast::Receiver<ServerMsg>,
-    pub replaced: oneshot::Receiver<()>,
+    pub events: Receiver<'static, Event>,
+    pub client: u64,
 }
+
+#[derive(Debug, PartialEq)]
+pub struct Replaced;
 
 #[derive(Debug, PartialEq)]
 pub enum TurnRequest {
@@ -51,17 +83,16 @@ pub enum TurnRequest {
 pub struct Shared {
     session: Session,
     streaming: Option<Vec<Block>>,
-    replace_client: Option<oneshot::Sender<()>>,
-    events: broadcast::Sender<ServerMsg>,
+    client: u64,
+    events: &'static Events,
 }
 
 impl Shared {
-    fn new(session: Session) -> Self {
-        let (events, _) = broadcast::channel(EVENT_BACKLOG);
+    fn new(session: Session, events: &'static Events) -> Self {
         Self {
             session,
             streaming: None,
-            replace_client: None,
+            client: 0,
             events,
         }
     }
@@ -71,32 +102,34 @@ impl Shared {
     }
 
     pub fn connect_client(&mut self) -> Connected {
-        let (replace, replaced) = oneshot::channel();
-        if let Some(previous) = self.replace_client.replace(replace) {
-            let _ = previous.send(());
-        }
+        self.client += 1;
+        self.events.send(Event::ClientReplaced);
         Connected {
             history: self.history(),
             events: self.events.subscribe(),
-            replaced,
+            client: self.client,
         }
     }
 
-    pub fn resync(&self) -> (ServerMsg, broadcast::Receiver<ServerMsg>) {
-        (self.history(), self.events.subscribe())
+    pub fn resync(&self, client: u64) -> Result<(ServerMsg, Receiver<'static, Event>), Replaced> {
+        if client != self.client {
+            return Err(Replaced);
+        }
+        Ok((self.history(), self.events.subscribe()))
     }
 
-    pub fn begin_turn(&mut self, text: &str) -> Result<TurnRequest, String> {
+    pub async fn begin_turn(&mut self, text: &str) -> anyhow::Result<TurnRequest> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(TurnRequest::IgnoredBlank);
         }
         if self.is_busy() {
-            return Err("The agent is still working on the previous message.".into());
+            bail!("The agent is still working on the previous message.");
         }
         self.session
             .push_or_undo(json!({ "role": "user", "content": text }))
-            .map_err(save_error)?;
+            .await
+            .context("saving session")?;
         self.streaming = Some(Vec::new());
         self.emit(ServerMsg::TurnStarted {
             text: text.to_owned(),
@@ -114,19 +147,17 @@ impl Shared {
         self.emit(message);
     }
 
-    pub fn commit_assistant_output(&mut self, content: Vec<Value>) {
-        if !content.is_empty() {
-            self.commit(json!({ "role": "assistant", "content": content }));
-        }
+    pub async fn commit_assistant_output(&mut self, content: Vec<Value>) -> anyhow::Result<()> {
         self.streaming = Some(Vec::new());
+        if content.is_empty() {
+            return Ok(());
+        }
+        self.commit(json!({ "role": "assistant", "content": content }))
+            .await
     }
 
-    pub fn commit(&mut self, message: Value) -> bool {
-        let saved = self.session.push(message);
-        if let Err(error) = &saved {
-            self.report_error(save_error(error));
-        }
-        saved.is_ok()
+    pub async fn commit(&mut self, message: Value) -> anyhow::Result<()> {
+        self.session.push(message).await.context("saving session")
     }
 
     pub fn finish_turn(&mut self, stop_reason: Option<String>) {
@@ -158,7 +189,7 @@ impl Shared {
     }
 
     fn emit(&self, message: ServerMsg) {
-        let _ = self.events.send(message);
+        self.events.send(Event::Server(message));
     }
 }
 
@@ -174,103 +205,121 @@ fn append_delta(blocks: &mut [Block], text: String) -> ServerMsg {
     ServerMsg::Delta { text }
 }
 
-fn save_error(error: impl std::fmt::Display) -> String {
-    format!("saving session: {error:#}")
+#[cfg(test)]
+pub fn test_app(messages: Vec<Value>) -> (&'static App, crate::session::StoreSpy) {
+    let (session, store) = crate::session::test_session(messages);
+    let events = Box::leak(Box::new(Events::new(EVENT_BACKLOG)));
+    (Box::leak(Box::new(App::new(session, events))), store)
 }
 
 #[cfg(test)]
-pub fn drain(events: &mut broadcast::Receiver<ServerMsg>) -> Vec<ServerMsg> {
-    std::iter::from_fn(|| events.try_recv().ok()).collect()
+pub fn drain(events: &mut Receiver<'static, Event>) -> Vec<ServerMsg> {
+    std::iter::from_fn(|| events.try_recv())
+        .filter_map(|event| match event {
+            Ok(Event::Server(message)) => Some(message),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use protocol::{BlockKind, Entry};
 
     use super::*;
-    use crate::session::{StoreSpy, test_session};
-
-    fn app_with(messages: Vec<Value>) -> (App, StoreSpy, mpsc::Receiver<()>) {
-        let (session, store) = test_session(messages);
-        let (wake, woken) = mpsc::channel(1);
-        (App::new(session, wake), store, woken)
-    }
+    use crate::session::StoreSpy;
 
     fn saving_ok(store: &StoreSpy) {
-        store.save.returns.set_fn(|_| Ok(()));
+        store.append.returns.set_fn(|_| Ok(()));
     }
 
-    fn busy_app() -> (App, StoreSpy, broadcast::Receiver<ServerMsg>) {
-        let (app, store, _) = app_with(vec![]);
+    async fn busy_app() -> (&'static App, StoreSpy, Receiver<'static, Event>) {
+        let (app, store) = test_app(vec![]);
         saving_ok(&store);
-        app.submit("go").unwrap();
-        let events = app.lock().connect_client().events;
+        app.submit("go").await.unwrap();
+        let events = app.lock().await.connect_client().events;
         (app, store, events)
     }
 
-    fn history_of(app: &App) -> ServerMsg {
-        app.lock().connect_client().history
+    async fn history_of(app: &App) -> ServerMsg {
+        app.lock().await.connect_client().history
     }
 
-    #[test]
-    fn submit_starts_turn_and_wakes_agent() {
-        let (app, store, mut woken) = app_with(vec![]);
+    async fn is_woken(app: &'static App) -> bool {
+        tokio::time::timeout(Duration::from_millis(10), app.wait_for_turn())
+            .await
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn submit_starts_turn_and_wakes_agent() {
+        let (app, store) = test_app(vec![]);
         saving_ok(&store);
-        let mut events = app.lock().connect_client().events;
-        app.submit("  hi  ").unwrap();
+        let mut events = app.lock().await.connect_client().events;
+        app.submit("  hi  ").await.unwrap();
         assert_eq!(
             drain(&mut events),
             [ServerMsg::TurnStarted { text: "hi".into() }]
         );
         assert_eq!(
-            app.lock().messages(),
+            app.lock().await.messages(),
             [json!({"role": "user", "content": "hi"})]
         );
-        assert!(woken.try_recv().is_ok());
+        assert!(is_woken(app).await);
     }
 
-    #[test]
-    fn submit_ignores_blank_text() {
-        let (app, _store, mut woken) = app_with(vec![]);
-        app.submit("   ").unwrap();
-        assert!(app.lock().messages().is_empty());
-        assert!(woken.try_recv().is_err());
+    #[tokio::test]
+    async fn submit_ignores_blank_text() {
+        let (app, _store) = test_app(vec![]);
+        app.submit("   ").await.unwrap();
+        assert!(app.lock().await.messages().is_empty());
+        assert!(!is_woken(app).await);
     }
 
-    #[test]
-    fn submit_rejected_while_busy() {
-        let (app, _store, _) = busy_app();
+    #[tokio::test]
+    async fn submit_rejected_while_busy() {
+        let (app, _store, _) = busy_app().await;
+        let error = app.submit("again").await.unwrap_err();
         assert_eq!(
-            app.submit("again"),
-            Err("The agent is still working on the previous message.".into())
+            error.to_string(),
+            "The agent is still working on the previous message."
         );
     }
 
-    #[test]
-    fn submit_reports_save_failure() {
-        let (app, store, mut woken) = app_with(vec![]);
-        store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
-        assert_eq!(app.submit("hi"), Err("saving session: disk full".into()));
-        assert!(woken.try_recv().is_err());
+    #[tokio::test]
+    async fn submit_reports_save_failure() {
+        let (app, store) = test_app(vec![]);
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full"))]);
+        let error = app.submit("hi").await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "saving session: disk full");
+        assert!(!is_woken(app).await);
     }
 
-    #[test]
-    fn failed_submit_leaves_no_message_behind() {
-        let (app, store, _) = app_with(vec![]);
-        store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
-        let _ = app.submit("hi");
-        assert!(app.lock().messages().is_empty());
+    #[tokio::test]
+    async fn failed_submit_leaves_no_message_behind() {
+        let (app, store) = test_app(vec![]);
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full"))]);
+        let _ = app.submit("hi").await;
+        assert!(app.lock().await.messages().is_empty());
         assert!(matches!(
-            history_of(&app),
+            history_of(app).await,
             ServerMsg::History { busy: false, .. }
         ));
     }
 
-    #[test]
-    fn history_of_idle_session() {
-        let (app, _, _) = app_with(vec![json!({"role": "user", "content": "q"})]);
+    #[tokio::test]
+    async fn history_of_idle_session() {
+        let (app, _) = test_app(vec![json!({"role": "user", "content": "q"})]);
         assert_eq!(
-            history_of(&app),
+            history_of(app).await,
             ServerMsg::History {
                 entries: vec![Entry {
                     role: Role::User,
@@ -281,14 +330,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn history_includes_streaming_output() {
-        let (app, _, _) = busy_app();
-        app.lock()
-            .apply_stream_event(StreamEvent::BlockStart(BlockKind::Text));
-        app.lock()
-            .apply_stream_event(StreamEvent::Delta("par".into()));
-        let ServerMsg::History { entries, busy } = history_of(&app) else {
+    #[tokio::test]
+    async fn history_includes_streaming_output() {
+        let (app, _, _) = busy_app().await;
+        app.emit(StreamEvent::BlockStart(BlockKind::Text)).await;
+        app.emit(StreamEvent::Delta("par".into())).await;
+        let ServerMsg::History { entries, busy } = history_of(app).await else {
             panic!()
         };
         assert!(busy);
@@ -301,25 +348,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn history_while_busy_without_output_has_no_empty_entry() {
-        let (app, _, _) = busy_app();
-        let ServerMsg::History { entries, busy } = history_of(&app) else {
+    #[tokio::test]
+    async fn history_while_busy_without_output_has_no_empty_entry() {
+        let (app, _, _) = busy_app().await;
+        let ServerMsg::History { entries, busy } = history_of(app).await else {
             panic!()
         };
         assert!(busy);
         assert_eq!(entries.len(), 1);
     }
 
-    #[test]
-    fn stream_events_are_broadcast() {
-        let (app, _, mut events) = busy_app();
-        app.lock()
-            .apply_stream_event(StreamEvent::BlockStart(BlockKind::Thinking));
-        app.lock()
-            .apply_stream_event(StreamEvent::Delta("hm".into()));
-        app.lock()
-            .apply_stream_event(StreamEvent::Notice("n".into()));
+    #[tokio::test]
+    async fn stream_events_are_broadcast() {
+        let (app, _, mut events) = busy_app().await;
+        app.emit(StreamEvent::BlockStart(BlockKind::Thinking)).await;
+        app.emit(StreamEvent::Delta("hm".into())).await;
+        app.emit(StreamEvent::Notice("n".into())).await;
         assert_eq!(
             drain(&mut events),
             [
@@ -332,55 +376,76 @@ mod tests {
         );
     }
 
-    #[test]
-    fn delta_before_any_block_is_still_broadcast() {
-        let (app, _, mut events) = busy_app();
-        app.lock()
-            .apply_stream_event(StreamEvent::Delta("x".into()));
+    #[tokio::test]
+    async fn delta_before_any_block_is_still_broadcast() {
+        let (app, _, mut events) = busy_app().await;
+        app.emit(StreamEvent::Delta("x".into())).await;
         assert_eq!(drain(&mut events), [ServerMsg::Delta { text: "x".into() }]);
     }
 
-    #[test]
-    fn committing_output_moves_it_out_of_streaming() {
-        let (app, _, _) = busy_app();
+    #[tokio::test]
+    async fn committing_output_moves_it_out_of_streaming() {
+        let (app, _, _) = busy_app().await;
+        app.emit(StreamEvent::BlockStart(BlockKind::Text)).await;
+        app.emit(StreamEvent::Delta("a".into())).await;
         app.lock()
-            .apply_stream_event(StreamEvent::BlockStart(BlockKind::Text));
-        app.lock()
-            .apply_stream_event(StreamEvent::Delta("a".into()));
-        app.lock()
-            .commit_assistant_output(vec![json!({"type": "text", "text": "a"})]);
-        let ServerMsg::History { entries, busy } = history_of(&app) else {
+            .await
+            .commit_assistant_output(vec![json!({"type": "text", "text": "a"})])
+            .await
+            .unwrap();
+        let ServerMsg::History { entries, busy } = history_of(app).await else {
             panic!()
         };
         assert!(busy);
         assert_eq!(entries[1].blocks, [Block::text("a")]);
     }
 
-    #[test]
-    fn empty_output_is_not_committed() {
-        let (app, _, _) = busy_app();
-        app.lock().commit_assistant_output(vec![]);
-        assert_eq!(app.lock().messages().len(), 1);
+    #[tokio::test]
+    async fn empty_output_is_not_committed() {
+        let (app, _, _) = busy_app().await;
+        app.lock()
+            .await
+            .commit_assistant_output(vec![])
+            .await
+            .unwrap();
+        assert_eq!(app.lock().await.messages().len(), 1);
     }
 
-    #[test]
-    fn commit_failure_is_reported() {
-        let (app, store, _) = app_with(vec![]);
-        store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
-        let mut events = app.lock().connect_client().events;
-        assert!(!app.lock().commit(json!({})));
-        assert_eq!(
-            drain(&mut events),
-            [ServerMsg::Error {
-                message: "saving session: disk full".into()
-            }]
-        );
+    #[tokio::test]
+    async fn commit_failure_is_returned() {
+        let (app, store) = test_app(vec![]);
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full"))]);
+        let error = app.lock().await.commit(json!({})).await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "saving session: disk full");
     }
 
-    #[test]
-    fn finish_turn_makes_app_idle() {
-        let (app, _, mut events) = busy_app();
-        app.lock().finish_turn(Some("end_turn".into()));
+    #[tokio::test]
+    async fn committing_failed_output_still_ends_the_streamed_block() {
+        let (app, store, _) = busy_app().await;
+        app.emit(StreamEvent::BlockStart(BlockKind::Text)).await;
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full"))]);
+        let committed = app
+            .lock()
+            .await
+            .commit_assistant_output(vec![json!({"type": "text", "text": "a"})])
+            .await;
+        assert!(committed.is_err());
+        let ServerMsg::History { entries, .. } = history_of(app).await else {
+            panic!()
+        };
+        assert_eq!(entries[1].blocks, [Block::text("a")]);
+    }
+
+    #[tokio::test]
+    async fn finish_turn_makes_app_idle() {
+        let (app, _, mut events) = busy_app().await;
+        app.lock().await.finish_turn(Some("end_turn".into()));
         assert_eq!(
             drain(&mut events),
             [ServerMsg::TurnDone {
@@ -388,26 +453,34 @@ mod tests {
             }]
         );
         assert!(matches!(
-            history_of(&app),
+            history_of(app).await,
             ServerMsg::History { busy: false, .. }
         ));
     }
 
-    #[test]
-    fn new_client_replaces_previous() {
-        let (app, _, _) = app_with(vec![]);
-        let mut first = app.lock().connect_client();
-        assert!(first.replaced.try_recv().is_err());
-        let _second = app.lock().connect_client();
-        assert!(first.replaced.try_recv().is_ok());
+    #[tokio::test]
+    async fn new_client_tells_earlier_clients_they_were_replaced() {
+        let (app, _) = test_app(vec![]);
+        let mut first = app.lock().await.connect_client();
+        assert_eq!(first.events.try_recv(), None);
+        let _second = app.lock().await.connect_client();
+        assert_eq!(first.events.try_recv(), Some(Ok(Event::ClientReplaced)));
     }
 
-    #[test]
-    fn resync_gives_history_and_only_later_events() {
-        let (app, _, _) = busy_app();
-        app.lock().notice("before".into());
-        let (history, mut events) = app.lock().resync();
-        app.lock().notice("after".into());
+    #[tokio::test]
+    async fn new_client_does_not_see_its_own_replacement() {
+        let (app, _) = test_app(vec![]);
+        let mut client = app.lock().await.connect_client();
+        assert_eq!(client.events.try_recv(), None);
+    }
+
+    #[tokio::test]
+    async fn resync_gives_history_and_only_later_events() {
+        let (app, _, _) = busy_app().await;
+        let client = app.lock().await.connect_client().client;
+        app.lock().await.notice("before".into());
+        let (history, mut events) = app.lock().await.resync(client).unwrap();
+        app.lock().await.notice("after".into());
         assert!(matches!(history, ServerMsg::History { busy: true, .. }));
         assert_eq!(
             drain(&mut events),
@@ -417,33 +490,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resync_does_not_replace_the_client() {
-        let (app, _, _) = app_with(vec![]);
-        let mut first = app.lock().connect_client();
-        let _ = app.lock().resync();
-        assert!(first.replaced.try_recv().is_err());
+    #[tokio::test]
+    async fn resync_of_a_replaced_client_is_refused() {
+        let (app, _) = test_app(vec![]);
+        let first = app.lock().await.connect_client().client;
+        let _second = app.lock().await.connect_client();
+        assert!(matches!(app.lock().await.resync(first), Err(Replaced)));
     }
 
-    #[test]
-    fn lock_survives_a_panic_while_held() {
-        let (app, _, _) = app_with(vec![]);
-        let app = std::sync::Arc::new(app);
-        let poisoner = app.clone();
-        let _ = std::thread::spawn(move || {
-            let _guard = poisoner.lock();
-            panic!("poison");
-        })
-        .join();
-        assert!(app.lock().messages().is_empty());
-    }
-
-    #[test]
-    fn report_error_and_notice_are_broadcast() {
-        let (app, _, _) = app_with(vec![]);
-        let mut events = app.lock().connect_client().events;
-        app.lock().report_error("e".into());
-        app.lock().notice("n".into());
+    #[tokio::test]
+    async fn report_error_and_notice_are_broadcast() {
+        let (app, _) = test_app(vec![]);
+        let mut events = app.lock().await.connect_client().events;
+        app.lock().await.report_error("e".into());
+        app.lock().await.notice("n".into());
         assert_eq!(
             drain(&mut events),
             [

@@ -72,7 +72,14 @@ struct Binaries {
 impl Binaries {
     async fn build() -> anyhow::Result<Self> {
         let mut cargo = Command::new(env!("CARGO"));
-        cargo.args(["build", "-p", "runner", "-p", "ui", "--message-format=json"]);
+        cargo.args([
+            "build",
+            "-p",
+            "runner-linux",
+            "-p",
+            "ui",
+            "--message-format=json",
+        ]);
         if !cfg!(debug_assertions) {
             cargo.arg("--release");
         }
@@ -166,7 +173,7 @@ static_dir = "{dist}"
 "#,
         runner = ports.runner,
         web = ports.web,
-        session = dir.join("session.json").display(),
+        session = dir.join("session.jsonl").display(),
         dist = dir.join("dist").display(),
     )
 }
@@ -266,7 +273,7 @@ mod tests {
     #[test]
     fn config_keeps_files_in_the_given_dir() {
         let text = config_text(Path::new("/d"), "http://fake", &ports());
-        assert!(text.contains(r#"session_file = "/d/session.json""#));
+        assert!(text.contains(r#"session_file = "/d/session.jsonl""#));
         assert!(text.contains(r#"static_dir = "/d/dist""#));
     }
 }

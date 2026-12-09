@@ -1,7 +1,9 @@
-use async_trait::async_trait;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use protocol::BlockKind;
 use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
@@ -18,12 +20,19 @@ pub struct Response {
 }
 
 #[cfg_attr(test, autospy::autospy)]
-#[async_trait]
-pub trait Model: Send + Sync {
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+pub trait Model: crate::MaybeSend + crate::MaybeSync {
     async fn stream(
         &self,
         messages: &[Value],
         tools: &[Value],
-        events: UnboundedSender<StreamEvent>,
+        #[cfg_attr(test, autospy(ignore))] events: &dyn EventSink,
     ) -> anyhow::Result<Response>;
+}
+
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+pub trait EventSink: crate::MaybeSync {
+    async fn emit(&self, event: StreamEvent);
 }

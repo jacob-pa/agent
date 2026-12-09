@@ -1,4 +1,7 @@
-use std::time::Duration;
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use core::time::Duration;
 
 use serde_json::Value;
 
@@ -22,14 +25,14 @@ pub fn after_failure(failure: &HttpFailure, attempt: u32) -> Decision {
     if !is_retryable_status(failure.status) || attempt >= MAX_ATTEMPTS {
         return Decision::GiveUp(message);
     }
-    tracing::warn!(attempt, "retryable {message}");
+    log::warn!("retryable {message} (attempt {attempt})");
     Decision::RetryAfter(wait(attempt, failure.retry_after))
 }
 
 pub fn after_send_error(error: &SendError, attempt: u32) -> Decision {
     match error {
         SendError::Transient(message) if attempt < MAX_ATTEMPTS => {
-            tracing::warn!(attempt, "connection error: {message}");
+            log::warn!("connection error: {message} (attempt {attempt})");
             Decision::RetryAfter(wait(attempt, None))
         }
         SendError::Transient(message) | SendError::Fatal(message) => {
@@ -49,7 +52,8 @@ fn wait(attempt: u32, retry_after: Option<Duration>) -> Duration {
 }
 
 fn backoff(attempt: u32) -> Duration {
-    Duration::from_millis(500 * 2u64.pow(attempt - 1))
+    let doublings = 2u64.saturating_pow(attempt.saturating_sub(1));
+    Duration::from_millis(500u64.saturating_mul(doublings))
 }
 
 fn error_message(body: &str) -> String {
@@ -165,5 +169,11 @@ mod tests {
             decision,
             Decision::GiveUp("sending request: bad url".into())
         );
+    }
+
+    #[test]
+    fn backoff_never_overflows() {
+        assert_eq!(wait(u32::MAX, None), MAX_WAIT);
+        assert_eq!(backoff(0), Duration::from_millis(500));
     }
 }

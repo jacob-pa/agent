@@ -1,3 +1,13 @@
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use anyhow::ensure;
+
+// A single event is a few kilobytes at most, so a longer one means the stream is broken, and
+// buffering it further would only exhaust the memory of a small device.
+const MAX_EVENT_BYTES: usize = 1024 * 1024;
+
 #[derive(Default)]
 pub struct SseParser {
     buffer: Vec<u8>,
@@ -5,13 +15,17 @@ pub struct SseParser {
 }
 
 impl SseParser {
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+    pub fn push(&mut self, chunk: &[u8]) -> anyhow::Result<Vec<String>> {
         self.buffer.extend_from_slice(chunk);
         let mut payloads = Vec::new();
         while let Some(line) = self.next_line() {
             payloads.extend(self.consume_line(&line));
         }
-        payloads
+        ensure!(
+            self.buffer.len() + self.data.len() <= MAX_EVENT_BYTES,
+            "a server-sent event exceeded {MAX_EVENT_BYTES} bytes"
+        );
+        Ok(payloads)
     }
 
     fn next_line(&mut self) -> Option<String> {
@@ -35,7 +49,7 @@ impl SseParser {
     }
 
     fn take_payload(&mut self) -> Option<String> {
-        (!self.data.is_empty()).then(|| std::mem::take(&mut self.data))
+        (!self.data.is_empty()).then(|| core::mem::take(&mut self.data))
     }
 
     fn append_data(&mut self, data: &str) {
@@ -51,7 +65,7 @@ mod tests {
     use super::*;
 
     fn parse_all(raw: &str) -> Vec<String> {
-        SseParser::default().push(raw.as_bytes())
+        SseParser::default().push(raw.as_bytes()).unwrap()
     }
 
     #[test]
@@ -87,8 +101,8 @@ mod tests {
     #[test]
     fn incomplete_event_waits_for_terminator() {
         let mut parser = SseParser::default();
-        assert!(parser.push(b"data: a\n").is_empty());
-        assert_eq!(parser.push(b"\n"), ["a"]);
+        assert!(parser.push(b"data: a\n").unwrap().is_empty());
+        assert_eq!(parser.push(b"\n").unwrap(), ["a"]);
     }
 
     #[test]
@@ -96,8 +110,22 @@ mod tests {
         let mut parser = SseParser::default();
         let payloads: Vec<String> = b"data: hello\n\ndata: world\n\n"
             .chunks(3)
-            .flat_map(|chunk| parser.push(chunk))
+            .flat_map(|chunk| parser.push(chunk).unwrap())
             .collect();
         assert_eq!(payloads, ["hello", "world"]);
+    }
+
+    #[test]
+    fn oversized_event_is_an_error() {
+        let mut parser = SseParser::default();
+        let error = parser.push(&vec![b'x'; MAX_EVENT_BYTES + 1]).unwrap_err();
+        assert!(error.to_string().contains("exceeded"));
+    }
+
+    #[test]
+    fn oversized_multi_line_payload_is_an_error() {
+        let line = format!("data: {}\n", "x".repeat(MAX_EVENT_BYTES / 2));
+        let mut parser = SseParser::default();
+        assert!(parser.push(line.repeat(3).as_bytes()).is_err());
     }
 }

@@ -52,11 +52,15 @@ impl<V: View> Chat<V> {
         !self.replaced
     }
 
-    pub fn submission(&self, socket_open: bool, text: String) -> Option<String> {
+    pub fn submission(
+        &self,
+        socket_open: bool,
+        text: String,
+    ) -> Result<Option<String>, serde_json::Error> {
         if self.busy || !socket_open || text.trim().is_empty() {
-            return None;
+            return Ok(None);
         }
-        Some(serde_json::to_string(&ClientMsg::UserMessage { text }).expect("ClientMsg serializes"))
+        serde_json::to_string(&ClientMsg::UserMessage { text }).map(Some)
     }
 
     pub fn connected(&mut self) {
@@ -289,7 +293,7 @@ mod tests {
     fn submission_serializes_user_message() {
         let (chat, _) = chat();
         assert_eq!(
-            chat.submission(true, "hi".into()).unwrap(),
+            chat.submission(true, "hi".into()).unwrap().unwrap(),
             r#"{"type":"user_message","text":"hi"}"#
         );
     }
@@ -298,19 +302,19 @@ mod tests {
     fn no_submission_while_busy() {
         let (mut chat, _) = chat();
         chat.handle(ServerMsg::TurnStarted { text: "a".into() });
-        assert_eq!(chat.submission(true, "b".into()), None);
+        assert_eq!(chat.submission(true, "b".into()).unwrap(), None);
     }
 
     #[test]
     fn no_submission_when_socket_closed() {
         let (chat, _) = chat();
-        assert_eq!(chat.submission(false, "hi".into()), None);
+        assert_eq!(chat.submission(false, "hi".into()).unwrap(), None);
     }
 
     #[test]
     fn no_submission_for_blank_text() {
         let (chat, _) = chat();
-        assert_eq!(chat.submission(true, " \n ".into()), None);
+        assert_eq!(chat.submission(true, " \n ".into()).unwrap(), None);
     }
 
     #[test]

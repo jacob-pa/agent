@@ -1,25 +1,29 @@
-use serde_json::{Value, json};
+use alloc::vec::Vec;
+
+use serde_json::{Map, Value, json};
 
 use crate::config::AgentConfig;
 
 pub fn body(config: &AgentConfig, messages: &[Value], tools: &[Value]) -> Value {
-    let mut body = json!({
-        "model": config.model,
-        "max_tokens": config.max_tokens,
-        "stream": true,
-        "system": config.system_prompt,
-        "messages": sanitize_for_echo(messages),
-        "thinking": { "type": "adaptive", "display": config.thinking_display },
-        "output_config": { "effort": config.effort },
-        "cache_control": { "type": "ephemeral" },
-    });
+    let mut body = Map::new();
+    body.insert("model".into(), json!(config.model));
+    body.insert("max_tokens".into(), json!(config.max_tokens));
+    body.insert("stream".into(), json!(true));
+    body.insert("system".into(), json!(config.system_prompt));
+    body.insert("messages".into(), json!(sanitize_for_echo(messages)));
+    body.insert(
+        "thinking".into(),
+        json!({ "type": "adaptive", "display": config.thinking_display }),
+    );
+    body.insert("output_config".into(), json!({ "effort": config.effort }));
+    body.insert("cache_control".into(), json!({ "type": "ephemeral" }));
     if !tools.is_empty() {
-        body["tools"] = Value::Array(tools.to_vec());
+        body.insert("tools".into(), Value::Array(tools.to_vec()));
     }
     if config.fallbacks {
-        body["fallbacks"] = json!("default");
+        body.insert("fallbacks".into(), json!("default"));
     }
-    body
+    Value::Object(body)
 }
 
 fn sanitize_for_echo(messages: &[Value]) -> Vec<Value> {
@@ -27,7 +31,10 @@ fn sanitize_for_echo(messages: &[Value]) -> Vec<Value> {
 }
 
 fn sanitize_message(message: &Value) -> Value {
-    let Some(content) = message["content"].as_array() else {
+    let Some(fields) = message.as_object() else {
+        return message.clone();
+    };
+    let Some(content) = fields.get("content").and_then(Value::as_array) else {
         return message.clone();
     };
     let Some(last_fallback) = content
@@ -36,9 +43,10 @@ fn sanitize_message(message: &Value) -> Value {
     else {
         return message.clone();
     };
-    let mut sanitized = message.clone();
-    sanitized["content"] = Value::Array(blocks_kept_after_fallback(content, last_fallback));
-    sanitized
+    let mut sanitized = fields.clone();
+    let kept = blocks_kept_after_fallback(content, last_fallback);
+    sanitized.insert("content".into(), Value::Array(kept));
+    Value::Object(sanitized)
 }
 
 fn blocks_kept_after_fallback(content: &[Value], last_fallback: usize) -> Vec<Value> {

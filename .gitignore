@@ -1,4 +1,3 @@
 target/
 crates/web/dist
-session.json
-session.json.tmp
+session.jsonl

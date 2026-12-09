@@ -4,17 +4,22 @@ mod request;
 mod retry;
 mod sse;
 
-use anyhow::{Context, anyhow};
-use async_trait::async_trait;
-use futures_util::StreamExt;
-use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
+use alloc::borrow::ToOwned;
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 
-use crate::auth::Auth;
+use anyhow::{Context, anyhow};
+use serde_json::Value;
+
 use crate::config::AgentConfig;
-use crate::model::{Model, Response, StreamEvent};
+use crate::credentials::Credentials;
+use crate::model::{EventSink, Model, Response};
+use crate::timer::Timer;
 use accumulator::Accumulator;
-use http::{ByteStream, Http, HttpReply, HttpRequest};
+use http::{BodySink, Http, HttpReply, HttpRequest, Reading};
 use retry::Decision;
 use sse::SseParser;
 
@@ -23,51 +28,66 @@ const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
 pub struct Client {
     http: Box<dyn Http>,
-    auth: Auth,
+    credentials: Box<dyn Credentials>,
+    timer: Box<dyn Timer>,
     config: AgentConfig,
 }
 
-#[async_trait]
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Model for Client {
     async fn stream(
         &self,
         messages: &[Value],
         tools: &[Value],
-        events: UnboundedSender<StreamEvent>,
+        events: &dyn EventSink,
     ) -> anyhow::Result<Response> {
-        let body = request::body(&self.config, messages, tools);
-        let bytes = self.send_with_retry(body).await?;
-        decode_stream(bytes, &events).await
+        let mut request = HttpRequest {
+            url: self.url(),
+            headers: Vec::new(),
+            body: request::body(&self.config, messages, tools),
+        };
+        self.send_with_retry(&mut request, events).await
     }
 }
 
 impl Client {
-    pub fn new(http: Box<dyn Http>, auth: Auth, config: AgentConfig) -> Self {
-        Self { http, auth, config }
+    pub fn new(
+        http: Box<dyn Http>,
+        credentials: Box<dyn Credentials>,
+        timer: Box<dyn Timer>,
+        config: AgentConfig,
+    ) -> Self {
+        Self {
+            http,
+            credentials,
+            timer,
+            config,
+        }
     }
 
-    async fn send_with_retry(&self, body: Value) -> anyhow::Result<ByteStream> {
-        let mut attempt = 0;
+    async fn send_with_retry(
+        &self,
+        request: &mut HttpRequest,
+        events: &dyn EventSink,
+    ) -> anyhow::Result<Response> {
+        let mut attempt: u32 = 0;
         loop {
-            attempt += 1;
-            let decision = match self.http.post(self.request(body.clone()).await?).await {
-                Ok(HttpReply::Streaming(bytes)) => return Ok(bytes),
+            attempt = attempt.saturating_add(1);
+            request.headers = self.headers().await?;
+            let mut decoder = Decoder::new(events);
+            let decision = match self.http.post(request, &mut decoder).await {
+                Ok(HttpReply::Delivered(delivered)) => {
+                    return delivered.and_then(|()| decoder.finish());
+                }
                 Ok(HttpReply::Failed(failure)) => retry::after_failure(&failure, attempt),
                 Err(error) => retry::after_send_error(&error, attempt),
             };
             match decision {
-                Decision::RetryAfter(wait) => tokio::time::sleep(wait).await,
+                Decision::RetryAfter(wait) => self.timer.sleep(wait).await,
                 Decision::GiveUp(message) => return Err(anyhow!(message)),
             }
         }
-    }
-
-    async fn request(&self, body: Value) -> anyhow::Result<HttpRequest> {
-        Ok(HttpRequest {
-            url: self.url(),
-            headers: self.headers().await?,
-            body,
-        })
     }
 
     fn url(&self) -> String {
@@ -79,60 +99,71 @@ impl Client {
         if self.config.fallbacks {
             headers.push(("anthropic-beta".into(), FALLBACK_BETA.into()));
         }
-        headers.push(self.auth.header().await?.into_pair());
+        headers.push(self.credentials.header().await?.into_pair());
         Ok(headers)
     }
 }
 
-async fn decode_stream(
-    mut bytes: ByteStream,
-    events: &UnboundedSender<StreamEvent>,
-) -> anyhow::Result<Response> {
-    let mut decoder = Decoder::default();
-    while let Some(chunk) = bytes.next().await {
-        let chunk = chunk.context("reading response stream")?;
-        for event in decoder.push(&chunk)? {
-            let _ = events.send(event);
-        }
-        if decoder.accumulator.is_done() {
-            break;
-        }
-    }
-    decoder.accumulator.finish()
-}
-
-#[derive(Default)]
-struct Decoder {
+struct Decoder<'a> {
     sse: SseParser,
     accumulator: Accumulator,
+    events: &'a dyn EventSink,
 }
 
-impl Decoder {
-    fn push(&mut self, chunk: &[u8]) -> anyhow::Result<Vec<StreamEvent>> {
-        let mut events = Vec::new();
-        for payload in self.sse.push(chunk) {
-            let event: Value = serde_json::from_str(&payload)
-                .with_context(|| format!("bad SSE payload: {payload}"))?;
-            events.extend(self.accumulator.handle(&event)?);
+impl<'a> Decoder<'a> {
+    fn new(events: &'a dyn EventSink) -> Self {
+        Self {
+            sse: SseParser::default(),
+            accumulator: Accumulator::default(),
+            events,
         }
-        Ok(events)
+    }
+
+    async fn handle_payload(&mut self, payload: &str) -> anyhow::Result<()> {
+        let event: Value =
+            serde_json::from_str(payload).with_context(|| format!("bad SSE payload: {payload}"))?;
+        if let Some(stream_event) = self.accumulator.handle(&event)? {
+            self.events.emit(stream_event).await;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> anyhow::Result<Response> {
+        self.accumulator.finish()
+    }
+}
+
+#[cfg_attr(feature = "send", async_trait::async_trait)]
+#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+impl BodySink for Decoder<'_> {
+    async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading> {
+        for payload in self.sse.push(bytes)? {
+            self.handle_payload(&payload).await?;
+        }
+        Ok(match self.accumulator.is_done() {
+            true => Reading::Done,
+            false => Reading::More,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::collections::VecDeque;
+    use std::io;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use futures_util::stream;
     use protocol::BlockKind;
     use serde_json::json;
-    use tokio::sync::mpsc;
 
-    use super::http::{HttpFailure, HttpSpy, SendError};
+    use super::http::{HttpFailure, SendError, deliver};
     use super::*;
-    use crate::auth::AntCliSpy;
     use crate::config::test_agent_config;
+    use crate::credentials::{AuthHeader, CredentialsSpy};
+    use crate::model::StreamEvent;
+    use crate::timer::TimerSpy;
 
     const HELLO_STREAM: &str = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"m\"}}\n\n",
@@ -144,47 +175,129 @@ mod tests {
         "data: {\"type\":\"message_stop\"}\n\n",
     );
 
-    fn chunked(raw: &str, size: usize) -> ByteStream {
-        let chunks: Vec<anyhow::Result<Vec<u8>>> = raw
-            .as_bytes()
-            .chunks(size)
-            .map(|c| Ok(c.to_vec()))
-            .collect();
-        Box::pin(stream::iter(chunks))
+    enum Scripted {
+        Body(Vec<io::Result<Vec<u8>>>),
+        Failed(u16),
+        Unsent(SendError),
     }
 
-    fn streaming(raw: &str) -> Result<HttpReply, SendError> {
-        Ok(HttpReply::Streaming(chunked(raw, 7)))
+    // The body sink is pushed into rather than returned, so a spy cannot script a reply.
+    #[derive(Clone, Default)]
+    struct ScriptedHttp {
+        replies: Arc<Mutex<VecDeque<Scripted>>>,
+        requests: Arc<Mutex<Vec<HttpRequest>>>,
     }
 
-    fn failed(status: u16) -> Result<HttpReply, SendError> {
-        Ok(HttpReply::Failed(HttpFailure {
-            status,
-            retry_after: None,
-            body: "nope".into(),
-        }))
+    impl ScriptedHttp {
+        fn script(&self, replies: impl IntoIterator<Item = Scripted>) {
+            self.replies.lock().unwrap().extend(replies);
+        }
+
+        fn requests(&self) -> Vec<HttpRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn next_reply(&self) -> Scripted {
+            let next = self.replies.lock().unwrap().pop_front();
+            next.expect("a scripted reply for every request")
+        }
     }
 
-    fn client(http: &HttpSpy, config: AgentConfig) -> Client {
-        Client::new(Box::new(http.clone()), Auth::ApiKey("key".into()), config)
+    #[async_trait::async_trait]
+    impl Http for ScriptedHttp {
+        async fn post(
+            &self,
+            request: &HttpRequest,
+            body: &mut dyn BodySink,
+        ) -> Result<HttpReply, SendError> {
+            self.requests.lock().unwrap().push(request.clone());
+            match self.next_reply() {
+                Scripted::Body(chunks) => Ok(HttpReply::Delivered(
+                    deliver(stream::iter(chunks), body).await,
+                )),
+                Scripted::Failed(status) => Ok(HttpReply::Failed(HttpFailure {
+                    status,
+                    retry_after: None,
+                    body: "nope".into(),
+                })),
+                Scripted::Unsent(error) => Err(error),
+            }
+        }
+    }
+
+    fn chunked(raw: &str, size: usize) -> Scripted {
+        Scripted::Body(
+            raw.as_bytes()
+                .chunks(size)
+                .map(|c| Ok(c.to_vec()))
+                .collect(),
+        )
+    }
+
+    fn streaming(raw: &str) -> Scripted {
+        chunked(raw, 7)
+    }
+
+    fn failed(status: u16) -> Scripted {
+        Scripted::Failed(status)
+    }
+
+    #[derive(Default)]
+    struct RecordingSink(Mutex<Vec<StreamEvent>>);
+
+    #[cfg_attr(feature = "send", async_trait::async_trait)]
+    #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+    impl EventSink for RecordingSink {
+        async fn emit(&self, event: StreamEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+
+    fn api_key() -> CredentialsSpy {
+        let credentials = CredentialsSpy::default();
+        credentials
+            .header
+            .returns
+            .set_fn(|_| Ok(AuthHeader::ApiKey("key".into())));
+        credentials
+    }
+
+    fn instant_timer() -> TimerSpy {
+        let timer = TimerSpy::default();
+        timer.sleep.returns.set_fn(|_| ());
+        timer
+    }
+
+    fn client_with(http: &ScriptedHttp, credentials: CredentialsSpy, timer: &TimerSpy) -> Client {
+        Client::new(
+            Box::new(http.clone()),
+            Box::new(credentials),
+            Box::new(timer.clone()),
+            test_agent_config(),
+        )
+    }
+
+    fn client(http: &ScriptedHttp, config: AgentConfig) -> Client {
+        Client::new(
+            Box::new(http.clone()),
+            Box::new(api_key()),
+            Box::new(instant_timer()),
+            config,
+        )
     }
 
     async fn stream_with(client: &Client) -> (anyhow::Result<Response>, Vec<StreamEvent>) {
-        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let sink = RecordingSink::default();
         let result = client
-            .stream(&[json!({"role": "user", "content": "hi"})], &[], sender)
+            .stream(&[json!({"role": "user", "content": "hi"})], &[], &sink)
             .await;
-        let mut events = Vec::new();
-        while let Ok(event) = receiver.try_recv() {
-            events.push(event);
-        }
-        (result, events)
+        (result, sink.0.into_inner().unwrap())
     }
 
     #[tokio::test]
     async fn streams_response_and_events() {
-        let http = HttpSpy::default();
-        http.post.returns.set([streaming(HELLO_STREAM)]);
+        let http = ScriptedHttp::default();
+        http.script([streaming(HELLO_STREAM)]);
         let (result, events) = stream_with(&client(&http, test_agent_config())).await;
         let response = result.unwrap();
         assert_eq!(response.content, [json!({"type": "text", "text": "Hello"})]);
@@ -201,13 +314,13 @@ mod tests {
 
     #[tokio::test]
     async fn posts_to_messages_endpoint_with_headers_and_body() {
-        let http = HttpSpy::default();
-        http.post.returns.set([streaming(HELLO_STREAM)]);
+        let http = ScriptedHttp::default();
+        http.script([streaming(HELLO_STREAM)]);
         stream_with(&client(&http, test_agent_config()))
             .await
             .0
             .unwrap();
-        let request = http.post.arguments.take().remove(0);
+        let request = http.requests().remove(0);
         assert_eq!(request.url, "https://api.test/v1/messages");
         assert_eq!(
             request.headers,
@@ -224,33 +337,31 @@ mod tests {
 
     #[tokio::test]
     async fn fallbacks_add_beta_header() {
-        let http = HttpSpy::default();
-        http.post.returns.set([streaming(HELLO_STREAM)]);
+        let http = ScriptedHttp::default();
+        http.script([streaming(HELLO_STREAM)]);
         let config = AgentConfig {
             fallbacks: true,
             ..test_agent_config()
         };
         stream_with(&client(&http, config)).await.0.unwrap();
-        let headers = http.post.arguments.take().remove(0).headers;
+        let headers = http.requests().remove(0).headers;
         assert!(headers.contains(&("anthropic-beta".into(), FALLBACK_BETA.into())));
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn retries_overloaded_then_succeeds() {
-        let http = HttpSpy::default();
-        http.post
-            .returns
-            .set([failed(529), streaming(HELLO_STREAM)]);
+        let http = ScriptedHttp::default();
+        http.script([failed(529), streaming(HELLO_STREAM)]);
         let (result, _) = stream_with(&client(&http, test_agent_config())).await;
         assert!(result.is_ok());
-        assert_eq!(http.post.arguments.len(), 2);
+        assert_eq!(http.requests().len(), 2);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn retries_transient_send_errors() {
-        let http = HttpSpy::default();
-        http.post.returns.set([
-            Err(SendError::Transient("reset".into())),
+        let http = ScriptedHttp::default();
+        http.script([
+            Scripted::Unsent(SendError::Transient("reset".into())),
             streaming(HELLO_STREAM),
         ]);
         assert!(
@@ -261,53 +372,46 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn gives_up_after_max_attempts() {
-        let http = HttpSpy::default();
-        http.post
-            .returns
-            .set((0..retry::MAX_ATTEMPTS).map(|_| failed(500)));
+        let http = ScriptedHttp::default();
+        http.script((0..retry::MAX_ATTEMPTS).map(|_| failed(500)));
         let error = stream_with(&client(&http, test_agent_config()))
             .await
             .0
             .unwrap_err();
         assert_eq!(error.to_string(), "API error 500: nope");
-        assert_eq!(http.post.arguments.len(), retry::MAX_ATTEMPTS as usize);
+        assert_eq!(http.requests().len(), retry::MAX_ATTEMPTS as usize);
     }
 
     #[tokio::test]
     async fn does_not_retry_client_errors() {
-        let http = HttpSpy::default();
-        http.post.returns.set([failed(400)]);
+        let http = ScriptedHttp::default();
+        http.script([failed(400)]);
         assert!(
             stream_with(&client(&http, test_agent_config()))
                 .await
                 .0
                 .is_err()
         );
-        assert_eq!(http.post.arguments.len(), 1);
+        assert_eq!(http.requests().len(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn refreshes_credentials_for_each_attempt() {
-        let http = HttpSpy::default();
-        http.post
-            .returns
-            .set([failed(529), streaming(HELLO_STREAM)]);
-        let ant = AntCliSpy::default();
-        ant.access_token
-            .returns
-            .set([Ok("one".into()), Ok("two".into())]);
-        let client = Client::new(
-            Box::new(http.clone()),
-            Auth::AntCli(Arc::new(ant)),
-            test_agent_config(),
-        );
-        stream_with(&client).await.0.unwrap();
+        let http = ScriptedHttp::default();
+        http.script([failed(529), streaming(HELLO_STREAM)]);
+        let credentials = CredentialsSpy::default();
+        credentials.header.returns.set([
+            Ok(AuthHeader::Bearer("one".into())),
+            Ok(AuthHeader::Bearer("two".into())),
+        ]);
+        stream_with(&client_with(&http, credentials, &instant_timer()))
+            .await
+            .0
+            .unwrap();
         let tokens: Vec<_> = http
-            .post
-            .arguments
-            .take()
+            .requests()
             .into_iter()
             .map(|r| r.headers[1].1.clone())
             .collect();
@@ -316,22 +420,16 @@ mod tests {
 
     #[tokio::test]
     async fn credential_failure_is_an_error() {
-        let ant = AntCliSpy::default();
-        ant.access_token.returns.set([Err(anyhow!("signed out"))]);
-        let client = Client::new(
-            Box::new(HttpSpy::default()),
-            Auth::AntCli(Arc::new(ant)),
-            test_agent_config(),
-        );
+        let credentials = CredentialsSpy::default();
+        credentials.header.returns.set([Err(anyhow!("signed out"))]);
+        let client = client_with(&ScriptedHttp::default(), credentials, &instant_timer());
         assert!(stream_with(&client).await.0.is_err());
     }
 
     #[tokio::test]
     async fn stream_ending_early_is_an_error() {
-        let http = HttpSpy::default();
-        http.post
-            .returns
-            .set([streaming("data: {\"type\":\"ping\"}\n\n")]);
+        let http = ScriptedHttp::default();
+        http.script([streaming("data: {\"type\":\"ping\"}\n\n")]);
         let error = stream_with(&client(&http, test_agent_config()))
             .await
             .0
@@ -341,8 +439,8 @@ mod tests {
 
     #[tokio::test]
     async fn bad_payload_is_an_error() {
-        let http = HttpSpy::default();
-        http.post.returns.set([streaming("data: not json\n\n")]);
+        let http = ScriptedHttp::default();
+        http.script([streaming("data: not json\n\n")]);
         let error = stream_with(&client(&http, test_agent_config()))
             .await
             .0
@@ -352,9 +450,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_error_is_an_error() {
-        let http = HttpSpy::default();
-        let broken: ByteStream = Box::pin(stream::iter([Err(anyhow!("reset"))]));
-        http.post.returns.set([Ok(HttpReply::Streaming(broken))]);
+        let http = ScriptedHttp::default();
+        http.script([Scripted::Body(vec![Err(io::Error::other("reset"))])]);
         let error = stream_with(&client(&http, test_agent_config()))
             .await
             .0
@@ -364,29 +461,15 @@ mod tests {
 
     #[tokio::test]
     async fn stops_reading_after_message_stop() {
-        let (sender, _receiver) = mpsc::unbounded_channel();
         let trailing = format!("{HELLO_STREAM}data: not json\n\n");
-        assert!(
-            decode_stream(chunked(&trailing, trailing.len()), &sender)
-                .await
-                .is_err()
-        );
-        assert!(
-            decode_stream(chunked(&trailing, HELLO_STREAM.len()), &sender)
-                .await
-                .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn closed_event_receiver_does_not_fail_stream() {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        drop(receiver);
-        assert!(
-            decode_stream(chunked(HELLO_STREAM, 7), &sender)
-                .await
-                .is_ok()
-        );
+        let http = ScriptedHttp::default();
+        http.script([
+            chunked(&trailing, trailing.len()),
+            chunked(&trailing, HELLO_STREAM.len()),
+        ]);
+        let client = client(&http, test_agent_config());
+        assert!(stream_with(&client).await.0.is_err());
+        assert!(stream_with(&client).await.0.is_ok());
     }
 
     #[test]
@@ -396,22 +479,20 @@ mod tests {
             ..test_agent_config()
         };
         assert_eq!(
-            client(&HttpSpy::default(), config).url(),
+            client(&ScriptedHttp::default(), config).url(),
             "http://h/v1/messages"
         );
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn waits_before_retrying() {
-        let http = HttpSpy::default();
-        http.post
-            .returns
-            .set([failed(529), streaming(HELLO_STREAM)]);
-        let started = tokio::time::Instant::now();
-        stream_with(&client(&http, test_agent_config()))
+        let http = ScriptedHttp::default();
+        http.script([failed(529), streaming(HELLO_STREAM)]);
+        let timer = instant_timer();
+        stream_with(&client_with(&http, api_key(), &timer))
             .await
             .0
             .unwrap();
-        assert_eq!(started.elapsed(), Duration::from_millis(500));
+        assert_eq!(timer.sleep.arguments, [Duration::from_millis(500)]);
     }
 }

@@ -1,4 +1,4 @@
-# Shared by both binaries: the runner reads [agent] and [runner], the UI server reads [ui].
+# Shared by every binary: the runner reads [agent] and [runner], the UI server reads [ui], the ESP32 firmware reads [agent] and [esp32].
 
 [agent]
 model = "claude-opus-5-5"
@@ -17,9 +17,14 @@ Answer the user's messages directly and concisely."""
 
 [runner]
 listen = "127.0.0.1:7801"
-session_file = "session.json"
+session_file = "session.jsonl"
 
 [ui]
 listen = "127.0.0.1:7800"
 runner_url = "ws://127.0.0.1:7801/ws"
 static_dir = "crates/web/dist"
+
+# Only the ESP32 firmware reads this; it replaces [agent].max_tokens to fit the chip's RAM.
+[esp32]
+max_tokens = 4096
+listen_port = 7801

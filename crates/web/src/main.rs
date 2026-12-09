@@ -23,31 +23,47 @@ struct Page {
 type SharedPage = Rc<RefCell<Page>>;
 
 fn main() {
-    let page = Rc::new(RefCell::new(build_page(&window().document().unwrap())));
-    install_key_handler(&page);
-    connect(&page);
-    page.borrow().input.focus().ok();
-}
-
-fn window() -> web_sys::Window {
-    web_sys::window().unwrap()
-}
-
-fn build_page(document: &Document) -> Page {
-    let by_id = |id: &str| {
-        document
-            .get_element_by_id(id)
-            .unwrap_or_else(|| panic!("#{id} missing"))
-    };
-    let view = DomView::new(document.clone(), by_id("log"), by_id("status"));
-    Page {
-        chat: Chat::new(view),
-        input: by_id("input").dyn_into().unwrap(),
-        socket: None,
+    if let Err(error) = start() {
+        report("the chat page failed to start", &error);
     }
 }
 
-fn install_key_handler(page: &SharedPage) {
+fn start() -> Result<(), JsValue> {
+    let document = window()?
+        .document()
+        .ok_or_else(|| JsValue::from("the page has no document"))?;
+    let page = Rc::new(RefCell::new(build_page(&document)?));
+    install_key_handler(&page)?;
+    connect(&page);
+    page.borrow().input.focus()
+}
+
+fn report(context: &str, error: &JsValue) {
+    web_sys::console::error_2(&format!("{context}:").into(), error);
+}
+
+fn window() -> Result<web_sys::Window, JsValue> {
+    web_sys::window().ok_or_else(|| JsValue::from("no browser window"))
+}
+
+fn build_page(document: &Document) -> Result<Page, JsValue> {
+    let by_id = |id: &str| {
+        document
+            .get_element_by_id(id)
+            .ok_or_else(|| JsValue::from(format!("#{id} missing")))
+    };
+    let view = DomView::new(document.clone(), by_id("log")?, by_id("status")?);
+    let input = by_id("input")?
+        .dyn_into()
+        .map_err(|_| JsValue::from("#input is not a text area"))?;
+    Ok(Page {
+        chat: Chat::new(view),
+        input,
+        socket: None,
+    })
+}
+
+fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {
     let handler_page = page.clone();
     let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
         if chat::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
@@ -56,35 +72,44 @@ fn install_key_handler(page: &SharedPage) {
         }
     });
     let input = &page.borrow().input;
-    input
-        .add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref())
-        .unwrap();
+    input.add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref())?;
     on_key.forget();
+    Ok(())
 }
 
 fn submit(page: &Page) {
     let Some(socket) = &page.socket else { return };
     let open = socket.ready_state() == WebSocket::OPEN;
-    if let Some(message) = page.chat.submission(open, page.input.value())
-        && socket.send_with_str(&message).is_ok()
-    {
-        page.input.set_value("");
+    match page.chat.submission(open, page.input.value()) {
+        Ok(Some(message)) => send(page, socket, &message),
+        Ok(None) => {}
+        Err(error) => report("encoding the message", &error.to_string().into()),
+    }
+}
+
+fn send(page: &Page, socket: &WebSocket, message: &str) {
+    match socket.send_with_str(message) {
+        Ok(()) => page.input.set_value(""),
+        Err(error) => report("sending the message", &error),
     }
 }
 
 fn connect(page: &SharedPage) {
-    let location = window().location();
-    let url = chat::socket_url(
-        &location.protocol().unwrap_or_default(),
-        &location.host().unwrap(),
-    );
-    let Ok(socket) = WebSocket::new(&url) else {
-        return schedule_reconnect(page);
-    };
+    if let Err(error) = open_socket(page) {
+        report("connecting to the runner", &error);
+        schedule_reconnect(page);
+    }
+}
+
+fn open_socket(page: &SharedPage) -> Result<(), JsValue> {
+    let location = window()?.location();
+    let url = chat::socket_url(&location.protocol().unwrap_or_default(), &location.host()?);
+    let socket = WebSocket::new(&url)?;
     on_open(&socket, page);
     on_message(&socket, page);
     on_close(&socket, page);
     page.borrow_mut().socket = Some(socket);
+    Ok(())
 }
 
 fn on_open(socket: &WebSocket, page: &SharedPage) {
@@ -127,12 +152,17 @@ fn should_reconnect(page: &Page, closed: &WebSocket) -> bool {
 }
 
 fn schedule_reconnect(page: &SharedPage) {
+    if let Err(error) = try_schedule_reconnect(page) {
+        report("scheduling a reconnect", &error);
+    }
+}
+
+fn try_schedule_reconnect(page: &SharedPage) -> Result<(), JsValue> {
     let page = page.clone();
     let callback = Closure::once_into_js(move || connect(&page));
-    window()
-        .set_timeout_with_callback_and_timeout_and_arguments_0(
-            callback.unchecked_ref(),
-            RECONNECT_DELAY_MS,
-        )
-        .unwrap();
+    window()?.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.unchecked_ref(),
+        RECONNECT_DELAY_MS,
+    )?;
+    Ok(())
 }

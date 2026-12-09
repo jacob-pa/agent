@@ -1,4 +1,5 @@
 use protocol::{BlockKind, Entry, Role};
+use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::chat::{NoteKind, View};
@@ -22,26 +23,63 @@ impl DomView {
         }
     }
 
-    fn element(&self, class_name: &str, text: &str) -> Element {
-        let element = self.document.create_element("div").unwrap();
+    fn element(&self, class_name: &str, text: &str) -> Result<Element, JsValue> {
+        let element = self.document.create_element("div")?;
         element.set_class_name(class_name);
         element.set_text_content(Some(text));
-        element
+        Ok(element)
     }
 
-    fn append_entry(&self, role: Role) -> Element {
-        let entry = self.element(entry_class(role), "");
-        self.log.append_child(&entry).unwrap();
-        entry
+    fn append_entry(&self, role: Role) -> Result<Element, JsValue> {
+        let entry = self.element(entry_class(role), "")?;
+        self.log.append_child(&entry)?;
+        Ok(entry)
     }
 
-    fn current_or_new_assistant_entry(&mut self) -> Element {
-        let entry = self
-            .current_entry
-            .take()
-            .unwrap_or_else(|| self.append_entry(Role::Assistant));
+    fn current_or_new_assistant_entry(&mut self) -> Result<Element, JsValue> {
+        let entry = match self.current_entry.take() {
+            Some(entry) => entry,
+            None => self.append_entry(Role::Assistant)?,
+        };
         self.current_entry = Some(entry.clone());
-        entry
+        Ok(entry)
+    }
+
+    fn try_render_entry(&mut self, entry: &Entry) -> Result<(), JsValue> {
+        let element = self.append_entry(entry.role)?;
+        for block in &entry.blocks {
+            let block = self.element(block_class(block.kind), &block.text)?;
+            element.append_child(&block)?;
+        }
+        Ok(())
+    }
+
+    fn try_begin_assistant_block(&mut self, kind: BlockKind) -> Result<(), JsValue> {
+        let entry = self.current_or_new_assistant_entry()?;
+        let block = self.element(block_class(kind), "")?;
+        entry.append_child(&block)?;
+        self.current_block = Some(block);
+        Ok(())
+    }
+
+    fn try_append_to_current_block(&self, text: &str) -> Result<(), JsValue> {
+        match &self.current_block {
+            Some(block) => block.insert_adjacent_text("beforeend", text),
+            None => Ok(()),
+        }
+    }
+
+    fn try_add_note(&self, kind: NoteKind, text: &str) -> Result<(), JsValue> {
+        let note = self.element(kind.class_name(), text)?;
+        self.log.append_child(&note)?;
+        Ok(())
+    }
+}
+
+// The chat logic has nowhere better to send a failed page update, so it goes to the console.
+fn report(result: Result<(), JsValue>) {
+    if let Err(error) = result {
+        web_sys::console::error_2(&"updating the page failed:".into(), &error);
     }
 }
 
@@ -52,25 +90,15 @@ impl View for DomView {
     }
 
     fn render_entry(&mut self, entry: &Entry) {
-        let element = self.append_entry(entry.role);
-        for block in &entry.blocks {
-            element
-                .append_child(&self.element(block_class(block.kind), &block.text))
-                .unwrap();
-        }
+        report(self.try_render_entry(entry));
     }
 
     fn begin_assistant_block(&mut self, kind: BlockKind) {
-        let entry = self.current_or_new_assistant_entry();
-        let block = self.element(block_class(kind), "");
-        entry.append_child(&block).unwrap();
-        self.current_block = Some(block);
+        report(self.try_begin_assistant_block(kind));
     }
 
     fn append_to_current_block(&mut self, text: &str) {
-        if let Some(block) = &self.current_block {
-            block.insert_adjacent_text("beforeend", text).unwrap();
-        }
+        report(self.try_append_to_current_block(text));
     }
 
     fn end_current_entry(&mut self) {
@@ -87,9 +115,7 @@ impl View for DomView {
     }
 
     fn add_note(&mut self, kind: NoteKind, text: &str) {
-        self.log
-            .append_child(&self.element(kind.class_name(), text))
-            .unwrap();
+        report(self.try_add_note(kind, text));
     }
 
     fn set_status(&mut self, text: &str) {
