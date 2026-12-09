@@ -70,7 +70,7 @@ Appending one message at a time is cheap and survives a crash: a partial last li
 It needs a file system, which the ESP32 lacks. It implements the core's `Tools` trait, so the agent loop is unchanged.
 
 **A path is allowed if, once canonicalized, it lies inside the canonicalized folder.**
-The threat is the model asking for a path outside the folder, not someone changing the folder while it reads, so a plain `canonicalize` and prefix check is enough; races with symlinks or renames made by others are out of scope. Anything that is neither a regular file nor a folder is refused before it is opened, so a FIFO or device can't hang a read. The agent only sees relative paths and errors carry no absolute path, so it is never told where the folder is.
+The threat is the model asking for a path outside the folder, not someone changing the folder while it reads, so a plain `canonicalize` and prefix check is enough; races with symlinks or renames made by others are out of scope. Absolute paths and `..` steps that climb above the folder are refused from the text alone, before the disk is touched, so the agent can't probe whether files outside exist. Anything that is neither a regular file nor a folder is refused before it is opened, so a FIFO or device can't hang a read. The agent only sees relative paths and errors carry no absolute path, so it is never told where the folder is.
 
 ## Errors
 

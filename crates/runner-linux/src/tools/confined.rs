@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, ErrorKind};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
 
@@ -39,12 +39,32 @@ impl ConfinedFolder {
     }
 
     fn resolve(&self, path: &str) -> anyhow::Result<PathBuf> {
+        if !stays_inside(Path::new(path)) {
+            bail!("the path leads outside the folder");
+        }
         let resolved = self.root.join(path).canonicalize().map_err(describe)?;
         if !resolved.starts_with(&self.root) {
             bail!("the path leads outside the folder");
         }
         Ok(resolved)
     }
+}
+
+// Checked before touching the disk, so the agent cannot learn whether a path outside exists.
+fn stays_inside(path: &Path) -> bool {
+    let mut depth = 0usize;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(parent) => depth = parent,
+                None => return false,
+            },
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    true
 }
 
 fn describe(error: io::Error) -> anyhow::Error {
@@ -180,6 +200,52 @@ mod tests {
             fixture.error(secret.to_str().unwrap()),
             "the path leads outside the folder"
         );
+    }
+
+    #[test]
+    fn absolute_paths_inside_are_rejected() {
+        let fixture = fixture();
+        let top = fixture.root.path().join("top.txt");
+        assert_eq!(
+            fixture.error(top.to_str().unwrap()),
+            "the path leads outside the folder"
+        );
+    }
+
+    #[test]
+    fn missing_paths_outside_look_the_same_as_existing_ones() {
+        let fixture = fixture();
+        for path in [
+            "../secret.txt",
+            "../missing.txt",
+            "../secret.txt/x",
+            "/missing",
+        ] {
+            assert_eq!(fixture.error(path), "the path leads outside the folder");
+        }
+    }
+
+    #[test]
+    fn missing_folders_cannot_be_used_to_climb_out() {
+        assert_eq!(
+            fixture().error("missing/../../secret.txt"),
+            "the path leads outside the folder"
+        );
+    }
+
+    #[test]
+    fn climbing_down_and_back_up_stays_inside() {
+        assert!(stays_inside(Path::new("a/b/../../c")));
+    }
+
+    #[test]
+    fn climbing_one_step_too_far_leaves() {
+        assert!(!stays_inside(Path::new("a/b/../../../c")));
+    }
+
+    #[test]
+    fn dots_stay_inside() {
+        assert!(stays_inside(Path::new("./a/./b")));
     }
 
     #[test]

@@ -93,7 +93,7 @@ The core `runner` crate must keep building without `std`. The C3 has no atomic c
 
 ## Reading files (Linux)
 
-Set `read_folder` under `[runner]` in `package/agent.toml` and the Linux runner gives the agent a `read` tool. It reads a text file, with numbered lines and an optional `offset` and `limit`, or lists a folder, and takes paths relative to that folder; the agent is never told the folder's real location. A path is resolved (following `..` and symbolic links) and refused unless it ends up inside the folder; anything that is not a regular file or a folder is refused too. One read returns at most 256 KiB.
+Set `read_folder` under `[runner]` in `package/agent.toml` and the Linux runner gives the agent a `read` tool. It reads a text file, with numbered lines and an optional `offset` and `limit`, or lists a folder, and takes paths relative to that folder; the agent is never told the folder's real location. Absolute paths and `..` steps that climb above the folder are refused without touching the disk. Any other path is resolved (following symbolic links) and refused unless it ends up inside the folder; anything that is not a regular file or a folder is refused too. One read returns at most 256 KiB.
 
 ## Adding a tool
 
