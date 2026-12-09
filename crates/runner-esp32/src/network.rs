@@ -7,8 +7,8 @@ use esp_radio::wifi::Interface;
 
 use crate::websocket::SERVER_TASKS;
 
-// One socket per client server task, one for API calls and one for DNS.
-const SOCKETS: usize = SERVER_TASKS + 2;
+// One socket per client server task, one for API calls, one for DNS and one for device discovery.
+const SOCKETS: usize = SERVER_TASKS + 3;
 
 pub fn start(spawner: Spawner, station: Interface) -> anyhow::Result<Stack<'static>> {
     let resources = Box::leak(Box::new(StackResources::<SOCKETS>::new()));

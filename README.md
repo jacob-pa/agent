@@ -6,7 +6,8 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 |---|---|
 | `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, streams replies from Anthropic, OpenAI (or any Chat Completions server) or Gemini, runs the agent loop, and will run tool calls (`src/tools.rs`). Everything platform-specific (HTTP, storage, credentials, timers, the client transport) sits behind a trait in `src/platform/`. |
 | `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum (`src/platform/`). Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. Offers the agent a `read` tool for one folder (`src/tools/read/`) when `[runner].read_folder` is set, a `service_logs` tool (`src/tools/logs/`) when `[runner].service_logs` is true, and a `service_status` tool (`src/tools/status/`) when `[runner].service_status` is true. |
-| `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Kept outside the workspace because it only builds for the chip. |
+| `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Offers the agent the network tools from `lan-tools`. Kept outside the workspace because it only builds for the chip. |
+| `crates/lan-tools` | `no_std` tools that look at the local network: `discover_devices`, `scan_wifi` and `sniff_stations`. They hold all the parsing and reporting; the socket and radio sit behind traits that the firmware implements (`crates/runner-esp32/src/platform/`). |
 | `crates/frontend` | Front ends, with no state of their own. `frontend web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and relays its WebSocket to the runner. `frontend chat` is a chat in your terminal that connects to the runner directly. `frontend ask "<message>"` prints the reply to one message and exits. `frontend send "<message>"` sends one message and leaves, and the runner stops once it has answered. |
 | `crates/web` | The chat page: Rust compiled to wasm (web-sys) and built with `trunk`. |
 | `crates/protocol` | The JSON messages exchanged between browser and runner. |
@@ -107,12 +108,17 @@ Set `service_logs = true` under `[runner]` and the Linux runner gives the agent 
 
 Set `service_status = true` under `[runner]` and the Linux runner gives the agent a `service_status` tool. It takes a systemd unit name (`service`) and runs `systemctl show` for a fixed set of properties, returning the unit's description, its active and sub state and since when, whether it is enabled, its result, its main PID, how its main process last ended (exit status or signal), its restart count, and its current memory, CPU time and tasks. Unit names are checked as for `service_logs`.
 
+## Network tools (ESP32)
+
+The firmware gives the agent three tools for looking at the network it is on. Use them only on networks you own or may test.
+
+- `discover_devices` (`seconds`, 1 to 10, default 3) asks over mDNS for the service types on the network, then for the instances of each, then sends an SSDP search. Every device that answers is listed by IP address with its host names, services and descriptive details (TXT keys such as `md` or `ty`, the SSDP `SERVER` and description URL). It needs no multicast group membership: both protocols answer a query from an ordinary port straight back to that port.
+- `scan_wifi` lists up to 20 nearby access points, strongest first, with SSID, BSSID, channel, signal and security. The connection may stall for the second or two the scan takes.
+- `sniff_stations` (`seconds`, 1 to 60, default 10) puts the radio in promiscuous mode on its current channel and lists every radio it hears: access points (named from their beacons), stations talking to one, and phones probing for networks, each with frame count, average signal and whether its MAC is randomised. Payloads are encrypted, so it sees only headers. It records at most 64 radios and 16 network names. There is no vendor list, to save flash; the tool tells the model that any vendor it names from a MAC prefix is a guess.
+
 ## Adding a tool
 
-Linux-only tools live in their own folder under `crates/runner-linux/src/tools/`, each implementing `Tool`; add one to the `Toolbox` in `build_tools` (`crates/runner-linux/src/main.rs`). A tool for every platform goes in the core:
-
-1. Add a `ToolSpec` (name, description, JSON Schema for its input) to `Toolbox::definitions()` in `crates/runner/src/tools.rs`. Every provider gets the same spec.
-2. Add a match arm for it in `Toolbox::run()`.
+Linux-only tools live in their own folder under `crates/runner-linux/src/tools/`, each implementing `Tool`; add one to the `Toolbox` in `build_tools` (`crates/runner-linux/src/main.rs`). Every tool implements `Tool` from `crates/runner/src/tools.rs`: a `ToolSpec` (name, description, JSON Schema for its input) and an async `run`. Each platform builds a `Toolbox` from the tools it offers and hands it to `Agent::new`. `no_std` tools that the ESP32 can run go in a library crate such as `crates/lan-tools`, with their hardware behind a trait.
 
 The agent loop (`Agent::run_turn` in `crates/runner/src/agent.rs`) already handles a reply that stops for tool use. It runs every tool call, sends all the results back in one user message, and continues until the model stops.
 

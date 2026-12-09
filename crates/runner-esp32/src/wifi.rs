@@ -1,11 +1,14 @@
 use anyhow::anyhow;
+use embassy_futures::select::{Either, select};
 use embassy_time::Timer;
 use esp_hal::peripherals::WIFI;
-use esp_radio::wifi::sta::StationConfig;
+use esp_radio::wifi::sta::{DisconnectedInfo, StationConfig};
 use esp_radio::wifi::{
-    AuthenticationMethodConfig, Config, ControllerConfig, Interface, Password, Ssid, WifiController,
+    AuthenticationMethodConfig, Config, ControllerConfig, Interface, Password, Ssid,
+    WifiController, WifiError,
 };
 
+use crate::platform::scanner::ScanRequests;
 use crate::secrets::Secrets;
 
 const RECONNECT_DELAY_SECONDS: u64 = 5;
@@ -34,19 +37,32 @@ fn station_config(secrets: &Secrets) -> anyhow::Result<Config> {
 }
 
 #[embassy_executor::task]
-pub async fn stay_connected(mut controller: WifiController<'static>) {
+pub async fn stay_connected(mut controller: WifiController<'static>, scans: &'static ScanRequests) {
     loop {
         match controller.connect_async().await {
-            Ok(_) => wait_for_disconnect(&controller).await,
+            Ok(_) => serve_scans_until_disconnected(&mut controller, scans).await,
             Err(error) => log::warn!("Wi-Fi connection failed: {error:?}"),
         }
         Timer::after_secs(RECONNECT_DELAY_SECONDS).await;
     }
 }
 
-async fn wait_for_disconnect(controller: &WifiController<'static>) {
+async fn serve_scans_until_disconnected(
+    controller: &mut WifiController<'static>,
+    scans: &'static ScanRequests,
+) {
     log::info!("Wi-Fi connected");
-    if let Err(error) = controller.wait_for_disconnect_async().await {
+    loop {
+        let event = select(controller.wait_for_disconnect_async(), scans.next()).await;
+        match event {
+            Either::First(disconnect) => return report_disconnect(disconnect),
+            Either::Second(()) => scans.answer(controller).await,
+        }
+    }
+}
+
+fn report_disconnect(disconnect: Result<DisconnectedInfo, WifiError>) {
+    if let Err(error) = disconnect {
         log::warn!("watching the Wi-Fi connection failed: {error:?}");
     }
     log::warn!("Wi-Fi disconnected");

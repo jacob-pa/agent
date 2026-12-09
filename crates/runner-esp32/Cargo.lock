@@ -1741,6 +1741,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lan-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "runner",
+ "serde_json",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2344,9 +2354,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "critical-section",
  "der 0.8.3",
  "embassy-executor",
+ "embassy-futures",
  "embassy-net",
+ "embassy-sync 0.9.0",
  "embassy-time",
  "embedded-io-async 0.7.0",
  "esp-alloc",
@@ -2357,6 +2370,7 @@ dependencies = [
  "esp-radio",
  "esp-rtos",
  "futures-util",
+ "lan-tools",
  "log",
  "picoserve",
  "reqwless",

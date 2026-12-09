@@ -5,7 +5,7 @@ ESP32_TARGET=riscv32imc-unknown-none-elf
 WASM_TARGET=wasm32-unknown-unknown
 PI_ZERO_2_W_TARGET=aarch64-unknown-linux-musl
 ESP32_FIRMWARE=crates/runner-esp32
-ESP32_CRATES=(-p protocol -p runner)
+ESP32_CRATES=(-p protocol -p runner -p lan-tools)
 
 main() {
     cd "$(dirname "$0")/.."
@@ -46,6 +46,7 @@ lint_esp32() {
     step "Linting the no_std crates for the ESP32"
     cargo clippy "${ESP32_CRATES[@]}" --target "$ESP32_TARGET" -- -D warnings
     cargo clippy -p runner --no-default-features --target "$ESP32_TARGET" -- -D warnings
+    cargo clippy -p lan-tools --no-default-features --target "$ESP32_TARGET" -- -D warnings
     (cd "$ESP32_FIRMWARE" && cargo clippy --release -- -D warnings)
 }
 

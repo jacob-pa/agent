@@ -11,11 +11,15 @@ mod websocket;
 mod wifi;
 
 use alloc::boxed::Box;
+use alloc::vec;
 
 use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
+use lan_tools::discover::DiscoverTool;
+use lan_tools::scan::ScanTool;
+use lan_tools::sniff::SniffTool;
 use runner::agent::Agent;
 use runner::hub::{Events, Hub};
 use runner::platform::store::MemoryStore;
@@ -28,6 +32,9 @@ use esp_backtrace as _;
 use config::Config;
 use platform::credentials::ApiKey;
 use platform::http::{EspHttp, TcpState};
+use platform::multicast::EspMulticast;
+use platform::scanner::{RadioScanner, ScanRequests};
+use platform::sniffer::EspSniffer;
 use platform::timer::EmbassyTimer;
 use secrets::Secrets;
 
@@ -60,12 +67,15 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let config = config::built_in()?;
     let secrets = secrets::built_in()?;
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
-    spawner.spawn(wifi::stay_connected(controller)?);
+    let sniffer = EspSniffer::new(controller.sniffer());
+    let scans = leak(ScanRequests::new());
+    spawner.spawn(wifi::stay_connected(controller, scans)?);
     let stack = network::start(spawner, station)?;
     let hub = start_hub().await?;
     serve_clients(spawner, stack, hub, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
-    build_agent(hub, stack, config, &secrets).run().await;
+    let tools = lan_tools(stack, scans, sniffer);
+    build_agent(hub, stack, config, &secrets, tools).run().await;
     Ok(())
 }
 
@@ -97,6 +107,7 @@ fn build_agent(
     stack: Stack<'static>,
     config: Config,
     secrets: &Secrets,
+    tools: Toolbox,
 ) -> Agent {
     let http = EspHttp::new(stack, leak(TcpState::new()), secrets.ca_certificate);
     let max_steps = config.agent.max_steps_per_turn;
@@ -106,7 +117,15 @@ fn build_agent(
         Box::new(EmbassyTimer),
     );
     let model = runner::providers::build_model(config.agent, transport);
-    Agent::new(hub, model, Toolbox::default(), max_steps)
+    Agent::new(hub, model, tools, max_steps)
+}
+
+fn lan_tools(stack: Stack<'static>, scans: &'static ScanRequests, sniffer: EspSniffer) -> Toolbox {
+    Toolbox::new(vec![
+        Box::new(DiscoverTool::new(Box::new(EspMulticast::new(stack)))),
+        Box::new(ScanTool::new(Box::new(RadioScanner::new(scans)))),
+        Box::new(SniffTool::new(Box::new(sniffer))),
+    ])
 }
 
 // Everything the firmware builds lives until the chip resets, so it is never freed.
