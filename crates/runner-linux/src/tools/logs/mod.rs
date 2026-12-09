@@ -4,7 +4,7 @@ mod render;
 
 use std::sync::Arc;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, bail};
 use runner::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 pub use journal::Journal;
 pub use journalctl::Journalctl;
 
-use super::input::positive;
+use super::input::{positive, string};
 use journal::{LogEnd, LogRequest};
 
 const SERVICE_LOGS: &str = "service_logs";
@@ -63,10 +63,7 @@ fn service_logs_spec() -> ToolSpec {
 }
 
 fn parse_input(input: &Value) -> anyhow::Result<LogRequest> {
-    let service = input
-        .get("service")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("service must be a string"))?;
+    let service = string(input, "service")?;
     Ok(LogRequest {
         service: service.to_owned(),
         from: log_end(input)?,
@@ -85,6 +82,7 @@ fn log_end(input: &Value) -> anyhow::Result<LogEnd> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::anyhow;
     use journal::JournalSpy;
 
     use super::*;

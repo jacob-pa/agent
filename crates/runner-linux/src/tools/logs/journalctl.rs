@@ -7,8 +7,8 @@ use anyhow::{Context, anyhow, bail};
 use super::journal::{Journal, LogEnd, LogRequest};
 use super::render::render;
 use crate::tools::lines::{Page, collect_lines};
+use crate::tools::unit_name::check_service_name;
 
-const MAX_SERVICE_NAME: usize = 256;
 const MAX_ERROR_BYTES: u64 = 4096;
 
 pub struct Journalctl {
@@ -57,20 +57,6 @@ impl Drop for Running {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn check_service_name(name: &str) -> anyhow::Result<()> {
-    if name.is_empty() || name.len() > MAX_SERVICE_NAME {
-        bail!("the service name must be 1 to {MAX_SERVICE_NAME} characters long");
-    }
-    if name.starts_with('-') || !name.chars().all(allowed_in_unit_name) {
-        bail!("the service name may only hold letters, digits and : - _ . @ \\");
-    }
-    Ok(())
-}
-
-fn allowed_in_unit_name(character: char) -> bool {
-    character.is_ascii_alphanumeric() || ":-_.@\\".contains(character)
 }
 
 fn arguments(request: &LogRequest) -> Vec<String> {
@@ -144,12 +130,6 @@ mod tests {
             program: "sh".into(),
             leading_arguments: vec!["-c".into(), script.into(), "journalctl".into()],
         }
-    }
-
-    fn error_for(service: &str) -> String {
-        let journal = fake("echo should not run");
-        let error = journal.read(request(service, LogEnd::End, 5)).unwrap_err();
-        error.to_string()
     }
 
     #[test]
@@ -230,45 +210,20 @@ mod tests {
     }
 
     #[test]
-    fn other_spawn_failures_are_described() {
-        let error = describe_spawn_failure(std::io::Error::other("boom"));
-        assert_eq!(error.to_string(), "cannot run journalctl: boom");
-    }
-
-    #[test]
-    fn unit_names_with_every_allowed_character_pass() {
-        assert!(check_service_name("getty@tty1.service").is_ok());
-        assert!(check_service_name("a-b_c:d\\x2de").is_ok());
-    }
-
-    #[test]
-    fn empty_names_are_rejected() {
+    fn bad_service_names_are_refused_before_running() {
+        let journal = fake("echo should not run");
+        let error = journal
+            .read(request("--file=x", LogEnd::End, 5))
+            .unwrap_err();
         assert_eq!(
-            error_for(""),
-            "the service name must be 1 to 256 characters long"
-        );
-    }
-
-    #[test]
-    fn overlong_names_are_rejected() {
-        assert_eq!(
-            error_for(&"a".repeat(MAX_SERVICE_NAME + 1)),
-            "the service name must be 1 to 256 characters long"
-        );
-    }
-
-    #[test]
-    fn names_that_look_like_options_are_rejected() {
-        assert_eq!(
-            error_for("--file=/etc/shadow"),
+            error.to_string(),
             "the service name may only hold letters, digits and : - _ . @ \\"
         );
     }
 
     #[test]
-    fn globs_spaces_and_paths_are_rejected() {
-        for name in ["*", "web?", "[ab]", "a b", "../x", "a/b", "a\nb", "ä"] {
-            assert!(check_service_name(name).is_err(), "{name:?}");
-        }
+    fn other_spawn_failures_are_described() {
+        let error = describe_spawn_failure(std::io::Error::other("boom"));
+        assert_eq!(error.to_string(), "cannot run journalctl: boom");
     }
 }

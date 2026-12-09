@@ -4,7 +4,7 @@ mod listing;
 
 use std::sync::Arc;
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use runner::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 pub use confined::ConfinedFolder;
 pub use folder::Folder;
 
-use super::input::positive;
+use super::input::{positive, string};
 use super::lines::LineWindow;
 
 const READ: &str = "read";
@@ -63,10 +63,7 @@ fn read_spec() -> ToolSpec {
 }
 
 fn parse_input(input: &Value) -> anyhow::Result<(String, LineWindow)> {
-    let path = input
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("path must be a string"))?;
+    let path = string(input, "path")?;
     let window = LineWindow {
         offset: positive(input, "offset", 1)?,
         limit: positive(input, "limit", DEFAULT_LIMIT)?,
@@ -76,6 +73,7 @@ fn parse_input(input: &Value) -> anyhow::Result<(String, LineWindow)> {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::anyhow;
     use folder::FolderSpy;
 
     use super::*;

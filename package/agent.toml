@@ -32,6 +32,9 @@ session_file = "session.jsonl"
 # Linux only: lets the agent read the journal of any systemd service it names, as far as the
 # runner's user may read it. Off unless set.
 # service_logs = true
+# Linux only: lets the agent read the state of any systemd unit it names through systemctl
+# show: running or failed, how its main process last ended, restarts, memory and CPU. Off unless set.
+# service_status = true
 
 [frontend]
 listen = "127.0.0.1:7800"

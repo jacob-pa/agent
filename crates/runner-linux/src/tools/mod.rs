@@ -2,6 +2,9 @@ mod input;
 mod lines;
 mod logs;
 mod read;
+mod status;
+mod unit_name;
 
 pub use logs::{Journalctl, ServiceLogsTool};
 pub use read::{ConfinedFolder, ReadTool};
+pub use status::{ServiceStatusTool, Systemctl};

@@ -24,7 +24,7 @@ use platform::credentials::{Auth, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
-use tools::{ConfinedFolder, Journalctl, ReadTool, ServiceLogsTool};
+use tools::{ConfinedFolder, Journalctl, ReadTool, ServiceLogsTool, ServiceStatusTool, Systemctl};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -94,7 +94,11 @@ fn build_agent(hub: &'static Hub, auth: Auth, config: &Config) -> anyhow::Result
 }
 
 fn build_tools(runner: &RunnerConfig) -> anyhow::Result<Toolbox> {
-    let tools = [read_tool(runner)?, service_logs_tool(runner)];
+    let tools = [
+        read_tool(runner)?,
+        service_logs_tool(runner),
+        service_status_tool(runner),
+    ];
     Ok(Toolbox::new(tools.into_iter().flatten().collect()))
 }
 
@@ -113,6 +117,14 @@ fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
     }
     tracing::info!("the agent may read the logs of any service");
     Some(Box::new(ServiceLogsTool::new(Arc::new(Journalctl::new()))))
+}
+
+fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
+    if !runner.service_status {
+        return None;
+    }
+    tracing::info!("the agent may read the status of any service");
+    Some(Box::new(ServiceStatusTool::new(Arc::new(Systemctl::new()))))
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {

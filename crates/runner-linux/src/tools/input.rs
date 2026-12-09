@@ -1,6 +1,13 @@
 use anyhow::anyhow;
 use serde_json::Value;
 
+pub fn string<'a>(input: &'a Value, field: &str) -> anyhow::Result<&'a str> {
+    input
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("{field} must be a string"))
+}
+
 pub fn positive(input: &Value, field: &str, default: usize) -> anyhow::Result<usize> {
     match input.get(field) {
         None | Some(Value::Null) => Ok(default),
@@ -20,6 +27,19 @@ mod tests {
 
     fn limit_of(input: Value) -> anyhow::Result<usize> {
         positive(&input, "limit", 7)
+    }
+
+    #[test]
+    fn strings_are_taken() {
+        assert_eq!(string(&json!({"name": "web"}), "name").unwrap(), "web");
+    }
+
+    #[test]
+    fn missing_or_other_values_are_not_strings() {
+        for input in [json!({}), json!({"name": 1}), json!({"name": null})] {
+            let error = string(&input, "name").unwrap_err();
+            assert_eq!(error.to_string(), "name must be a string");
+        }
     }
 
     #[test]
