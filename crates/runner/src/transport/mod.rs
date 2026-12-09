@@ -1,4 +1,3 @@
-pub mod http;
 mod retry;
 mod sse;
 
@@ -9,10 +8,10 @@ use alloc::vec::Vec;
 use anyhow::anyhow;
 use serde_json::Value;
 
-use crate::credentials::{AuthHeader, Credentials};
 use crate::model::{EventSink, Response, StreamEvent};
-use crate::timer::Timer;
-use http::{BodySink, Http, HttpReply, HttpRequest, Reading};
+use crate::ports::credentials::{Credential, Credentials};
+use crate::ports::http::{BodySink, Http, HttpReply, HttpRequest, Reading};
+use crate::ports::timer::Timer;
 use retry::Decision;
 use sse::SseParser;
 
@@ -24,10 +23,10 @@ pub struct Transport {
     timer: Box<dyn Timer>,
 }
 
-pub struct Request {
+pub struct ApiRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub auth: fn(AuthHeader) -> (String, String),
+    pub auth_header: fn(Credential) -> (String, String),
     pub body: Value,
 }
 
@@ -53,17 +52,17 @@ impl Transport {
 
     pub async fn stream<D: StreamDecoder>(
         &self,
-        request: &Request,
+        request: &ApiRequest,
         events: &dyn EventSink,
     ) -> anyhow::Result<Response> {
         let mut attempt: u32 = 0;
         loop {
             attempt = attempt.saturating_add(1);
             let http_request = self.http_request(request).await?;
-            let mut decoder = SseDecoder::<D>::new(events);
-            let decision = match self.http.post(&http_request, &mut decoder).await {
+            let mut body = SseBody::<D>::new(events);
+            let decision = match self.http.post(&http_request, &mut body).await {
                 Ok(HttpReply::Delivered(delivered)) => {
-                    return delivered.and_then(|()| decoder.finish());
+                    return delivered.and_then(|()| body.finish());
                 }
                 Ok(HttpReply::Failed(failure)) => retry::after_failure(&failure, attempt),
                 Err(error) => retry::after_send_error(&error, attempt),
@@ -76,9 +75,9 @@ impl Transport {
     }
 
     // Credentials are fetched for every attempt, because a short-lived token may expire between them.
-    async fn http_request(&self, request: &Request) -> anyhow::Result<HttpRequest> {
+    async fn http_request(&self, request: &ApiRequest) -> anyhow::Result<HttpRequest> {
         let mut headers = request.headers.clone();
-        headers.push((request.auth)(self.credentials.header().await?));
+        headers.push((request.auth_header)(self.credentials.credential().await?));
         Ok(HttpRequest {
             url: request.url.clone(),
             headers,
@@ -87,13 +86,13 @@ impl Transport {
     }
 }
 
-struct SseDecoder<'a, D> {
+struct SseBody<'a, D> {
     sse: SseParser,
     decoder: D,
     events: &'a dyn EventSink,
 }
 
-impl<'a, D: StreamDecoder> SseDecoder<'a, D> {
+impl<'a, D: StreamDecoder> SseBody<'a, D> {
     fn new(events: &'a dyn EventSink) -> Self {
         Self {
             sse: SseParser::default(),
@@ -116,7 +115,7 @@ impl<'a, D: StreamDecoder> SseDecoder<'a, D> {
 
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-impl<D: StreamDecoder> BodySink for SseDecoder<'_, D> {
+impl<D: StreamDecoder> BodySink for SseBody<'_, D> {
     async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading> {
         for payload in self.sse.push(bytes)? {
             self.handle_payload(&payload).await?;
@@ -136,10 +135,10 @@ pub mod testing {
 
     use futures_util::stream;
 
-    use super::http::{HttpFailure, SendError, deliver};
     use super::*;
-    use crate::credentials::CredentialsSpy;
-    use crate::timer::TimerSpy;
+    use crate::ports::credentials::CredentialsSpy;
+    use crate::ports::http::{HttpFailure, SendError, deliver};
+    use crate::ports::timer::TimerSpy;
 
     pub enum Scripted {
         Body(Vec<io::Result<Vec<u8>>>),
@@ -230,12 +229,12 @@ pub mod testing {
         }
     }
 
-    pub fn credentials(header: AuthHeader) -> CredentialsSpy {
+    pub fn credentials(credential: Credential) -> CredentialsSpy {
         let credentials = CredentialsSpy::default();
         credentials
-            .header
+            .credential
             .returns
-            .set_fn(move |_| Ok(header.clone()));
+            .set_fn(move |_| Ok(credential.clone()));
         credentials
     }
 
@@ -248,7 +247,7 @@ pub mod testing {
     pub fn transport(http: &ScriptedHttp) -> Transport {
         Transport::new(
             Box::new(http.clone()),
-            Box::new(credentials(AuthHeader::ApiKey("key".into()))),
+            Box::new(credentials(Credential::ApiKey("key".into()))),
             Box::new(instant_timer()),
         )
     }
@@ -261,11 +260,11 @@ mod tests {
 
     use serde_json::json;
 
-    use super::http::SendError;
     use super::testing::*;
     use super::*;
     use crate::conversation::Content;
-    use crate::credentials::CredentialsSpy;
+    use crate::ports::credentials::CredentialsSpy;
+    use crate::ports::http::SendError;
 
     // Each payload is a line of text; "end" finishes the response.
     #[derive(Default)]
@@ -297,13 +296,13 @@ mod tests {
 
     const HELLO: &str = "data: hel\n\ndata: lo\n\ndata: end\n\n";
 
-    fn request() -> Request {
-        Request {
+    fn request() -> ApiRequest {
+        ApiRequest {
             url: "https://api.test/x".into(),
             headers: alloc::vec![("version".into(), "1".into())],
-            auth: |header| match header {
-                AuthHeader::ApiKey(key) => ("key".into(), key),
-                AuthHeader::Bearer(token) => ("token".into(), token),
+            auth_header: |credential| match credential {
+                Credential::ApiKey(key) => ("key".into(), key),
+                Credential::Bearer(token) => ("token".into(), token),
             },
             body: json!({"a": 1}),
         }
@@ -379,7 +378,7 @@ mod tests {
         let timer = instant_timer();
         let transport = Transport::new(
             Box::new(http.clone()),
-            Box::new(credentials(AuthHeader::ApiKey("key".into()))),
+            Box::new(credentials(Credential::ApiKey("key".into()))),
             Box::new(timer.clone()),
         );
         stream_with(&transport).await.0.unwrap();
@@ -390,9 +389,9 @@ mod tests {
     async fn refreshes_credentials_for_each_attempt() {
         let http = ScriptedHttp::replying([Scripted::Failed(529), streaming(HELLO)]);
         let credentials = CredentialsSpy::default();
-        credentials.header.returns.set([
-            Ok(AuthHeader::Bearer("one".into())),
-            Ok(AuthHeader::Bearer("two".into())),
+        credentials.credential.returns.set([
+            Ok(Credential::Bearer("one".into())),
+            Ok(Credential::Bearer("two".into())),
         ]);
         let transport = Transport::new(
             Box::new(http.clone()),
@@ -411,7 +410,10 @@ mod tests {
     #[tokio::test]
     async fn credential_failure_is_an_error() {
         let credentials = CredentialsSpy::default();
-        credentials.header.returns.set([Err(anyhow!("signed out"))]);
+        credentials
+            .credential
+            .returns
+            .set([Err(anyhow!("signed out"))]);
         let transport = Transport::new(
             Box::new(ScriptedHttp::default()),
             Box::new(credentials),

@@ -30,7 +30,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use runner::conversation::Provider;
+    use runner::providers::Provider;
 
     use super::*;
 

@@ -8,15 +8,14 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use anyhow::Context;
 use serde_json::Value;
 
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
-use crate::credentials::AuthHeader;
-use crate::model::{EventSink, Model, Response, StopReason, StreamEvent};
-use crate::transport::{Request, StreamDecoder, Transport};
-use accumulator::{Accumulator, Reply};
+use crate::model::{EventSink, Model, Response, StopReason};
+use crate::ports::credentials::Credential;
+use crate::transport::{ApiRequest, Transport};
+use accumulator::{Accumulator, ApiMessage};
 
 const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -36,7 +35,7 @@ impl Model for Anthropic {
         events: &dyn EventSink,
     ) -> anyhow::Result<Response> {
         let request = self.request(messages, tools);
-        self.transport.stream::<Decoder>(&request, events).await
+        self.transport.stream::<Accumulator>(&request, events).await
     }
 }
 
@@ -45,11 +44,11 @@ impl Anthropic {
         Self { transport, config }
     }
 
-    fn request(&self, messages: &[Message], tools: &[ToolSpec]) -> Request {
-        Request {
+    fn request(&self, messages: &[Message], tools: &[ToolSpec]) -> ApiRequest {
+        ApiRequest {
             url: self.url(),
             headers: self.headers(),
-            auth: auth_header,
+            auth_header,
             body: request::body(&self.config, messages, tools),
         }
     }
@@ -70,38 +69,19 @@ impl Anthropic {
     }
 }
 
-fn auth_header(header: AuthHeader) -> (String, String) {
-    match header {
-        AuthHeader::ApiKey(key) => ("x-api-key".into(), key),
-        AuthHeader::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
+fn auth_header(credential: Credential) -> (String, String) {
+    match credential {
+        Credential::ApiKey(key) => ("x-api-key".into(), key),
+        Credential::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
     }
 }
 
-#[derive(Default)]
-struct Decoder(Accumulator);
-
-impl StreamDecoder for Decoder {
-    fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
-        let event: Value =
-            serde_json::from_str(payload).with_context(|| format!("bad SSE payload: {payload}"))?;
-        Ok(self.0.handle(&event)?.into_iter().collect())
-    }
-
-    fn is_done(&self) -> bool {
-        self.0.is_done()
-    }
-
-    fn finish(self) -> anyhow::Result<Response> {
-        Ok(response(self.0.finish()?))
-    }
-}
-
-fn response(reply: Reply) -> Response {
+fn response(message: ApiMessage) -> Response {
     Response {
-        stop_reason: reply
+        stop_reason: message
             .stop_reason
-            .map(|reason| stop_reason(reason, reply.stop_details.as_ref())),
-        content: content::from_api(reply.blocks),
+            .map(|reason| stop_reason(reason, message.stop_details.as_ref())),
+        content: content::from_api(message.blocks),
     }
 }
 
@@ -130,6 +110,7 @@ mod tests {
     use super::*;
     use crate::config::test_agent_config;
     use crate::conversation::Content;
+    use crate::model::StreamEvent;
     use crate::transport::testing::{RecordingSink, ScriptedHttp, streaming, transport};
 
     const HELLO_STREAM: &str = concat!(
@@ -238,7 +219,7 @@ mod tests {
     #[test]
     fn api_key_header() {
         assert_eq!(
-            auth_header(AuthHeader::ApiKey("k".into())),
+            auth_header(Credential::ApiKey("k".into())),
             ("x-api-key".into(), "k".into())
         );
     }
@@ -246,7 +227,7 @@ mod tests {
     #[test]
     fn bearer_header() {
         assert_eq!(
-            auth_header(AuthHeader::Bearer("t".into())),
+            auth_header(Credential::Bearer("t".into())),
             ("authorization".into(), "Bearer t".into())
         );
     }
@@ -289,7 +270,7 @@ mod tests {
 
     #[test]
     fn missing_stop_reason_stays_missing() {
-        let reply = Reply::default();
-        assert_eq!(response(reply).stop_reason, None);
+        let message = ApiMessage::default();
+        assert_eq!(response(message).stop_reason, None);
     }
 }

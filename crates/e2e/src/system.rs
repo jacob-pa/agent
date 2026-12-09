@@ -32,7 +32,7 @@ impl System {
         let config = write_config(dir.path(), api_base, &ports)?;
         let runner = spawn_runner(&binaries.runner, &config)?;
         wait_for_port(ports.runner).await?;
-        let web = spawn_web(&binaries.ui, &config)?;
+        let web = spawn_web(&binaries.frontend, &config)?;
         wait_for_port(ports.web).await?;
         Ok(Self {
             binaries,
@@ -49,7 +49,7 @@ impl System {
     }
 
     pub async fn terminal(&self, typed_lines: &[&str]) -> anyhow::Result<String> {
-        let mut terminal = spawn_terminal(&self.binaries.ui, &self.config)?;
+        let mut terminal = spawn_terminal(&self.binaries.frontend, &self.config)?;
         let mut stdin = terminal.stdin.take().context("terminal stdin")?;
         stdin.write_all(typed_input(typed_lines).as_bytes()).await?;
         drop(stdin);
@@ -66,7 +66,7 @@ fn typed_input(lines: &[&str]) -> String {
 
 struct Binaries {
     runner: PathBuf,
-    ui: PathBuf,
+    frontend: PathBuf,
 }
 
 impl Binaries {
@@ -77,7 +77,7 @@ impl Binaries {
             "-p",
             "runner-linux",
             "-p",
-            "ui",
+            "frontend",
             "--message-format=json",
         ]);
         if !cfg!(debug_assertions) {
@@ -86,7 +86,7 @@ impl Binaries {
         let messages = run_quietly(cargo.current_dir(workspace_root()), "cargo build").await?;
         Ok(Self {
             runner: built_executable(&messages, "runner")?,
-            ui: built_executable(&messages, "ui")?,
+            frontend: built_executable(&messages, "frontend")?,
         })
     }
 }
@@ -166,7 +166,7 @@ api_base = "{api_base}"
 listen = "127.0.0.1:{runner}"
 session_file = "{session}"
 
-[ui]
+[frontend]
 listen = "127.0.0.1:{web}"
 runner_url = "ws://127.0.0.1:{runner}/ws"
 static_dir = "{dist}"
@@ -191,7 +191,7 @@ fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
 fn spawn_web(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     let mut command = Command::new(binary);
     command.arg("--config").arg(config).arg("web");
-    spawn_service(command, "ui web")
+    spawn_service(command, "frontend web")
 }
 
 fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
@@ -212,7 +212,7 @@ fn spawn_terminal(binary: &Path, config: &Path) -> anyhow::Result<Child> {
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("starting ui terminal")
+        .context("starting frontend terminal")
 }
 
 #[cfg(test)]
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn missing_executable_is_an_error() {
-        assert!(built_executable(CARGO_MESSAGES, "ui").is_err());
+        assert!(built_executable(CARGO_MESSAGES, "frontend").is_err());
         assert!(built_executable(CARGO_MESSAGES, "protocol").is_err());
     }
 

@@ -8,14 +8,15 @@ use protocol::BlockKind;
 use serde_json::{Map, Value, json};
 
 use crate::conversation::parse_tool_input;
-use crate::model::StreamEvent;
+use crate::model::{Response, StreamEvent};
+use crate::transport::StreamDecoder;
 
 // The API numbers content blocks from zero. A far larger index means a corrupt stream, and
 // growing the block list to reach it could exhaust the memory of a small device.
 const MAX_BLOCKS: usize = 1024;
 
 #[derive(Debug, Default, PartialEq)]
-pub struct Reply {
+pub struct ApiMessage {
     pub blocks: Vec<Value>,
     pub stop_reason: Option<String>,
     pub stop_details: Option<Value>,
@@ -30,8 +31,24 @@ pub struct Accumulator {
     done: bool,
 }
 
+impl StreamDecoder for Accumulator {
+    fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
+        let event: Value =
+            serde_json::from_str(payload).with_context(|| format!("bad SSE payload: {payload}"))?;
+        Ok(self.handle(&event)?.into_iter().collect())
+    }
+
+    fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn finish(self) -> anyhow::Result<Response> {
+        Ok(super::response(self.into_message()?))
+    }
+}
+
 impl Accumulator {
-    pub fn handle(&mut self, event: &Value) -> anyhow::Result<Option<StreamEvent>> {
+    fn handle(&mut self, event: &Value) -> anyhow::Result<Option<StreamEvent>> {
         match event["type"].as_str().unwrap_or_default() {
             "content_block_start" => self.start_block(event),
             "content_block_delta" => self.apply_delta(event),
@@ -46,15 +63,11 @@ impl Accumulator {
         }
     }
 
-    pub fn is_done(&self) -> bool {
-        self.done
-    }
-
-    pub fn finish(self) -> anyhow::Result<Reply> {
+    fn into_message(self) -> anyhow::Result<ApiMessage> {
         if !self.done {
             bail!("stream ended before message_stop");
         }
-        Ok(Reply {
+        Ok(ApiMessage {
             blocks: self
                 .blocks
                 .into_iter()
@@ -229,10 +242,10 @@ mod tests {
         json!({"type": "message_stop"})
     }
 
-    fn finished(events: &[Value]) -> Reply {
+    fn finished(events: &[Value]) -> ApiMessage {
         let mut accumulator = Accumulator::default();
         feed(&mut accumulator, events);
-        accumulator.finish().unwrap()
+        accumulator.into_message().unwrap()
     }
 
     #[test]
@@ -301,7 +314,10 @@ mod tests {
                 StreamEvent::Delta("lo".into())
             ]
         );
-        assert_eq!(accumulator.finish().unwrap().blocks[0]["text"], "Hello");
+        assert_eq!(
+            accumulator.into_message().unwrap().blocks[0]["text"],
+            "Hello"
+        );
     }
 
     #[test]
@@ -426,7 +442,7 @@ mod tests {
 
     #[test]
     fn finish_before_message_stop_is_an_error() {
-        assert!(Accumulator::default().finish().is_err());
+        assert!(Accumulator::default().into_message().is_err());
     }
 
     #[test]

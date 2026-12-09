@@ -1,17 +1,7 @@
 use alloc::boxed::Box;
 use core::time::Duration;
 
-use runner::credentials::{AuthHeader, Credentials};
-use runner::timer::Timer;
-
-pub struct ApiKey(pub &'static str);
-
-#[async_trait::async_trait(?Send)]
-impl Credentials for ApiKey {
-    async fn header(&self) -> anyhow::Result<AuthHeader> {
-        Ok(AuthHeader::ApiKey(self.0.into()))
-    }
-}
+use runner::ports::timer::Timer;
 
 pub struct EmbassyTimer;
 

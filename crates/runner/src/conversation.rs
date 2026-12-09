@@ -6,18 +6,9 @@ pub use protocol::Role;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-const INVALID_INPUT_KEY: &str = "__invalid_json";
+use crate::providers::Provider;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Provider {
-    #[default]
-    #[serde(rename = "anthropic")]
-    Anthropic,
-    #[serde(rename = "openai")]
-    OpenAi,
-    #[serde(rename = "gemini")]
-    Gemini,
-}
+const INVALID_INPUT_KEY: &str = "__invalid_json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -31,12 +22,12 @@ pub enum Content {
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        extra: Option<Extra>,
+        extra: Option<ProviderFields>,
     },
     Thinking {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        extra: Option<Extra>,
+        extra: Option<ProviderFields>,
     },
     ToolCall(ToolCall),
     ToolResult(ToolResult),
@@ -52,7 +43,7 @@ pub struct ToolCall {
     pub name: String,
     pub input: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra: Option<Extra>,
+    pub extra: Option<ProviderFields>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,10 +54,9 @@ pub struct ToolResult {
     pub is_error: bool,
 }
 
-// Fields one provider attached to a block, such as a thinking signature, that only that provider
-// understands. They are echoed back to it and dropped for every other provider.
+// Echoed back only to the provider that attached them, and dropped for every other provider.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Extra {
+pub struct ProviderFields {
     pub provider: Provider,
     pub fields: Map<String, Value>,
 }
@@ -120,7 +110,7 @@ impl ToolCall {
     }
 }
 
-impl Extra {
+impl ProviderFields {
     pub fn from_unknown_fields(
         provider: Provider,
         object: &Map<String, Value>,
@@ -134,15 +124,22 @@ impl Extra {
         (!fields.is_empty()).then_some(Self { provider, fields })
     }
 
-    pub fn fields_for(extra: Option<&Extra>, provider: Provider) -> Option<&Map<String, Value>> {
+    pub fn fields_for(
+        extra: Option<&ProviderFields>,
+        provider: Provider,
+    ) -> Option<&Map<String, Value>> {
         extra
             .filter(|extra| extra.provider == provider)
             .map(|extra| &extra.fields)
     }
 }
 
-pub fn merge_extra(object: &mut Map<String, Value>, extra: Option<&Extra>, provider: Provider) {
-    if let Some(fields) = Extra::fields_for(extra, provider) {
+pub fn merge_extra(
+    object: &mut Map<String, Value>,
+    extra: Option<&ProviderFields>,
+    provider: Provider,
+) {
+    if let Some(fields) = ProviderFields::fields_for(extra, provider) {
         object.extend(fields.clone());
     }
 }
@@ -163,8 +160,8 @@ mod tests {
         value.as_object().unwrap().clone()
     }
 
-    fn signed(provider: Provider) -> Extra {
-        Extra {
+    fn signed(provider: Provider) -> ProviderFields {
+        ProviderFields {
             provider,
             fields: object(json!({"signature": "s"})),
         }
@@ -231,7 +228,7 @@ mod tests {
     fn unknown_fields_become_extra() {
         let block = object(json!({"type": "thinking", "thinking": "hm", "signature": "s"}));
         assert_eq!(
-            Extra::from_unknown_fields(Provider::Anthropic, &block, &["type", "thinking"]),
+            ProviderFields::from_unknown_fields(Provider::Anthropic, &block, &["type", "thinking"]),
             Some(signed(Provider::Anthropic))
         );
     }
@@ -240,7 +237,7 @@ mod tests {
     fn no_unknown_fields_means_no_extra() {
         let block = object(json!({"type": "text", "text": "a"}));
         assert_eq!(
-            Extra::from_unknown_fields(Provider::Anthropic, &block, &["type", "text"]),
+            ProviderFields::from_unknown_fields(Provider::Anthropic, &block, &["type", "text"]),
             None
         );
     }

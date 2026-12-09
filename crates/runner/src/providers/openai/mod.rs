@@ -8,9 +8,9 @@ use alloc::vec::Vec;
 
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
-use crate::credentials::AuthHeader;
-use crate::model::{EventSink, Model, Response, StreamEvent};
-use crate::transport::{Request, StreamDecoder, Transport};
+use crate::model::{EventSink, Model, Response};
+use crate::ports::credentials::Credential;
+use crate::transport::{ApiRequest, Transport};
 use accumulator::Accumulator;
 
 // Speaks the Chat Completions API, which OpenAI and most compatible servers (vLLM, Ollama,
@@ -29,13 +29,13 @@ impl Model for OpenAi {
         tools: &[ToolSpec],
         events: &dyn EventSink,
     ) -> anyhow::Result<Response> {
-        let request = Request {
+        let request = ApiRequest {
             url: self.url(),
             headers: Vec::new(),
-            auth: auth_header,
+            auth_header,
             body: request::body(&self.config, messages, tools),
         };
-        self.transport.stream::<Decoder>(&request, events).await
+        self.transport.stream::<Accumulator>(&request, events).await
     }
 }
 
@@ -52,26 +52,9 @@ impl OpenAi {
     }
 }
 
-fn auth_header(header: AuthHeader) -> (String, String) {
-    let (AuthHeader::ApiKey(secret) | AuthHeader::Bearer(secret)) = header;
+fn auth_header(credential: Credential) -> (String, String) {
+    let (Credential::ApiKey(secret) | Credential::Bearer(secret)) = credential;
     ("authorization".into(), format!("Bearer {secret}"))
-}
-
-#[derive(Default)]
-struct Decoder(Accumulator);
-
-impl StreamDecoder for Decoder {
-    fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
-        self.0.handle(payload)
-    }
-
-    fn is_done(&self) -> bool {
-        self.0.is_done()
-    }
-
-    fn finish(self) -> anyhow::Result<Response> {
-        self.0.finish()
-    }
 }
 
 #[cfg(test)]
@@ -81,8 +64,10 @@ mod tests {
 
     use super::*;
     use crate::config::test_agent_config;
-    use crate::conversation::{Content, Provider};
+    use crate::conversation::Content;
     use crate::model::StopReason;
+    use crate::model::StreamEvent;
+    use crate::providers::Provider;
     use crate::transport::testing::{RecordingSink, ScriptedHttp, sse, streaming, transport};
 
     fn config() -> AgentConfig {
@@ -139,7 +124,7 @@ mod tests {
     #[test]
     fn bearer_token_is_sent_the_same_way() {
         assert_eq!(
-            auth_header(AuthHeader::Bearer("t".into())),
+            auth_header(Credential::Bearer("t".into())),
             ("authorization".into(), "Bearer t".into())
         );
     }

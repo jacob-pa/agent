@@ -4,12 +4,14 @@ use alloc::vec::Vec;
 use serde_json::{Map, Value, json};
 
 use crate::conversation::{
-    Content, Extra, Message, Provider, Role, ToolCall, ToolResult, merge_extra,
+    Content, Message, ProviderFields, Role, ToolCall, ToolResult, merge_extra,
 };
+
+use crate::providers::Provider;
 
 const ANTHROPIC: Provider = Provider::Anthropic;
 
-pub fn messages_to_api(messages: &[Message]) -> Vec<Value> {
+pub fn to_api(messages: &[Message]) -> Vec<Value> {
     messages.iter().filter_map(message_to_api).collect()
 }
 
@@ -66,8 +68,8 @@ fn block_to_api(content: &Content) -> Option<Value> {
 }
 
 // The API only accepts thinking it signed itself, so thinking from elsewhere stays local.
-fn thinking_to_api(text: &str, extra: Option<&Extra>) -> Option<Value> {
-    Extra::fields_for(extra, ANTHROPIC)?;
+fn thinking_to_api(text: &str, extra: Option<&ProviderFields>) -> Option<Value> {
+    ProviderFields::fields_for(extra, ANTHROPIC)?;
     Some(with_extra(
         json!({"type": "thinking", "thinking": text}),
         extra,
@@ -90,7 +92,7 @@ fn tool_result_to_api(result: &ToolResult) -> Value {
     })
 }
 
-fn with_extra(mut block: Value, extra: Option<&Extra>) -> Value {
+fn with_extra(mut block: Value, extra: Option<&ProviderFields>) -> Value {
     if let Some(fields) = block.as_object_mut() {
         merge_extra(fields, extra, ANTHROPIC);
     }
@@ -122,14 +124,14 @@ fn declined_from_api(block: Value) -> Option<Content> {
 fn text_from_api(fields: &Map<String, Value>) -> Content {
     Content::Text {
         text: string_field_of(fields, "text"),
-        extra: Extra::from_unknown_fields(ANTHROPIC, fields, &["type", "text"]),
+        extra: ProviderFields::from_unknown_fields(ANTHROPIC, fields, &["type", "text"]),
     }
 }
 
 fn thinking_from_api(fields: &Map<String, Value>) -> Content {
     Content::Thinking {
         text: string_field_of(fields, "thinking"),
-        extra: Extra::from_unknown_fields(ANTHROPIC, fields, &["type", "thinking"]),
+        extra: ProviderFields::from_unknown_fields(ANTHROPIC, fields, &["type", "thinking"]),
     }
 }
 
@@ -138,7 +140,11 @@ fn tool_call_from_api(fields: &Map<String, Value>) -> ToolCall {
         id: string_field_of(fields, "id"),
         name: string_field_of(fields, "name"),
         input: fields.get("input").cloned().unwrap_or_else(|| json!({})),
-        extra: Extra::from_unknown_fields(ANTHROPIC, fields, &["type", "id", "name", "input"]),
+        extra: ProviderFields::from_unknown_fields(
+            ANTHROPIC,
+            fields,
+            &["type", "id", "name", "input"],
+        ),
     }
 }
 
@@ -174,7 +180,7 @@ mod tests {
     fn signed_thinking(text: &str, provider: Provider) -> Content {
         Content::Thinking {
             text: text.into(),
-            extra: Some(Extra {
+            extra: Some(ProviderFields {
                 provider,
                 fields: json!({"signature": "sig"}).as_object().unwrap().clone(),
             }),
@@ -210,7 +216,7 @@ mod tests {
     #[test]
     fn single_user_text_is_sent_as_a_string() {
         assert_eq!(
-            messages_to_api(&[Message::user_text("hi")]),
+            to_api(&[Message::user_text("hi")]),
             [json!({"role": "user", "content": "hi"})]
         );
     }
@@ -218,7 +224,7 @@ mod tests {
     #[test]
     fn assistant_text_is_sent_as_blocks() {
         assert_eq!(
-            messages_to_api(&[Message::assistant(vec![Content::text("a")])]),
+            to_api(&[Message::assistant(vec![Content::text("a")])]),
             [json!({"role": "assistant", "content": [{"type": "text", "text": "a"}]})]
         );
     }
@@ -227,7 +233,7 @@ mod tests {
     fn own_signed_thinking_is_sent_back_with_its_signature() {
         let message = Message::assistant(vec![signed_thinking("hm", ANTHROPIC)]);
         assert_eq!(
-            messages_to_api(&[message])[0]["content"],
+            to_api(&[message])[0]["content"],
             json!([{"type": "thinking", "thinking": "hm", "signature": "sig"}])
         );
     }
@@ -239,7 +245,7 @@ mod tests {
             Content::text("a"),
         ]);
         assert_eq!(
-            messages_to_api(&[message])[0]["content"],
+            to_api(&[message])[0]["content"],
             json!([{"type": "text", "text": "a"}])
         );
     }
@@ -247,7 +253,7 @@ mod tests {
     #[test]
     fn unsigned_thinking_is_not_sent() {
         let message = Message::assistant(vec![Content::thinking("hm")]);
-        assert!(messages_to_api(&[message]).is_empty());
+        assert!(to_api(&[message]).is_empty());
     }
 
     #[test]
@@ -261,7 +267,7 @@ mod tests {
                 is_error: true,
             })]),
         ];
-        let sent = messages_to_api(&messages);
+        let sent = to_api(&messages);
         assert_eq!(sent[0]["content"], json!([api_tool_use("t1")]));
         assert_eq!(
             sent[1]["content"],
@@ -273,7 +279,7 @@ mod tests {
     fn own_opaque_blocks_are_sent_unchanged() {
         let block = json!({"type": "redacted_thinking", "data": "x"});
         let message = Message::assistant(vec![opaque(block.clone())]);
-        assert_eq!(messages_to_api(&[message])[0]["content"], json!([block]));
+        assert_eq!(to_api(&[message])[0]["content"], json!([block]));
     }
 
     #[test]
@@ -282,7 +288,7 @@ mod tests {
             provider: Provider::Gemini,
             data: json!({}),
         }]);
-        assert!(messages_to_api(&[message]).is_empty());
+        assert!(to_api(&[message]).is_empty());
     }
 
     #[test]
@@ -290,14 +296,14 @@ mod tests {
         let block = json!({"type": "text", "text": "a", "citations": [1]});
         let content = from_api(vec![block.clone()]);
         let message = Message::assistant(content);
-        assert_eq!(messages_to_api(&[message])[0]["content"], json!([block]));
+        assert_eq!(to_api(&[message])[0]["content"], json!([block]));
     }
 
     #[test]
     fn user_text_with_extra_stays_a_block() {
         let block = json!({"type": "text", "text": "a", "citations": [1]});
         let message = Message::user(from_api(vec![block.clone()]));
-        assert_eq!(messages_to_api(&[message])[0]["content"], json!([block]));
+        assert_eq!(to_api(&[message])[0]["content"], json!([block]));
     }
 
     #[test]
@@ -377,7 +383,7 @@ mod tests {
             json!({"type": "text", "text": "a"}),
         ]);
         assert_eq!(
-            messages_to_api(&[Message::assistant(content)])[0]["content"],
+            to_api(&[Message::assistant(content)])[0]["content"],
             json!([{"type": "fallback"}, {"type": "text", "text": "a"}])
         );
     }

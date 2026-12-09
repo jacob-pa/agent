@@ -2,7 +2,7 @@ use alloc::string::String;
 
 use serde::Deserialize;
 
-use crate::conversation::Provider;
+use crate::providers::Provider;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AgentConfig {

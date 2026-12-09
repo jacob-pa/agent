@@ -5,15 +5,8 @@ use anyhow::Context;
 use protocol::Entry;
 
 use crate::conversation::Message;
+use crate::ports::store::Store;
 use crate::transcript;
-
-#[cfg_attr(test, autospy::autospy)]
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-pub trait Store: crate::MaybeSend {
-    async fn load(&mut self) -> anyhow::Result<Vec<Vec<u8>>>;
-    async fn append(&mut self, record: &[u8]) -> anyhow::Result<()>;
-}
 
 pub struct Session {
     store: Box<dyn Store>,
@@ -49,7 +42,7 @@ impl Session {
         pushed
     }
 
-    pub fn display(&self) -> Vec<Entry> {
+    pub fn entries(&self) -> Vec<Entry> {
         transcript::entries(&self.messages)
     }
 
@@ -60,26 +53,6 @@ impl Session {
             self.store.append(&record).await?;
             self.saved += 1;
         }
-        Ok(())
-    }
-}
-
-// Keeps the session in RAM only, for devices whose persistent storage is not decided yet. The
-// session is lost on restart.
-#[derive(Default)]
-pub struct MemoryStore {
-    records: Vec<Vec<u8>>,
-}
-
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-impl Store for MemoryStore {
-    async fn load(&mut self) -> anyhow::Result<Vec<Vec<u8>>> {
-        Ok(self.records.clone())
-    }
-
-    async fn append(&mut self, record: &[u8]) -> anyhow::Result<()> {
-        self.records.push(record.to_vec());
         Ok(())
     }
 }
@@ -95,8 +68,8 @@ fn parse_records(records: Vec<Vec<u8>>) -> anyhow::Result<Vec<Message>> {
 }
 
 #[cfg(test)]
-pub fn test_session(messages: Vec<Message>) -> (Session, StoreSpy) {
-    let store = StoreSpy::default();
+pub fn test_session(messages: Vec<Message>) -> (Session, crate::ports::store::StoreSpy) {
+    let store = crate::ports::store::StoreSpy::default();
     let records = messages.iter().map(|m| serde_json::to_vec(m).unwrap());
     store.load.returns.set([Ok(records.collect())]);
     let session = futures_util::FutureExt::now_or_never(Session::load(Box::new(store.clone())))
@@ -110,6 +83,7 @@ mod tests {
     use protocol::{Block, Role};
 
     use super::*;
+    use crate::ports::store::{MemoryStore, StoreSpy};
 
     fn message(number: u32) -> Message {
         Message::user_text(alloc::format!("{number}"))
@@ -202,25 +176,14 @@ mod tests {
     }
 
     #[test]
-    fn display_renders_transcript() {
+    fn entries_render_transcript() {
         let (session, _) = test_session(vec![Message::user_text("hi")]);
         assert_eq!(
-            session.display(),
+            session.entries(),
             [Entry {
                 role: Role::User,
                 blocks: vec![Block::text("hi")]
             }]
-        );
-    }
-
-    #[tokio::test]
-    async fn memory_store_loads_what_was_appended() {
-        let mut store = MemoryStore::default();
-        store.append(b"one").await.unwrap();
-        store.append(b"two").await.unwrap();
-        assert_eq!(
-            store.load().await.unwrap(),
-            [b"one".to_vec(), b"two".to_vec()]
         );
     }
 

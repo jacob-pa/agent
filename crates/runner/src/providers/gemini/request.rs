@@ -5,8 +5,9 @@ use serde_json::{Map, Value, json};
 use super::accumulator::SYNTHETIC_ID_PREFIX;
 use crate::config::AgentConfig;
 use crate::conversation::{
-    Content, Extra, Message, Provider, Role, ToolCall, ToolResult, ToolSpec, merge_extra,
+    Content, Message, ProviderFields, Role, ToolCall, ToolResult, ToolSpec, merge_extra,
 };
+use crate::providers::Provider;
 
 const GEMINI: Provider = Provider::Gemini;
 
@@ -70,8 +71,8 @@ fn part_to_api(content: &Content) -> Option<Value> {
 }
 
 // Thoughts only matter to the API for their signature, so unsigned or foreign ones stay local.
-fn thought_to_api(text: &str, extra: Option<&Extra>) -> Option<Value> {
-    Extra::fields_for(extra, GEMINI)?;
+fn thought_to_api(text: &str, extra: Option<&ProviderFields>) -> Option<Value> {
+    ProviderFields::fields_for(extra, GEMINI)?;
     Some(with_extra(json!({"text": text, "thought": true}), extra))
 }
 
@@ -81,7 +82,7 @@ fn function_call_to_api(call: &ToolCall) -> Value {
         function_call["id"] = json!(call.id);
     }
     let part = json!({"functionCall": function_call});
-    match Extra::fields_for(call.extra.as_ref(), GEMINI) {
+    match ProviderFields::fields_for(call.extra.as_ref(), GEMINI) {
         Some(_) => with_extra(part, call.extra.as_ref()),
         None => with_foreign_signature(part),
     }
@@ -104,7 +105,7 @@ fn function_response_to_api(result: &ToolResult) -> Value {
     json!({"functionResponse": response})
 }
 
-fn with_extra(mut part: Value, extra: Option<&Extra>) -> Value {
+fn with_extra(mut part: Value, extra: Option<&ProviderFields>) -> Value {
     if let Some(fields) = part.as_object_mut() {
         merge_extra(fields, extra, GEMINI);
     }
@@ -133,8 +134,8 @@ mod tests {
     use super::*;
     use crate::config::test_agent_config;
 
-    fn signed(provider: Provider) -> Option<Extra> {
-        Some(Extra {
+    fn signed(provider: Provider) -> Option<ProviderFields> {
+        Some(ProviderFields {
             provider,
             fields: json!({"thoughtSignature": "sig"})
                 .as_object()
@@ -143,7 +144,7 @@ mod tests {
         })
     }
 
-    fn call(id: &str, extra: Option<Extra>) -> Content {
+    fn call(id: &str, extra: Option<ProviderFields>) -> Content {
         Content::ToolCall(ToolCall {
             id: id.into(),
             name: "echo".into(),

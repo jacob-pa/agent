@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use runner::timer::Timer;
+use runner::ports::timer::Timer;
 
 pub struct TokioTimer;
 

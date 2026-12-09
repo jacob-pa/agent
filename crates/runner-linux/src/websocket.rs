@@ -3,11 +3,11 @@ use std::future::ready;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use runner::connection::{self, Frame};
-use runner::state::App;
+use runner::hub::Hub;
 
-pub async fn serve(app: &'static App, socket: WebSocket) {
+pub async fn serve(hub: &'static Hub, socket: WebSocket) {
     let (sink, incoming) = socket.split();
-    connection::serve(app, text_sink(sink), frames(incoming)).await;
+    connection::serve(hub, text_sink(sink), frames(incoming)).await;
 }
 
 fn text_sink<S: Sink<Message>>(sink: S) -> impl Sink<String, Error = S::Error> {

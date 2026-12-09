@@ -4,15 +4,27 @@ pub mod openai;
 
 use alloc::boxed::Box;
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::AgentConfig;
-use crate::conversation::Provider;
 use crate::model::Model;
 use crate::transport::Transport;
 use anthropic::Anthropic;
 use gemini::Gemini;
 use openai::OpenAi;
 
-pub fn model(config: AgentConfig, transport: Transport) -> Box<dyn Model> {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Provider {
+    #[default]
+    #[serde(rename = "anthropic")]
+    Anthropic,
+    #[serde(rename = "openai")]
+    OpenAi,
+    #[serde(rename = "gemini")]
+    Gemini,
+}
+
+pub fn build_model(config: AgentConfig, transport: Transport) -> Box<dyn Model> {
     match config.provider {
         Provider::Anthropic => Box::new(Anthropic::new(transport, config)),
         Provider::OpenAi => Box::new(OpenAi::new(transport, config)),
@@ -33,7 +45,7 @@ mod tests {
             provider,
             ..test_agent_config()
         };
-        let _ = model(config, transport(&http))
+        let _ = build_model(config, transport(&http))
             .stream(&[Message::user_text("hi")], &[], &RecordingSink::default())
             .await;
         http.requests().remove(0).url

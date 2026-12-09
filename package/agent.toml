@@ -1,4 +1,4 @@
-# Shared by every binary: the runner reads [agent] and [runner], the UI server reads [ui], the ESP32 firmware reads [agent] and [esp32].
+# Shared by every binary: the runner reads [agent] and [runner], the front ends read [frontend], the ESP32 firmware reads [agent] and [esp32].
 
 [agent]
 # anthropic | openai | gemini. openai speaks Chat Completions, so it also fits compatible
@@ -27,7 +27,7 @@ Answer the user's messages directly and concisely."""
 listen = "127.0.0.1:7801"
 session_file = "session.jsonl"
 
-[ui]
+[frontend]
 listen = "127.0.0.1:7800"
 runner_url = "ws://127.0.0.1:7801/ws"
 static_dir = "crates/web/dist"

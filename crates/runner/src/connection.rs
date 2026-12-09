@@ -9,7 +9,7 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use protocol::{ClientMsg, ServerMsg};
 
 use crate::broadcast::{Lagged, Receiver};
-use crate::state::{App, Connected, Event};
+use crate::hub::{Connected, Event, Hub};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
@@ -31,15 +31,15 @@ enum Incoming {
     Closed,
 }
 
-pub async fn serve<S, I>(app: &App, sink: S, incoming: I)
+pub async fn serve<S, I>(hub: &Hub, sink: S, incoming: I)
 where
     S: Sink<String, Error: Debug>,
     I: Stream<Item = Frame>,
 {
-    let connected = app.lock().await.connect_client();
+    let connected = hub.lock().await.connect_client();
     log::info!("client connected");
     let mut connection = Connection {
-        app,
+        hub,
         sink: pin!(sink),
     };
     if let Err(error) = connection.relay(connected, pin!(incoming)).await {
@@ -50,7 +50,7 @@ where
 }
 
 struct Connection<'a, S> {
-    app: &'a App,
+    hub: &'a Hub,
     sink: S,
 }
 
@@ -63,7 +63,7 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
         let Connected {
             history,
             mut events,
-            client,
+            client_id,
         } = connected;
         self.send(&history).await?;
         loop {
@@ -72,7 +72,7 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
                 Either::Second(frame) => self.on_incoming(parse_incoming(frame)).await?,
             };
             let flow = match flow {
-                Flow::Resync => self.resync(&mut events, client).await?,
+                Flow::Resync => self.resync(&mut events, client_id).await?,
                 flow => flow,
             };
             if flow == Flow::Stop {
@@ -100,9 +100,9 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
     async fn resync(
         &mut self,
         events: &mut Receiver<'static, Event>,
-        client: u64,
+        client_id: u64,
     ) -> anyhow::Result<Flow> {
-        let resynced = self.app.lock().await.resync(client);
+        let resynced = self.hub.lock().await.resync(client_id);
         let Ok((history, fresh)) = resynced else {
             return self.on_replaced().await;
         };
@@ -120,7 +120,7 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
     }
 
     async fn submit(&mut self, text: &str) -> anyhow::Result<Flow> {
-        if let Err(error) = self.app.submit(text).await {
+        if let Err(error) = self.hub.submit(text).await {
             let message = format!("{error:#}");
             self.send(&ServerMsg::Error { message }).await?;
         }
@@ -163,8 +163,8 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::session::StoreSpy;
-    use crate::state::{EVENT_BACKLOG, test_app};
+    use crate::hub::{EVENT_BACKLOG, test_hub};
+    use crate::ports::store::StoreSpy;
 
     fn text(value: serde_json::Value) -> Frame {
         Frame::Text(value.to_string())
@@ -181,9 +181,9 @@ mod tests {
             .collect()
     }
 
-    async fn serve_with(app: &App, incoming: Vec<Frame>) -> Vec<ServerMsg> {
+    async fn serve_with(hub: &Hub, incoming: Vec<Frame>) -> Vec<ServerMsg> {
         let mut out = Vec::new();
-        serve(app, &mut out, stream::iter(incoming)).await;
+        serve(hub, &mut out, stream::iter(incoming)).await;
         sent(out)
     }
 
@@ -205,9 +205,9 @@ mod tests {
 
     #[tokio::test]
     async fn sends_history_first() {
-        let (app, _) = test_app(vec![]);
+        let (hub, _) = test_hub(vec![]);
         assert_eq!(
-            serve_with(app, vec![]).await,
+            serve_with(hub, vec![]).await,
             [ServerMsg::History {
                 entries: vec![],
                 busy: false
@@ -217,18 +217,18 @@ mod tests {
 
     #[tokio::test]
     async fn user_message_starts_turn() {
-        let (app, store) = test_app(vec![]);
+        let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
-        let sent = serve_with(app, vec![user_message("hi")]).await;
+        let sent = serve_with(hub, vec![user_message("hi")]).await;
         assert_eq!(sent[1], ServerMsg::TurnStarted { text: "hi".into() });
-        assert_eq!(app.lock().await.messages().len(), 1);
+        assert_eq!(hub.lock().await.messages().len(), 1);
     }
 
     #[tokio::test]
     async fn rejected_message_reports_error() {
-        let (app, store) = test_app(vec![]);
+        let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
-        let sent = serve_with(app, vec![user_message("one"), user_message("two")]).await;
+        let sent = serve_with(hub, vec![user_message("one"), user_message("two")]).await;
         assert_eq!(
             sent[2],
             ServerMsg::Error {
@@ -239,18 +239,18 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_and_non_text_frames_are_ignored() {
-        let (app, _) = test_app(vec![]);
+        let (hub, _) = test_hub(vec![]);
         let incoming = vec![text(json!({"type": "nope"})), Frame::Other];
-        assert_eq!(serve_with(app, incoming).await.len(), 1);
+        assert_eq!(serve_with(hub, incoming).await.len(), 1);
     }
 
     #[tokio::test]
     async fn broadcast_events_are_relayed() {
-        let (app, _) = test_app(vec![]);
+        let (hub, _) = test_hub(vec![]);
         let (sink, mut received) = recording_sink();
-        let task = tokio::spawn(serve(app, sink, stream::pending()));
+        let task = tokio::spawn(serve(hub, sink, stream::pending()));
         received.recv().await.unwrap();
-        app.lock().await.notice("hello".into());
+        hub.lock().await.notice("hello".into());
         assert_eq!(
             sent(vec![received.recv().await.unwrap()]),
             [ServerMsg::Notice {
@@ -262,11 +262,11 @@ mod tests {
 
     #[tokio::test]
     async fn replaced_connection_is_told_and_closed() {
-        let (app, _) = test_app(vec![]);
+        let (hub, _) = test_hub(vec![]);
         let (sink, mut received) = recording_sink();
-        let task = tokio::spawn(serve(app, sink, stream::pending()));
+        let task = tokio::spawn(serve(hub, sink, stream::pending()));
         received.recv().await.unwrap();
-        let _second = app.lock().await.connect_client();
+        let _second = hub.lock().await.connect_client();
         task.await.unwrap();
         assert_eq!(
             sent(vec![received.recv().await.unwrap()]),
@@ -274,13 +274,13 @@ mod tests {
         );
     }
 
-    async fn relay_after_lagging(app: &'static App, connected: Connected) -> Vec<ServerMsg> {
+    async fn relay_after_lagging(hub: &'static Hub, connected: Connected) -> Vec<ServerMsg> {
         for _ in 0..=EVENT_BACKLOG {
-            app.lock().await.notice("n".into());
+            hub.lock().await.notice("n".into());
         }
         let mut out = Vec::new();
         let mut connection = Connection {
-            app,
+            hub,
             sink: &mut out,
         };
         connection
@@ -292,24 +292,24 @@ mod tests {
 
     #[tokio::test]
     async fn lagging_client_is_sent_fresh_history() {
-        let (app, _) = test_app(vec![]);
-        let connected = app.lock().await.connect_client();
+        let (hub, _) = test_hub(vec![]);
+        let connected = hub.lock().await.connect_client();
         let idle_history = ServerMsg::History {
             entries: vec![],
             busy: false,
         };
         assert_eq!(
-            relay_after_lagging(app, connected).await,
+            relay_after_lagging(hub, connected).await,
             [idle_history.clone(), idle_history]
         );
     }
 
     #[tokio::test]
     async fn lagging_client_replaced_meanwhile_is_told_so() {
-        let (app, _) = test_app(vec![]);
-        let connected = app.lock().await.connect_client();
-        let _second = app.lock().await.connect_client();
-        let sent = relay_after_lagging(app, connected).await;
+        let (hub, _) = test_hub(vec![]);
+        let connected = hub.lock().await.connect_client();
+        let _second = hub.lock().await.connect_client();
+        let sent = relay_after_lagging(hub, connected).await;
         assert_eq!(sent.last(), Some(&ServerMsg::Replaced));
     }
 
@@ -325,8 +325,8 @@ mod tests {
 
     #[tokio::test]
     async fn failing_sink_ends_the_connection() {
-        let (app, _) = test_app(vec![]);
+        let (hub, _) = test_hub(vec![]);
         let failing = sink::unfold((), |(), _: String| async { Err::<(), _>("gone") });
-        serve(app, failing, stream::pending()).await;
+        serve(hub, failing, stream::pending()).await;
     }
 }

@@ -8,9 +8,9 @@ use alloc::vec::Vec;
 
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
-use crate::credentials::AuthHeader;
-use crate::model::{EventSink, Model, Response, StreamEvent};
-use crate::transport::{Request, StreamDecoder, Transport};
+use crate::model::{EventSink, Model, Response};
+use crate::ports::credentials::Credential;
+use crate::transport::{ApiRequest, Transport};
 use accumulator::Accumulator;
 
 pub struct Gemini {
@@ -27,13 +27,13 @@ impl Model for Gemini {
         tools: &[ToolSpec],
         events: &dyn EventSink,
     ) -> anyhow::Result<Response> {
-        let request = Request {
+        let request = ApiRequest {
             url: self.url(),
             headers: Vec::new(),
-            auth: auth_header,
+            auth_header,
             body: request::body(&self.config, messages, tools),
         };
-        self.transport.stream::<Decoder>(&request, events).await
+        self.transport.stream::<Accumulator>(&request, events).await
     }
 }
 
@@ -51,28 +51,10 @@ impl Gemini {
     }
 }
 
-fn auth_header(header: AuthHeader) -> (String, String) {
-    match header {
-        AuthHeader::ApiKey(key) => ("x-goog-api-key".into(), key),
-        AuthHeader::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
-    }
-}
-
-// The stream has no end marker: it ends when the server closes it.
-#[derive(Default)]
-struct Decoder(Accumulator);
-
-impl StreamDecoder for Decoder {
-    fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
-        self.0.handle(payload)
-    }
-
-    fn is_done(&self) -> bool {
-        false
-    }
-
-    fn finish(self) -> anyhow::Result<Response> {
-        self.0.finish()
+fn auth_header(credential: Credential) -> (String, String) {
+    match credential {
+        Credential::ApiKey(key) => ("x-goog-api-key".into(), key),
+        Credential::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
     }
 }
 
@@ -83,8 +65,10 @@ mod tests {
 
     use super::*;
     use crate::config::test_agent_config;
-    use crate::conversation::{Content, Provider};
+    use crate::conversation::Content;
     use crate::model::StopReason;
+    use crate::model::StreamEvent;
+    use crate::providers::Provider;
     use crate::transport::testing::{RecordingSink, ScriptedHttp, sse, streaming, transport};
 
     fn config() -> AgentConfig {
@@ -140,7 +124,7 @@ mod tests {
     #[test]
     fn bearer_token_uses_the_authorization_header() {
         assert_eq!(
-            auth_header(AuthHeader::Bearer("t".into())),
+            auth_header(Credential::Bearer("t".into())),
             ("authorization".into(), "Bearer t".into())
         );
     }

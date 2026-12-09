@@ -6,12 +6,12 @@ use alloc::vec::Vec;
 use anyhow::anyhow;
 
 use crate::conversation::{Content, Message, ToolCall, ToolResult};
+use crate::hub::Hub;
 use crate::model::{Model, Response, StopReason};
-use crate::state::App;
 use crate::tools::Tools;
 
 pub struct Agent {
-    app: &'static App,
+    hub: &'static Hub,
     model: Box<dyn Model>,
     tools: Box<dyn Tools>,
     max_steps: u32,
@@ -32,13 +32,13 @@ enum Action {
 
 impl Agent {
     pub fn new(
-        app: &'static App,
+        hub: &'static Hub,
         model: Box<dyn Model>,
         tools: Box<dyn Tools>,
         max_steps: u32,
     ) -> Self {
         Self {
-            app,
+            hub,
             model,
             tools,
             max_steps,
@@ -52,9 +52,9 @@ impl Agent {
     }
 
     async fn serve_next_turn(&self) {
-        self.app.wait_for_turn().await;
+        self.hub.wait_for_turn().await;
         let stop_reason = self.run_turn().await;
-        self.app.lock().await.finish_turn(stop_reason);
+        self.hub.lock().await.finish_turn(stop_reason);
     }
 
     async fn run_turn(&self) -> Option<StopReason> {
@@ -74,7 +74,7 @@ impl Agent {
     }
 
     async fn stop_at_step_limit(&self) -> Option<StopReason> {
-        self.app.lock().await.notice(format!(
+        self.hub.lock().await.notice(format!(
             "Stopped after {} model calls in one turn.",
             self.max_steps
         ));
@@ -91,14 +91,14 @@ impl Agent {
     }
 
     async fn call_model(&self) -> anyhow::Result<Response> {
-        let messages = self.app.lock().await.messages();
+        let messages = self.hub.lock().await.messages();
         let definitions = self.tools.definitions();
-        self.model.stream(&messages, &definitions, self.app).await
+        self.model.stream(&messages, &definitions, self.hub).await
     }
 
     async fn handle_response(&self, response: Response) -> anyhow::Result<Step> {
         let action = next_action(&response);
-        self.app
+        self.hub
             .lock()
             .await
             .commit_assistant_output(content_to_keep(response.content, &action))
@@ -115,7 +115,7 @@ impl Agent {
         for call in calls {
             results.push(Content::ToolResult(self.tool_result(call).await));
         }
-        self.app.lock().await.commit(Message::user(results)).await?;
+        self.hub.lock().await.commit(Message::user(results)).await?;
         Ok(Step::Continue)
     }
 
@@ -138,14 +138,14 @@ impl Agent {
 
     async fn announce_discarded_refusal(&self, category: Option<&str>) {
         let category = category.unwrap_or("unspecified");
-        self.app.lock().await.notice(format!(
+        self.hub.lock().await.notice(format!(
             "The request was declined (category: {category}); output discarded."
         ));
     }
 
     async fn fail(&self, error: anyhow::Error) -> Option<StopReason> {
         log::error!("{error:#}");
-        self.app.lock().await.report_error(format!("{error:#}"));
+        self.hub.lock().await.report_error(format!("{error:#}"));
         None
     }
 }
@@ -199,8 +199,8 @@ mod tests {
     use super::*;
     use crate::broadcast::Receiver;
     use crate::conversation::{ToolSpec, parse_tool_input};
+    use crate::hub::{Event, drain, test_hub};
     use crate::model::{EventSink, ModelSpy, StreamEvent};
-    use crate::state::{Event, drain, test_app};
     use crate::tools::ToolsSpy;
 
     struct Harness {
@@ -219,12 +219,12 @@ mod tests {
     }
 
     async fn harness() -> Harness {
-        let (app, store) = test_app(vec![Message::user_text("hi")]);
+        let (hub, store) = test_hub(vec![Message::user_text("hi")]);
         store.append.returns.set_fn(|_| Ok(()));
-        let events = app.lock().await.connect_client().events;
+        let events = hub.lock().await.connect_client().events;
         let (model, tools) = (ModelSpy::default(), ToolsSpy::default());
         tools.definitions.returns.set_fn(|_| vec![echo_spec()]);
-        let agent = Agent::new(app, Box::new(model.clone()), Box::new(tools.clone()), 3);
+        let agent = Agent::new(hub, Box::new(model.clone()), Box::new(tools.clone()), 3);
         Harness {
             agent,
             model,
@@ -285,7 +285,7 @@ mod tests {
     }
 
     async fn messages(harness: &Harness) -> Vec<Message> {
-        harness.agent.app.lock().await.messages()
+        harness.agent.hub.lock().await.messages()
     }
 
     #[tokio::test]
@@ -321,7 +321,7 @@ mod tests {
     async fn forwards_stream_events_to_clients() {
         let mut harness = harness().await;
         let agent = Agent::new(
-            harness.agent.app,
+            harness.agent.hub,
             Box::new(StreamingModel),
             Box::new(harness.tools.clone()),
             3,
@@ -519,7 +519,7 @@ mod tests {
             .stream
             .returns
             .set([reply(StopReason::EndTurn, vec![])]);
-        harness.agent.app.submit("go").await.unwrap();
+        harness.agent.hub.submit("go").await.unwrap();
         harness.agent.serve_next_turn().await;
         assert_eq!(
             drain(&mut harness.events),

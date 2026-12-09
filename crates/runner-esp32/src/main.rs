@@ -4,7 +4,6 @@
 extern crate alloc;
 
 mod config;
-mod https;
 mod network;
 mod platform;
 mod secrets;
@@ -19,17 +18,19 @@ use embassy_net::Stack;
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use runner::agent::Agent;
+use runner::hub::{Events, Hub};
+use runner::ports::store::MemoryStore;
 use runner::providers;
-use runner::session::{MemoryStore, Session};
-use runner::state::{App, Events};
+use runner::session::Session;
 use runner::tools::Toolbox;
 use runner::transport::Transport;
 
 use esp_backtrace as _;
 
 use config::Config;
-use https::{EspHttp, TcpState};
-use platform::{ApiKey, EmbassyTimer};
+use platform::credentials::ApiKey;
+use platform::http::{EspHttp, TcpState};
+use platform::timer::EmbassyTimer;
 use secrets::Secrets;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -62,10 +63,10 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
     spawner.spawn(wifi::stay_connected(controller)?);
     let stack = network::start(spawner, station)?;
-    let app = start_app().await?;
-    serve_clients(spawner, stack, app, config.esp32.listen_port)?;
+    let hub = start_hub().await?;
+    serve_clients(spawner, stack, hub, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
-    build_agent(app, stack, config, &secrets).run().await;
+    build_agent(hub, stack, config, &secrets).run().await;
     Err(anyhow!("the agent stopped"))
 }
 
@@ -74,26 +75,26 @@ fn init_heap() {
     esp_alloc::heap_allocator!(#[unsafe(link_section = ".dram2_uninit")] size: RECLAIMED_HEAP_BYTES);
 }
 
-async fn start_app() -> anyhow::Result<&'static App> {
+async fn start_hub() -> anyhow::Result<&'static Hub> {
     let session = Session::load(Box::new(MemoryStore::default())).await?;
     let events = leak(Events::new(EVENT_BACKLOG));
-    Ok(leak(App::new(session, events)))
+    Ok(leak(Hub::new(session, events)))
 }
 
 fn serve_clients(
     spawner: Spawner,
     stack: Stack<'static>,
-    app: &'static App,
+    hub: &'static Hub,
     port: u16,
 ) -> anyhow::Result<()> {
     for task in 0..websocket::SERVER_TASKS {
-        spawner.spawn(websocket::serve_clients(task, stack, app, port)?);
+        spawner.spawn(websocket::serve_clients(task, stack, hub, port)?);
     }
     Ok(())
 }
 
 fn build_agent(
-    app: &'static App,
+    hub: &'static Hub,
     stack: Stack<'static>,
     config: Config,
     secrets: &Secrets,
@@ -105,8 +106,8 @@ fn build_agent(
         Box::new(ApiKey(secrets.api_key)),
         Box::new(EmbassyTimer),
     );
-    let model = providers::model(config.agent, transport);
-    Agent::new(app, model, Box::new(Toolbox), max_steps)
+    let model = providers::build_model(config.agent, transport);
+    Agent::new(hub, model, Box::new(Toolbox), max_steps)
 }
 
 // Everything the firmware builds lives until the chip resets, so it is never freed.

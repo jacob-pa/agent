@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use runner::conversation::Provider;
-use runner::credentials::{AuthHeader, Credentials};
+use runner::ports::credentials::{Credential, Credentials};
+use runner::providers::Provider;
 
 #[cfg_attr(test, autospy::autospy)]
 pub trait Environment {
@@ -72,7 +72,7 @@ const ANTHROPIC_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
 #[derive(Clone)]
 pub enum Auth {
     Static {
-        header: AuthHeader,
+        credential: Credential,
         source: &'static str,
     },
     AntCli(Arc<dyn AntCli>),
@@ -103,10 +103,10 @@ impl Auth {
 
 #[async_trait]
 impl Credentials for Auth {
-    async fn header(&self) -> anyhow::Result<AuthHeader> {
+    async fn credential(&self) -> anyhow::Result<Credential> {
         Ok(match self {
-            Auth::Static { header, .. } => header.clone(),
-            Auth::AntCli(ant) => AuthHeader::Bearer(ant.access_token().await?),
+            Auth::Static { credential, .. } => credential.clone(),
+            Auth::AntCli(ant) => Credential::Bearer(ant.access_token().await?),
         })
     }
 }
@@ -117,7 +117,7 @@ fn detect_anthropic(env: &impl Environment, ant: Arc<dyn AntCli>) -> anyhow::Res
     }
     if let Some(token) = non_empty_var(env, ANTHROPIC_TOKEN) {
         return Ok(Auth::Static {
-            header: AuthHeader::Bearer(token),
+            credential: Credential::Bearer(token),
             source: ANTHROPIC_TOKEN,
         });
     }
@@ -130,7 +130,7 @@ fn detect_anthropic(env: &impl Environment, ant: Arc<dyn AntCli>) -> anyhow::Res
 fn api_key(env: &impl Environment, names: &[&'static str]) -> Option<Auth> {
     names.iter().find_map(|&name| {
         non_empty_var(env, name).map(|key| Auth::Static {
-            header: AuthHeader::ApiKey(key),
+            credential: Credential::ApiKey(key),
             source: name,
         })
     })
@@ -186,7 +186,7 @@ mod tests {
     fn api_key_from(auth: &Auth) -> Option<(&str, &'static str)> {
         match auth {
             Auth::Static {
-                header: AuthHeader::ApiKey(key),
+                credential: Credential::ApiKey(key),
                 source,
             } => Some((key.as_str(), *source)),
             _ => None,
@@ -207,7 +207,7 @@ mod tests {
         let auth = detected(Provider::Anthropic, &[("ANTHROPIC_AUTH_TOKEN", "t")]);
         assert!(matches!(
             auth,
-            Auth::Static { header: AuthHeader::Bearer(token), source: "ANTHROPIC_AUTH_TOKEN" } if token == "t"
+            Auth::Static { credential: Credential::Bearer(token), source: "ANTHROPIC_AUTH_TOKEN" } if token == "t"
         ));
     }
 
@@ -220,7 +220,7 @@ mod tests {
         assert!(matches!(
             auth,
             Auth::Static {
-                header: AuthHeader::Bearer(_),
+                credential: Credential::Bearer(_),
                 ..
             }
         ));
@@ -290,35 +290,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn static_header_is_returned_as_is() {
+    async fn static_credential_is_returned_as_is() {
         let auth = detected(Provider::Gemini, &[("GEMINI_API_KEY", "k")]);
-        assert_eq!(auth.header().await.unwrap(), AuthHeader::ApiKey("k".into()));
+        assert_eq!(
+            auth.credential().await.unwrap(),
+            Credential::ApiKey("k".into())
+        );
     }
 
     #[tokio::test]
-    async fn ant_cli_header_fetches_fresh_token_each_time() {
+    async fn ant_cli_credential_fetches_fresh_token_each_time() {
         let ant = AntCliSpy::default();
         ant.access_token
             .returns
             .set([Ok("one".into()), Ok("two".into())]);
         let auth = Auth::AntCli(Arc::new(ant.clone()));
         assert_eq!(
-            auth.header().await.unwrap(),
-            AuthHeader::Bearer("one".into())
+            auth.credential().await.unwrap(),
+            Credential::Bearer("one".into())
         );
         assert_eq!(
-            auth.header().await.unwrap(),
-            AuthHeader::Bearer("two".into())
+            auth.credential().await.unwrap(),
+            Credential::Bearer("two".into())
         );
     }
 
     #[tokio::test]
-    async fn ant_cli_header_propagates_failure() {
+    async fn ant_cli_credential_propagates_failure() {
         let ant = AntCliSpy::default();
         ant.access_token
             .returns
             .set([Err(anyhow::anyhow!("signed out"))]);
-        assert!(Auth::AntCli(Arc::new(ant)).header().await.is_err());
+        assert!(Auth::AntCli(Arc::new(ant)).credential().await.is_err());
     }
 
     #[test]

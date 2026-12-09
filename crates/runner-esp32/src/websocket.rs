@@ -10,7 +10,7 @@ use picoserve::response::ws::{Message, SocketRx, SocketTx, WebSocketCallback, We
 use picoserve::routing::get;
 use picoserve::{Router, Server};
 use runner::connection::{self, Frame};
-use runner::state::App;
+use runner::hub::Hub;
 
 pub const SERVER_TASKS: usize = 2;
 const HTTP_BUFFER: usize = 2048;
@@ -18,10 +18,10 @@ const TCP_BUFFER: usize = 2048;
 const MESSAGE_BUFFER: usize = 8192;
 
 #[embassy_executor::task(pool_size = SERVER_TASKS)]
-pub async fn serve_clients(task: usize, stack: Stack<'static>, app: &'static App, port: u16) {
+pub async fn serve_clients(task: usize, stack: Stack<'static>, hub: &'static Hub, port: u16) {
     let router = Router::new().route(
         "/ws",
-        get(async move |upgrade: WebSocketUpgrade| upgrade.on_upgrade(Client(app))),
+        get(async move |upgrade: WebSocketUpgrade| upgrade.on_upgrade(Client(hub))),
     );
     let config = picoserve::Config::const_default().keep_connection_alive();
     let mut http = [0; HTTP_BUFFER];
@@ -31,7 +31,7 @@ pub async fn serve_clients(task: usize, stack: Stack<'static>, app: &'static App
         .await;
 }
 
-struct Client(&'static App);
+struct Client(&'static Hub);
 
 impl WebSocketCallback for Client {
     async fn run<R: Read, W: Write<Error = R::Error>>(

@@ -131,7 +131,8 @@ mod tests {
 
     use super::*;
     use crate::config::test_agent_config;
-    use crate::conversation::{Extra, Provider};
+    use crate::conversation::ProviderFields;
+    use crate::providers::Provider;
 
     fn call(id: &str) -> Content {
         Content::ToolCall(ToolCall {
@@ -233,7 +234,7 @@ mod tests {
         let message = Message::assistant(vec![
             Content::Thinking {
                 text: "hm".into(),
-                extra: Some(Extra {
+                extra: Some(ProviderFields {
                     provider: Provider::Anthropic,
                     fields: Map::new(),
                 }),

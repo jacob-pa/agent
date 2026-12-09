@@ -12,7 +12,7 @@ pub fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> V
     body.insert("max_tokens".into(), json!(config.max_tokens));
     body.insert("stream".into(), json!(true));
     body.insert("system".into(), json!(config.system_prompt));
-    body.insert("messages".into(), json!(content::messages_to_api(messages)));
+    body.insert("messages".into(), json!(content::to_api(messages)));
     body.insert(
         "thinking".into(),
         json!({ "type": "adaptive", "display": config.thinking_display }),

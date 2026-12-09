@@ -7,8 +7,11 @@ use anyhow::{Context, bail, ensure};
 use protocol::BlockKind;
 use serde_json::{Map, Value, json};
 
-use crate::conversation::{Content, Extra, Provider, ToolCall};
+use crate::conversation::{Content, ProviderFields, ToolCall};
+
 use crate::model::{Response, StopReason, StreamEvent};
+use crate::providers::Provider;
+use crate::transport::StreamDecoder;
 
 // Older models name no function calls, so calls get an id of our own that is never sent back.
 pub const SYNTHETIC_ID_PREFIX: &str = "gemini_call_";
@@ -36,8 +39,8 @@ pub struct Accumulator {
     block_reason: Option<String>,
 }
 
-impl Accumulator {
-    pub fn handle(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
+impl StreamDecoder for Accumulator {
+    fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
         let chunk: Value =
             serde_json::from_str(payload).with_context(|| format!("bad SSE payload: {payload}"))?;
         if let Some(error) = chunk.get("error") {
@@ -52,7 +55,7 @@ impl Accumulator {
         self.handle_candidate(&chunk["candidates"][0])
     }
 
-    pub fn finish(self) -> anyhow::Result<Response> {
+    fn finish(self) -> anyhow::Result<Response> {
         let stop_reason = match (self.block_reason, self.finish_reason) {
             (Some(blocked), _) => refusal(&blocked),
             (None, Some(finished)) => stop_reason(&finished, &self.content),
@@ -63,7 +66,13 @@ impl Accumulator {
             stop_reason: Some(stop_reason),
         })
     }
+    // The stream has no end marker: it ends when the server closes it.
+    fn is_done(&self) -> bool {
+        false
+    }
+}
 
+impl Accumulator {
     fn handle_candidate(&mut self, candidate: &Value) -> anyhow::Result<Vec<StreamEvent>> {
         let mut events = Vec::new();
         for part in candidate["content"]["parts"]
@@ -107,7 +116,7 @@ impl Accumulator {
             id,
             name: call["name"].as_str().unwrap_or_default().into(),
             input: call.get("args").cloned().unwrap_or_else(|| json!({})),
-            extra: Extra::from_unknown_fields(GEMINI, part, &["functionCall"]),
+            extra: ProviderFields::from_unknown_fields(GEMINI, part, &["functionCall"]),
         }));
         Vec::new()
     }
@@ -118,7 +127,7 @@ impl Accumulator {
         text: &str,
         part: &Map<String, Value>,
     ) -> Vec<StreamEvent> {
-        let extra = Extra::from_unknown_fields(GEMINI, part, &["text", "thought"]);
+        let extra = ProviderFields::from_unknown_fields(GEMINI, part, &["text", "thought"]);
         match self
             .content
             .last_mut()
@@ -164,7 +173,10 @@ fn part_kind(part: &Map<String, Value>) -> BlockKind {
     }
 }
 
-fn text_of(block: &mut Content, kind: BlockKind) -> Option<(&mut String, &mut Option<Extra>)> {
+fn text_of(
+    block: &mut Content,
+    kind: BlockKind,
+) -> Option<(&mut String, &mut Option<ProviderFields>)> {
     match (block, kind) {
         (Content::Text { text, extra }, BlockKind::Text)
         | (Content::Thinking { text, extra }, BlockKind::Thinking) => Some((text, extra)),
@@ -172,7 +184,7 @@ fn text_of(block: &mut Content, kind: BlockKind) -> Option<(&mut String, &mut Op
     }
 }
 
-fn text_block(kind: BlockKind, text: &str, extra: Option<Extra>) -> Content {
+fn text_block(kind: BlockKind, text: &str, extra: Option<ProviderFields>) -> Content {
     let text = text.into();
     match kind {
         BlockKind::Text => Content::Text { text, extra },
@@ -225,7 +237,7 @@ mod tests {
     fn feed(accumulator: &mut Accumulator, payloads: &[String]) -> Vec<StreamEvent> {
         payloads
             .iter()
-            .flat_map(|payload| accumulator.handle(payload).unwrap())
+            .flat_map(|payload| accumulator.decode(payload).unwrap())
             .collect()
     }
 
@@ -235,8 +247,8 @@ mod tests {
         accumulator.finish().unwrap()
     }
 
-    fn signature(value: &str) -> Option<Extra> {
-        Some(Extra {
+    fn signature(value: &str) -> Option<ProviderFields> {
+        Some(ProviderFields {
             provider: GEMINI,
             fields: json!({"thoughtSignature": value})
                 .as_object()
@@ -451,14 +463,14 @@ mod tests {
     #[test]
     fn error_payload_is_an_error() {
         let error = Accumulator::default()
-            .handle(r#"{"error": {"code": 503, "message": "overloaded"}}"#)
+            .decode(r#"{"error": {"code": 503, "message": "overloaded"}}"#)
             .unwrap_err();
         assert_eq!(error.to_string(), "stream error: overloaded");
     }
 
     #[test]
     fn bad_payload_is_an_error() {
-        let error = Accumulator::default().handle("nope").unwrap_err();
+        let error = Accumulator::default().decode("nope").unwrap_err();
         assert!(error.to_string().starts_with("bad SSE payload"));
     }
 
@@ -477,7 +489,7 @@ mod tests {
             .map(|_| json!({"functionCall": {"name": "f"}}))
             .collect();
         let error = Accumulator::default()
-            .handle(&chunk(json!(parts)))
+            .decode(&chunk(json!(parts)))
             .unwrap_err();
         assert!(error.to_string().contains("more than"));
     }

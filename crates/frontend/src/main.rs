@@ -12,13 +12,13 @@ use axum::routing::get;
 use clap::{Parser, Subcommand};
 use tower_http::services::ServeDir;
 
-use config::UiConfig;
+use config::FrontendConfig;
 
 /// Front ends for the agent runner.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Config file (reads its [ui] section).
+    /// Config file (reads its [frontend] section).
     #[arg(short, long, global = true, default_value = "package/agent.toml")]
     config: PathBuf,
 
@@ -37,14 +37,14 @@ enum Mode {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let config = UiConfig::load(&cli.config)?;
+    let config = FrontendConfig::load(&cli.config)?;
     match cli.mode {
         Mode::Web => serve_web(&config).await,
         Mode::Terminal => terminal::run(&config.runner_url).await,
     }
 }
 
-async fn serve_web(config: &UiConfig) -> anyhow::Result<()> {
+async fn serve_web(config: &FrontendConfig) -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
     warn_if_frontend_missing(config);
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
@@ -53,7 +53,7 @@ async fn serve_web(config: &UiConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn warn_if_frontend_missing(config: &UiConfig) {
+fn warn_if_frontend_missing(config: &FrontendConfig) {
     if !config.has_frontend() {
         tracing::warn!(
             "{} has no index.html; build the frontend with `trunk build` in crates/web",
@@ -62,7 +62,7 @@ fn warn_if_frontend_missing(config: &UiConfig) {
     }
 }
 
-fn router(config: &UiConfig) -> Router {
+fn router(config: &FrontendConfig) -> Router {
     Router::new()
         .route("/ws", get(ws_handler))
         .fallback_service(ServeDir::new(&config.static_dir))
@@ -79,23 +79,23 @@ mod tests {
 
     #[test]
     fn parses_modes_and_default_config() {
-        let cli = Cli::try_parse_from(["ui", "web"]).unwrap();
+        let cli = Cli::try_parse_from(["frontend", "web"]).unwrap();
         assert_eq!(cli.mode, Mode::Web);
         assert_eq!(cli.config, PathBuf::from("package/agent.toml"));
         assert_eq!(
-            Cli::try_parse_from(["ui", "terminal"]).unwrap().mode,
+            Cli::try_parse_from(["frontend", "terminal"]).unwrap().mode,
             Mode::Terminal
         );
     }
 
     #[test]
     fn config_flag_works_after_subcommand() {
-        let cli = Cli::try_parse_from(["ui", "terminal", "--config", "x.toml"]).unwrap();
+        let cli = Cli::try_parse_from(["frontend", "terminal", "--config", "x.toml"]).unwrap();
         assert_eq!(cli.config, PathBuf::from("x.toml"));
     }
 
     #[test]
     fn mode_is_required() {
-        assert!(Cli::try_parse_from(["ui"]).is_err());
+        assert!(Cli::try_parse_from(["frontend"]).is_err());
     }
 }

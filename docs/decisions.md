@@ -5,6 +5,9 @@
 **The runner owns the session, and the front ends are stateless.**
 The runner holds the conversation and runs the agent loop; the terminal and web UIs only render what it sends. A client can reconnect or be replaced without losing anything, and the runner can live on a device without a screen.
 
+**The agent loop and the clients meet only at the `Hub` (`runner/src/hub.rs`).**
+It owns the session and the turn being streamed, wakes the agent when a message arrives, and broadcasts every change to the clients.
+
 **One client at a time; a new client replaces the old one.**
 A single-session agent has no need for several writers, and this stops two windows from talking over each other.
 
@@ -33,14 +36,14 @@ The providers' effort scales don't line up, so mapping between them would be gue
 **The core `runner` crate is `no_std` + `alloc`.**
 So the same agent runs on constrained devices (ESP32-C3) as well as on Linux. Each platform supplies a minimal `main` of its own.
 
-**Everything platform-specific sits behind a trait.**
-This keeps tokio, reqwest and axum out of the core, and makes every piece replaceable with a test double.
+**Everything platform-specific sits behind a trait, in `runner/src/ports/`.**
+This keeps tokio, reqwest and axum out of the core, and makes every piece replaceable with a test double. Each platform crate implements them in its own `platform/` folder, one file per port.
 
 **`Http` pushes the response body into a `BodySink` instead of returning a stream.**
 On the ESP32, the TCP and TLS buffers are borrowed from the request's stack frame, so a `'static` byte stream can't be returned. Pushing chunks works on both platforms.
 
 **State is shared as `&'static` (leaked once at startup), not `Arc`.**
-The ESP32-C3 (`riscv32imc`) has no atomic compare-and-swap, so `Arc` isn't available. The app lives as long as the process, so leaking it costs nothing.
+The ESP32-C3 (`riscv32imc`) has no atomic compare-and-swap, so `Arc` isn't available. The `Hub` lives as long as the process, so leaking it costs nothing.
 
 **Locks and signals come from `embassy-sync`, backed by `critical-section`.**
 It works without `std` or atomics, and on both tokio and embassy executors.

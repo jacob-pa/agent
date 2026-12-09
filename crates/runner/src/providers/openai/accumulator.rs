@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::conversation::{Content, ToolCall, parse_tool_input};
 use crate::model::{Response, StopReason, StreamEvent};
+use crate::transport::StreamDecoder;
 
 // Tool calls are numbered from zero. A far larger index means a corrupt stream, and growing the
 // list to reach it could exhaust the memory of a small device.
@@ -32,8 +33,8 @@ struct PartialCall {
     arguments: String,
 }
 
-impl Accumulator {
-    pub fn handle(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
+impl StreamDecoder for Accumulator {
+    fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
         if payload.trim() == DONE {
             self.done = true;
             return Ok(Vec::new());
@@ -46,11 +47,11 @@ impl Accumulator {
         self.handle_choice(&chunk["choices"][0])
     }
 
-    pub fn is_done(&self) -> bool {
+    fn is_done(&self) -> bool {
         self.done
     }
 
-    pub fn finish(self) -> anyhow::Result<Response> {
+    fn finish(self) -> anyhow::Result<Response> {
         let Some(finish_reason) = self.finish_reason else {
             bail!("stream ended before a finish reason");
         };
@@ -60,7 +61,9 @@ impl Accumulator {
             content,
         })
     }
+}
 
+impl Accumulator {
     fn handle_choice(&mut self, choice: &Value) -> anyhow::Result<Vec<StreamEvent>> {
         let delta = &choice["delta"];
         let mut events = self.reasoning_delta(delta);
@@ -207,7 +210,7 @@ mod tests {
     fn feed(accumulator: &mut Accumulator, payloads: &[String]) -> Vec<StreamEvent> {
         payloads
             .iter()
-            .flat_map(|payload| accumulator.handle(payload).unwrap())
+            .flat_map(|payload| accumulator.decode(payload).unwrap())
             .collect()
     }
 
@@ -355,7 +358,7 @@ mod tests {
     fn done_marker_ends_the_stream() {
         let mut accumulator = Accumulator::default();
         assert!(!accumulator.is_done());
-        accumulator.handle(" [DONE] ").unwrap();
+        accumulator.decode(" [DONE] ").unwrap();
         assert!(accumulator.is_done());
     }
 
@@ -368,7 +371,7 @@ mod tests {
     #[test]
     fn error_payload_is_an_error() {
         let error = Accumulator::default()
-            .handle(r#"{"error": {"message": "overloaded"}}"#)
+            .decode(r#"{"error": {"message": "overloaded"}}"#)
             .unwrap_err();
         assert_eq!(error.to_string(), "stream error: overloaded");
     }
@@ -376,14 +379,14 @@ mod tests {
     #[test]
     fn error_without_message_is_still_reported() {
         let error = Accumulator::default()
-            .handle(r#"{"error": "boom"}"#)
+            .decode(r#"{"error": "boom"}"#)
             .unwrap_err();
         assert_eq!(error.to_string(), "stream error: boom");
     }
 
     #[test]
     fn bad_payload_is_an_error() {
-        let error = Accumulator::default().handle("nope").unwrap_err();
+        let error = Accumulator::default().decode("nope").unwrap_err();
         assert!(error.to_string().starts_with("bad SSE payload"));
     }
 
@@ -399,7 +402,7 @@ mod tests {
     #[test]
     fn huge_tool_call_index_is_an_error() {
         let error = Accumulator::default()
-            .handle(&call_delta(
+            .decode(&call_delta(
                 MAX_TOOL_CALLS as u64,
                 Some("c"),
                 Some("echo"),

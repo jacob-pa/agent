@@ -45,7 +45,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::conversation::{Provider, ToolCall, ToolResult};
+    use crate::conversation::{ToolCall, ToolResult};
+    use crate::providers::Provider;
 
     fn thinking(text: &str) -> Block {
         Block {

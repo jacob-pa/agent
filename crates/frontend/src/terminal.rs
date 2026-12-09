@@ -28,7 +28,7 @@ pub async fn run(runner_url: &str) -> anyhow::Result<()> {
     let mut out = std::io::stdout();
 
     let mut connected = false; // History received
-    let mut turn = Turn::Idle;
+    let mut turn = TurnState::Idle;
     let mut stdin_open = true;
 
     loop {
@@ -65,7 +65,7 @@ pub async fn run(runner_url: &str) -> anyhow::Result<()> {
                     Some(text) => {
                         let msg = serde_json::to_string(&ClientMsg::UserMessage { text })?;
                         sink.send(Message::text(msg)).await.context("sending to the runner")?;
-                        turn = Turn::Requested;
+                        turn = TurnState::Requested;
                     }
                 }
             }
@@ -79,25 +79,27 @@ fn print(out: &mut impl Write, text: &str) -> std::io::Result<()> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Turn {
+enum TurnState {
     Idle,
     Requested,
     Running,
 }
 
-impl Turn {
+impl TurnState {
     // An error mid-turn (say, a failed save) does not end the turn; only the reply to our own request does.
     fn after(self, msg: &ServerMsg) -> Self {
         match msg {
-            ServerMsg::History { busy: true, .. } | ServerMsg::TurnStarted { .. } => Turn::Running,
-            ServerMsg::History { busy: false, .. } | ServerMsg::TurnDone { .. } => Turn::Idle,
-            ServerMsg::Error { .. } if self == Turn::Requested => Turn::Idle,
+            ServerMsg::History { busy: true, .. } | ServerMsg::TurnStarted { .. } => {
+                TurnState::Running
+            }
+            ServerMsg::History { busy: false, .. } | ServerMsg::TurnDone { .. } => TurnState::Idle,
+            ServerMsg::Error { .. } if self == TurnState::Requested => TurnState::Idle,
             _ => self,
         }
     }
 
     fn is_busy(self) -> bool {
-        self != Turn::Idle
+        self != TurnState::Idle
     }
 }
 
@@ -287,22 +289,28 @@ mod tests {
 
     #[test]
     fn turn_runs_from_start_to_done() {
-        let started = Turn::Requested.after(&ServerMsg::TurnStarted { text: "hi".into() });
-        assert_eq!(started, Turn::Running);
+        let started = TurnState::Requested.after(&ServerMsg::TurnStarted { text: "hi".into() });
+        assert_eq!(started, TurnState::Running);
         assert_eq!(
             started.after(&ServerMsg::TurnDone { stop_reason: None }),
-            Turn::Idle
+            TurnState::Idle
         );
     }
 
     #[test]
     fn error_answering_our_request_ends_the_wait() {
-        assert_eq!(Turn::Requested.after(&error("disk full")), Turn::Idle);
+        assert_eq!(
+            TurnState::Requested.after(&error("disk full")),
+            TurnState::Idle
+        );
     }
 
     #[test]
     fn error_mid_turn_keeps_the_turn_running() {
-        assert_eq!(Turn::Running.after(&error("saving session")), Turn::Running);
+        assert_eq!(
+            TurnState::Running.after(&error("saving session")),
+            TurnState::Running
+        );
     }
 
     #[test]
@@ -311,25 +319,25 @@ mod tests {
             entries: vec![],
             busy,
         };
-        assert_eq!(Turn::Idle.after(&history(true)), Turn::Running);
-        assert_eq!(Turn::Running.after(&history(false)), Turn::Idle);
+        assert_eq!(TurnState::Idle.after(&history(true)), TurnState::Running);
+        assert_eq!(TurnState::Running.after(&history(false)), TurnState::Idle);
     }
 
     #[test]
     fn stream_output_leaves_the_turn_alone() {
         let delta = ServerMsg::Delta { text: "x".into() };
-        assert_eq!(Turn::Running.after(&delta), Turn::Running);
+        assert_eq!(TurnState::Running.after(&delta), TurnState::Running);
         assert_eq!(
-            Turn::Running.after(&ServerMsg::Notice { text: "n".into() }),
-            Turn::Running
+            TurnState::Running.after(&ServerMsg::Notice { text: "n".into() }),
+            TurnState::Running
         );
     }
 
     #[test]
     fn only_idle_is_not_busy() {
-        assert!(!Turn::Idle.is_busy());
-        assert!(Turn::Requested.is_busy());
-        assert!(Turn::Running.is_busy());
+        assert!(!TurnState::Idle.is_busy());
+        assert!(TurnState::Requested.is_busy());
+        assert!(TurnState::Running.is_busy());
     }
 
     #[test]
@@ -478,7 +486,10 @@ mod tests {
 
     #[test]
     fn replaced_leaves_the_turn_alone() {
-        assert_eq!(Turn::Running.after(&ServerMsg::Replaced), Turn::Running);
+        assert_eq!(
+            TurnState::Running.after(&ServerMsg::Replaced),
+            TurnState::Running
+        );
     }
 
     #[test]
