@@ -1,0 +1,23 @@
+# Shared by both binaries: the runner reads [agent] and [runner], the UI server reads [ui].
+
+[agent]
+model = "claude-opus-5-5"
+max_tokens = 64000
+# low | medium | high | xhigh | max  (Opus 5.5's own default is medium)
+effort = "medium"
+# summarized: stream a readable summary of the model's thinking; omitted: hide it
+thinking_display = "summarized"
+# Server-side fallback to another model if a request is declined by safety classifiers.
+fallbacks = true
+system_prompt = """
+You are a helpful assistant running as an agent. You have no tools yet. \
+Answer the user's messages directly and concisely."""
+
+[runner]
+listen = "127.0.0.1:7801"
+session_file = "session.json"
+
+[ui]
+listen = "127.0.0.1:7800"
+runner_url = "ws://127.0.0.1:7801/ws"
+static_dir = "crates/web/dist"
