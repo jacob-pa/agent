@@ -2,12 +2,12 @@ use std::future::ready;
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use runner::connection::{self, Frame};
+use runner::connection::Frame;
 use runner::hub::Hub;
 
 pub async fn serve(hub: &'static Hub, socket: WebSocket) {
     let (sink, incoming) = socket.split();
-    connection::serve(hub, text_sink(sink), frames(incoming)).await;
+    runner::connection::serve(hub, text_sink(sink), frames(incoming)).await;
 }
 
 fn text_sink<S: Sink<Message>>(sink: S) -> impl Sink<String, Error = S::Error> {
@@ -33,12 +33,11 @@ fn to_frame(message: Option<Message>) -> Frame {
 
 #[cfg(test)]
 mod tests {
-    use futures_util::stream;
 
     use super::*;
 
     async fn frames_of(messages: Vec<Result<Message, &'static str>>) -> Vec<Frame> {
-        frames(stream::iter(messages)).collect().await
+        frames(futures_util::stream::iter(messages)).collect().await
     }
 
     #[tokio::test]

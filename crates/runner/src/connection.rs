@@ -158,9 +158,7 @@ fn parse_client_message(text: &str) -> Incoming {
 mod tests {
     use std::convert::Infallible;
 
-    use futures_util::{sink, stream};
     use serde_json::json;
-    use tokio::sync::mpsc;
 
     use super::*;
     use crate::hub::{EVENT_BACKLOG, test_hub};
@@ -183,16 +181,16 @@ mod tests {
 
     async fn serve_with(hub: &Hub, incoming: Vec<Frame>) -> Vec<ServerMsg> {
         let mut out = Vec::new();
-        serve(hub, &mut out, stream::iter(incoming)).await;
+        serve(hub, &mut out, futures_util::stream::iter(incoming)).await;
         sent(out)
     }
 
     fn recording_sink() -> (
         impl Sink<String, Error = Infallible>,
-        mpsc::UnboundedReceiver<String>,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
     ) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        let sink = sink::unfold(sender, |sender, message| async move {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let sink = futures_util::sink::unfold(sender, |sender, message| async move {
             let _ = sender.send(message);
             Ok::<_, Infallible>(sender)
         });
@@ -248,7 +246,7 @@ mod tests {
     async fn broadcast_events_are_relayed() {
         let (hub, _) = test_hub(vec![]);
         let (sink, mut received) = recording_sink();
-        let task = tokio::spawn(serve(hub, sink, stream::pending()));
+        let task = tokio::spawn(serve(hub, sink, futures_util::stream::pending()));
         received.recv().await.unwrap();
         hub.lock().await.notice("hello".into());
         assert_eq!(
@@ -264,7 +262,7 @@ mod tests {
     async fn replaced_connection_is_told_and_closed() {
         let (hub, _) = test_hub(vec![]);
         let (sink, mut received) = recording_sink();
-        let task = tokio::spawn(serve(hub, sink, stream::pending()));
+        let task = tokio::spawn(serve(hub, sink, futures_util::stream::pending()));
         received.recv().await.unwrap();
         let _second = hub.lock().await.connect_client();
         task.await.unwrap();
@@ -284,7 +282,7 @@ mod tests {
             sink: &mut out,
         };
         connection
-            .relay(connected, stream::iter(Vec::new()))
+            .relay(connected, futures_util::stream::iter(Vec::new()))
             .await
             .unwrap();
         sent(out)
@@ -326,7 +324,8 @@ mod tests {
     #[tokio::test]
     async fn failing_sink_ends_the_connection() {
         let (hub, _) = test_hub(vec![]);
-        let failing = sink::unfold((), |(), _: String| async { Err::<(), _>("gone") });
-        serve(hub, failing, stream::pending()).await;
+        let failing =
+            futures_util::sink::unfold((), |(), _: String| async { Err::<(), _>("gone") });
+        serve(hub, failing, futures_util::stream::pending()).await;
     }
 }

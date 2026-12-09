@@ -82,9 +82,6 @@ pub fn parse_retry_after(value: &[u8]) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
-    use futures_util::stream;
 
     use super::*;
 
@@ -105,8 +102,8 @@ mod tests {
         }
     }
 
-    fn chunks(parts: &[&'static str]) -> impl Stream<Item = io::Result<&'static [u8]>> {
-        stream::iter(
+    fn chunks(parts: &[&'static str]) -> impl Stream<Item = std::io::Result<&'static [u8]>> {
+        futures_util::stream::iter(
             parts
                 .iter()
                 .map(|part| Ok(part.as_bytes()))
@@ -133,7 +130,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_error_is_reported() {
-        let broken = stream::iter([Err::<&[u8], _>(io::Error::other("reset"))]);
+        let broken = futures_util::stream::iter([Err::<&[u8], _>(std::io::Error::other("reset"))]);
         let error = deliver(broken, &mut Collect::default()).await.unwrap_err();
         assert_eq!(format!("{error:#}"), "reading response stream: reset");
     }

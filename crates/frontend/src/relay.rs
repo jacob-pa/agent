@@ -1,6 +1,6 @@
-use axum::extract::ws::{self, WebSocket};
+use axum::extract::ws::{Message as BrowserMessage, WebSocket};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use tokio_tungstenite::tungstenite;
+use tokio_tungstenite::tungstenite::Message as RunnerMessage;
 
 #[derive(Debug, PartialEq)]
 enum Forward<T> {
@@ -29,10 +29,10 @@ async fn pipe_both_ways<BrowserIn, BrowserOut, RunnerIn, RunnerOut, BrowserError
     runner_in: RunnerIn,
     runner_out: RunnerOut,
 ) where
-    BrowserIn: Stream<Item = Result<ws::Message, BrowserError>> + Unpin,
-    BrowserOut: Sink<ws::Message> + Unpin,
-    RunnerIn: Stream<Item = Result<tungstenite::Message, RunnerError>> + Unpin,
-    RunnerOut: Sink<tungstenite::Message> + Unpin,
+    BrowserIn: Stream<Item = Result<BrowserMessage, BrowserError>> + Unpin,
+    BrowserOut: Sink<BrowserMessage> + Unpin,
+    RunnerIn: Stream<Item = Result<RunnerMessage, RunnerError>> + Unpin,
+    RunnerOut: Sink<RunnerMessage> + Unpin,
 {
     tokio::select! {
         _ = pump(browser_in, runner_out, browser_to_runner) => {},
@@ -64,53 +64,53 @@ async fn deliver<Out>(destination: &mut (impl Sink<Out> + Unpin), forward: Forwa
     }
 }
 
-fn browser_to_runner(message: ws::Message) -> Forward<tungstenite::Message> {
+fn browser_to_runner(message: BrowserMessage) -> Forward<RunnerMessage> {
     match message {
-        ws::Message::Text(text) => Forward::Send(tungstenite::Message::text(text.as_str())),
-        ws::Message::Close(_) => Forward::Close,
+        BrowserMessage::Text(text) => Forward::Send(RunnerMessage::text(text.as_str())),
+        BrowserMessage::Close(_) => Forward::Close,
         _ => Forward::Skip,
     }
 }
 
-fn runner_to_browser(message: tungstenite::Message) -> Forward<ws::Message> {
+fn runner_to_browser(message: RunnerMessage) -> Forward<BrowserMessage> {
     match message {
-        tungstenite::Message::Text(text) => Forward::Send(ws::Message::Text(text.as_str().into())),
-        tungstenite::Message::Close(_) => Forward::Close,
+        RunnerMessage::Text(text) => Forward::Send(BrowserMessage::Text(text.as_str().into())),
+        RunnerMessage::Close(_) => Forward::Close,
         _ => Forward::Skip,
     }
 }
 
-async fn report_unreachable_runner(mut browser: impl Sink<ws::Message> + Unpin, error: &str) {
+async fn report_unreachable_runner(mut browser: impl Sink<BrowserMessage> + Unpin, error: &str) {
     let _ = browser.send(unreachable_runner_frame(error)).await;
     let _ = browser.close().await;
 }
 
-fn unreachable_runner_frame(error: &str) -> ws::Message {
+fn unreachable_runner_frame(error: &str) -> BrowserMessage {
     let frame = serde_json::json!({
         "type": "error",
         "message": format!("UI server cannot reach the agent runner ({error})."),
     });
-    ws::Message::Text(frame.to_string().into())
+    BrowserMessage::Text(frame.to_string().into())
 }
 
 #[cfg(test)]
 mod tests {
     use std::convert::Infallible;
 
-    use futures_util::stream;
-
     use super::*;
 
-    fn browser_text(text: &str) -> ws::Message {
-        ws::Message::Text(text.into())
+    fn browser_text(text: &str) -> BrowserMessage {
+        BrowserMessage::Text(text.into())
     }
 
-    fn runner_text(text: &str) -> tungstenite::Message {
-        tungstenite::Message::text(text)
+    fn runner_text(text: &str) -> RunnerMessage {
+        RunnerMessage::text(text)
     }
 
-    fn ok<T>(messages: Vec<T>) -> stream::Iter<std::vec::IntoIter<Result<T, Infallible>>> {
-        stream::iter(messages.into_iter().map(Ok).collect::<Vec<_>>())
+    fn ok<T>(
+        messages: Vec<T>,
+    ) -> futures_util::stream::Iter<std::vec::IntoIter<Result<T, Infallible>>> {
+        futures_util::stream::iter(messages.into_iter().map(Ok).collect::<Vec<_>>())
     }
 
     #[test]
@@ -123,13 +123,16 @@ mod tests {
 
     #[test]
     fn browser_close_closes() {
-        assert_eq!(browser_to_runner(ws::Message::Close(None)), Forward::Close);
+        assert_eq!(
+            browser_to_runner(BrowserMessage::Close(None)),
+            Forward::Close
+        );
     }
 
     #[test]
     fn browser_binary_is_skipped() {
         assert_eq!(
-            browser_to_runner(ws::Message::Binary(vec![1].into())),
+            browser_to_runner(BrowserMessage::Binary(vec![1].into())),
             Forward::Skip
         );
     }
@@ -145,7 +148,7 @@ mod tests {
     #[test]
     fn runner_close_closes() {
         assert_eq!(
-            runner_to_browser(tungstenite::Message::Close(None)),
+            runner_to_browser(RunnerMessage::Close(None)),
             Forward::Close
         );
     }
@@ -153,7 +156,7 @@ mod tests {
     #[test]
     fn runner_ping_is_skipped() {
         assert_eq!(
-            runner_to_browser(tungstenite::Message::Ping(vec![].into())),
+            runner_to_browser(RunnerMessage::Ping(vec![].into())),
             Forward::Skip
         );
     }
@@ -175,7 +178,7 @@ mod tests {
         let mut out = Vec::new();
         let source = ok(vec![
             browser_text("a"),
-            ws::Message::Close(None),
+            BrowserMessage::Close(None),
             browser_text("b"),
         ]);
         pump(source, &mut out, browser_to_runner).await;
@@ -185,7 +188,7 @@ mod tests {
     #[tokio::test]
     async fn pump_stops_at_stream_error() {
         let mut out = Vec::new();
-        let source = stream::iter(vec![
+        let source = futures_util::stream::iter(vec![
             Ok(runner_text("a")),
             Err("broken"),
             Ok(runner_text("b")),
@@ -196,11 +199,11 @@ mod tests {
 
     #[tokio::test]
     async fn pipe_relays_browser_to_runner_and_ends_with_browser() {
-        let (mut to_runner, mut to_browser) = (Vec::new(), Vec::<ws::Message>::new());
+        let (mut to_runner, mut to_browser) = (Vec::new(), Vec::<BrowserMessage>::new());
         pipe_both_ways(
             ok(vec![browser_text("up")]),
             &mut to_browser,
-            stream::pending::<Result<tungstenite::Message, Infallible>>(),
+            futures_util::stream::pending::<Result<RunnerMessage, Infallible>>(),
             &mut to_runner,
         )
         .await;
@@ -209,9 +212,9 @@ mod tests {
 
     #[tokio::test]
     async fn pipe_relays_runner_to_browser_and_ends_with_runner() {
-        let (mut to_runner, mut to_browser) = (Vec::<tungstenite::Message>::new(), Vec::new());
+        let (mut to_runner, mut to_browser) = (Vec::<RunnerMessage>::new(), Vec::new());
         pipe_both_ways(
-            stream::pending::<Result<ws::Message, Infallible>>(),
+            futures_util::stream::pending::<Result<BrowserMessage, Infallible>>(),
             &mut to_browser,
             ok(vec![runner_text("down")]),
             &mut to_runner,
@@ -224,7 +227,7 @@ mod tests {
     async fn unreachable_runner_sends_error_frame() {
         let mut out = Vec::new();
         report_unreachable_runner(&mut out, "refused").await;
-        let ws::Message::Text(text) = &out[0] else {
+        let BrowserMessage::Text(text) = &out[0] else {
             panic!()
         };
         let frame: serde_json::Value = serde_json::from_str(text).unwrap();
@@ -237,7 +240,7 @@ mod tests {
 
     #[test]
     fn unreachable_runner_frame_parses_as_protocol_error() {
-        let ws::Message::Text(text) = unreachable_runner_frame("x") else {
+        let BrowserMessage::Text(text) = unreachable_runner_frame("x") else {
             panic!()
         };
         assert!(text.contains(r#""type":"error""#));

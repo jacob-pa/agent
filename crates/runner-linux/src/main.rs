@@ -14,7 +14,6 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use runner::agent::Agent;
 use runner::hub::{EVENT_BACKLOG, Events, Hub};
-use runner::providers;
 use runner::session::Session;
 use runner::tools::{Toolbox, Tools};
 use runner::transport::Transport;
@@ -84,7 +83,7 @@ fn build_agent(hub: &'static Hub, auth: Auth, config: &Config) -> anyhow::Result
         Box::new(auth),
         Box::new(TokioTimer),
     );
-    let model = providers::build_model(config.agent.clone(), transport);
+    let model = runner::providers::build_model(config.agent.clone(), transport);
     let max_steps = config.agent.max_steps_per_turn;
     Ok(Agent::new(
         hub,

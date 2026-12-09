@@ -9,7 +9,6 @@ use crate::broadcast::{Broadcast, Receiver};
 use crate::conversation::{Content, Message};
 use crate::model::{EventSink, StopReason, StreamEvent};
 use crate::session::Session;
-use crate::transcript;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
@@ -183,7 +182,7 @@ impl HubState {
     fn history(&self) -> ServerMsg {
         let mut entries = self.session.entries();
         if let Some(blocks) = self.streaming.as_ref().filter(|blocks| !blocks.is_empty()) {
-            transcript::push_entry(&mut entries, Role::Assistant, blocks.clone());
+            crate::transcript::push_entry(&mut entries, Role::Assistant, blocks.clone());
         }
         ServerMsg::History {
             entries,

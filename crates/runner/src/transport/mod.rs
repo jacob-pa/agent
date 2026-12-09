@@ -130,10 +130,7 @@ impl<D: StreamDecoder> BodySink for SseBody<'_, D> {
 #[cfg(test)]
 pub mod testing {
     use std::collections::VecDeque;
-    use std::io;
     use std::sync::{Arc, Mutex};
-
-    use futures_util::stream;
 
     use super::*;
     use crate::ports::credentials::CredentialsSpy;
@@ -141,7 +138,7 @@ pub mod testing {
     use crate::ports::timer::TimerSpy;
 
     pub enum Scripted {
-        Body(Vec<io::Result<Vec<u8>>>),
+        Body(Vec<std::io::Result<Vec<u8>>>),
         Failed(u16),
         Unsent(SendError),
     }
@@ -200,7 +197,7 @@ pub mod testing {
             self.requests.lock().unwrap().push(request.clone());
             match self.next_reply() {
                 Scripted::Body(chunks) => Ok(HttpReply::Delivered(
-                    deliver(stream::iter(chunks), body).await,
+                    deliver(futures_util::stream::iter(chunks), body).await,
                 )),
                 Scripted::Failed(status) => Ok(HttpReply::Failed(HttpFailure {
                     status,
@@ -255,7 +252,6 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::time::Duration;
 
     use serde_json::json;
@@ -438,8 +434,9 @@ mod tests {
 
     #[tokio::test]
     async fn read_error_is_an_error() {
-        let http =
-            ScriptedHttp::replying([Scripted::Body(alloc::vec![Err(io::Error::other("reset"))])]);
+        let http = ScriptedHttp::replying([Scripted::Body(alloc::vec![Err(
+            std::io::Error::other("reset")
+        )])]);
         let error = stream_with(&transport(&http)).await.0.unwrap_err();
         assert_eq!(error.to_string(), "reading response stream");
     }

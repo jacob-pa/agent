@@ -3,6 +3,11 @@
 ## Layout
 - Keep the top level uncluttered as much as possible, only leave files there that have to be there, put other files in nice subfolders
 
+## Imports
+- Never import a module: no `use std::fs;`, `use std::io;`, `use std::{env, fs};` or `use std::fs::{self, File};`. A bare `fs::read` or `io::Error` hides where it comes from.
+- Never glob import: no `use std::*;`, `use std::io::*;` or the like. The one exception is `use super::*;` in a test module.
+- Prefer the full path at the call site, such as `std::fs::read_to_string(path)`. When the path is too long to read comfortably, import the specific item, such as `use std::path::PathBuf;`.
+
 ## Comments
 - Strongly prefer no comments. Clear function and variable names should carry the meaning.
 - Comment only when the *why* behind a decision isn't obvious from the code, and that should be rare.

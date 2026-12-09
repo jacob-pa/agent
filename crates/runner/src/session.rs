@@ -6,7 +6,6 @@ use protocol::Entry;
 
 use crate::conversation::Message;
 use crate::ports::store::Store;
-use crate::transcript;
 
 pub struct Session {
     store: Box<dyn Store>,
@@ -43,7 +42,7 @@ impl Session {
     }
 
     pub fn entries(&self) -> Vec<Entry> {
-        transcript::entries(&self.messages)
+        crate::transcript::entries(&self.messages)
     }
 
     // Retrying earlier failures first keeps the stored log in the same order as the session.

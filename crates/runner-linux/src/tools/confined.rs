@@ -1,5 +1,5 @@
-use std::fs::{self, File};
-use std::io::{self, BufReader, ErrorKind};
+use std::fs::File;
+use std::io::{BufReader, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
@@ -15,7 +15,7 @@ pub struct ConfinedFolder {
 impl Folder for ConfinedFolder {
     fn read(&self, path: &str, window: LineWindow) -> anyhow::Result<String> {
         let target = self.resolve(path)?;
-        let metadata = fs::metadata(&target).map_err(describe)?;
+        let metadata = std::fs::metadata(&target).map_err(describe)?;
         if metadata.is_dir() {
             read_listing(&target, window)
         } else if metadata.is_file() {
@@ -67,7 +67,7 @@ fn stays_inside(path: &Path) -> bool {
     true
 }
 
-fn describe(error: io::Error) -> anyhow::Error {
+fn describe(error: std::io::Error) -> anyhow::Error {
     match error.kind() {
         ErrorKind::NotFound => anyhow!("no such file or folder"),
         ErrorKind::NotADirectory => anyhow!("a part of the path is not a folder"),
@@ -98,11 +98,11 @@ mod tests {
 
     fn fixture() -> Fixture {
         let outside = tempfile::tempdir().unwrap();
-        fs::write(outside.path().join("secret.txt"), "secret\n").unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "secret\n").unwrap();
         let root = tempfile::tempdir_in(outside.path()).unwrap();
-        fs::write(root.path().join("top.txt"), "top\n").unwrap();
-        fs::create_dir(root.path().join("sub")).unwrap();
-        fs::write(root.path().join("sub/inner.txt"), "inner\n").unwrap();
+        std::fs::write(root.path().join("top.txt"), "top\n").unwrap();
+        std::fs::create_dir(root.path().join("sub")).unwrap();
+        std::fs::write(root.path().join("sub/inner.txt"), "inner\n").unwrap();
         let folder = ConfinedFolder::open(root.path()).unwrap();
         Fixture {
             folder,
@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn reads_part_of_a_file() {
         let fixture = fixture();
-        fs::write(fixture.root.path().join("many"), "a\nb\nc\n").unwrap();
+        std::fs::write(fixture.root.path().join("many"), "a\nb\nc\n").unwrap();
         let window = LineWindow {
             offset: 2,
             limit: 1,
@@ -258,7 +258,7 @@ mod tests {
         let fixture = fixture();
         let root_name = fixture.root.path().file_name().unwrap().to_str().unwrap();
         let sibling = format!("{root_name}-other");
-        fs::create_dir(fixture.outside.path().join(&sibling)).unwrap();
+        std::fs::create_dir(fixture.outside.path().join(&sibling)).unwrap();
         assert_eq!(
             fixture.error(&format!("../{sibling}")),
             "the path leads outside the folder"
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn unexpected_errors_are_described() {
-        let error = describe(io::Error::other("boom"));
+        let error = describe(std::io::Error::other("boom"));
         assert_eq!(error.to_string(), "cannot open the path: boom");
     }
 }

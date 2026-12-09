@@ -1,4 +1,4 @@
-use std::fs::{self, DirEntry};
+use std::fs::DirEntry;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -16,7 +16,7 @@ pub fn read_listing(folder: &Path, window: LineWindow) -> anyhow::Result<String>
 
 fn entry_names(folder: &Path) -> anyhow::Result<Vec<String>> {
     let mut names = Vec::new();
-    for entry in fs::read_dir(folder)? {
+    for entry in std::fs::read_dir(folder)? {
         if names.len() == MAX_ENTRIES {
             names.sort();
             names.push(format!("(only the first {MAX_ENTRIES} entries are shown)"));
@@ -38,7 +38,6 @@ fn display_name(entry: &DirEntry) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::Path;
 
     use super::*;
@@ -50,9 +49,9 @@ mod tests {
     #[test]
     fn lists_sorted_names_with_folders_marked() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("b.txt"), "").unwrap();
-        fs::create_dir(root.path().join("a")).unwrap();
-        fs::write(root.path().join("c"), "").unwrap();
+        std::fs::write(root.path().join("b.txt"), "").unwrap();
+        std::fs::create_dir(root.path().join("a")).unwrap();
+        std::fs::write(root.path().join("c"), "").unwrap();
         assert_eq!(
             listing(root.path(), 1, 100),
             "     1\ta/\n     2\tb.txt\n     3\tc\n"
@@ -69,7 +68,7 @@ mod tests {
     fn listing_can_be_read_in_parts() {
         let root = tempfile::tempdir().unwrap();
         for name in ["a", "b", "c"] {
-            fs::write(root.path().join(name), "").unwrap();
+            std::fs::write(root.path().join(name), "").unwrap();
         }
         assert_eq!(
             listing(root.path(), 2, 1),
@@ -80,14 +79,14 @@ mod tests {
     #[test]
     fn newlines_in_names_are_escaped() {
         let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("a\nb"), "").unwrap();
+        std::fs::write(root.path().join("a\nb"), "").unwrap();
         assert_eq!(listing(root.path(), 1, 100), "     1\ta\\nb\n");
     }
 
     #[test]
     fn symlinks_to_folders_are_not_marked() {
         let root = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("d")).unwrap();
+        std::fs::create_dir(root.path().join("d")).unwrap();
         std::os::unix::fs::symlink("d", root.path().join("link")).unwrap();
         assert_eq!(listing(root.path(), 1, 100), "     1\td/\n     2\tlink\n");
     }
@@ -96,7 +95,7 @@ mod tests {
     fn large_folders_are_capped() {
         let root = tempfile::tempdir().unwrap();
         for index in 0..=MAX_ENTRIES {
-            fs::write(root.path().join(format!("{index:05}")), "").unwrap();
+            std::fs::write(root.path().join(format!("{index:05}")), "").unwrap();
         }
         let output = listing(root.path(), MAX_ENTRIES + 1, 1);
         assert_eq!(

@@ -3,13 +3,13 @@ use alloc::vec;
 use core::future::pending;
 
 use embassy_net::Stack;
-use futures_util::{Sink, Stream, sink, stream};
+use futures_util::{Sink, Stream};
 use picoserve::futures::Either;
 use picoserve::io::{Read, Write};
 use picoserve::response::ws::{Message, SocketRx, SocketTx, WebSocketCallback, WebSocketUpgrade};
 use picoserve::routing::get;
 use picoserve::{Router, Server};
-use runner::connection::{self, Frame};
+use runner::connection::Frame;
 use runner::hub::Hub;
 
 pub const SERVER_TASKS: usize = 2;
@@ -39,19 +39,19 @@ impl WebSocketCallback for Client {
         rx: SocketRx<R>,
         tx: SocketTx<W>,
     ) -> Result<(), W::Error> {
-        connection::serve(self.0, text_sink(tx), frames(rx)).await;
+        runner::connection::serve(self.0, text_sink(tx), frames(rx)).await;
         Ok(())
     }
 }
 
 fn text_sink<W: Write>(tx: SocketTx<W>) -> impl Sink<String, Error = W::Error> {
-    sink::unfold(tx, async |mut tx, text: String| {
+    futures_util::sink::unfold(tx, async |mut tx, text: String| {
         tx.send_text(&text).await.map(|()| tx)
     })
 }
 
 fn frames<R: Read>(rx: SocketRx<R>) -> impl Stream<Item = Frame> {
-    stream::unfold(
+    futures_util::stream::unfold(
         (rx, vec![0; MESSAGE_BUFFER]),
         async |(mut rx, mut buffer)| {
             let frame = next_frame(&mut rx, &mut buffer).await?;

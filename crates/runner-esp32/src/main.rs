@@ -20,7 +20,6 @@ use esp_hal::timer::timg::TimerGroup;
 use runner::agent::Agent;
 use runner::hub::{Events, Hub};
 use runner::ports::store::MemoryStore;
-use runner::providers;
 use runner::session::Session;
 use runner::tools::Toolbox;
 use runner::transport::Transport;
@@ -106,7 +105,7 @@ fn build_agent(
         Box::new(ApiKey(secrets.api_key)),
         Box::new(EmbassyTimer),
     );
-    let model = providers::build_model(config.agent, transport);
+    let model = runner::providers::build_model(config.agent, transport);
     Agent::new(hub, model, Box::new(Toolbox), max_steps)
 }
 
