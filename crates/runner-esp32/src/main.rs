@@ -106,7 +106,7 @@ fn build_agent(
         Box::new(EmbassyTimer),
     );
     let model = runner::providers::build_model(config.agent, transport);
-    Agent::new(hub, model, Box::new(Toolbox), max_steps)
+    Agent::new(hub, model, Toolbox::default(), max_steps)
 }
 
 // Everything the firmware builds lives until the chip resets, so it is never freed.

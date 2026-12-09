@@ -5,9 +5,9 @@ mod listing;
 
 use std::sync::Arc;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow};
 use runner::conversation::ToolSpec;
-use runner::tools::Tools;
+use runner::tools::Tool;
 use serde_json::{Value, json};
 
 pub use confined::ConfinedFolder;
@@ -22,15 +22,12 @@ pub struct ReadTool {
 }
 
 #[async_trait::async_trait]
-impl Tools for ReadTool {
-    fn definitions(&self) -> Vec<ToolSpec> {
-        vec![read_spec()]
+impl Tool for ReadTool {
+    fn spec(&self) -> ToolSpec {
+        read_spec()
     }
 
-    async fn run(&self, name: &str, input: &Value) -> anyhow::Result<String> {
-        if name != READ {
-            bail!("unknown tool: {name}");
-        }
+    async fn run(&self, input: &Value) -> anyhow::Result<String> {
         let (path, window) = parse_input(input)?;
         let folder = Arc::clone(&self.folder);
         tokio::task::spawn_blocking(move || folder.read(&path, window))
@@ -105,16 +102,15 @@ mod tests {
 
     async fn error_for(input: Value) -> String {
         let (tool, folder) = tool();
-        let error = tool.run(READ, &input).await.unwrap_err().to_string();
+        let error = tool.run(&input).await.unwrap_err().to_string();
         assert!(folder.read.arguments.is_empty());
         error
     }
 
     #[test]
-    fn offers_only_the_read_tool() {
+    fn is_named_read() {
         let (tool, _) = tool();
-        let names: Vec<String> = tool.definitions().into_iter().map(|s| s.name).collect();
-        assert_eq!(names, ["read"]);
+        assert_eq!(tool.spec().name, "read");
     }
 
     #[test]
@@ -125,7 +121,7 @@ mod tests {
     #[tokio::test]
     async fn reads_the_whole_file_by_default() {
         let (tool, folder) = tool();
-        let output = tool.run(READ, &json!({"path": "a.txt"})).await.unwrap();
+        let output = tool.run(&json!({"path": "a.txt"})).await.unwrap();
         assert_eq!(output, "contents");
         assert_eq!(
             folder.read.arguments,
@@ -137,7 +133,7 @@ mod tests {
     async fn passes_offset_and_limit() {
         let (tool, folder) = tool();
         let input = json!({"path": "a", "offset": 5, "limit": 3});
-        tool.run(READ, &input).await.unwrap();
+        tool.run(&input).await.unwrap();
         assert_eq!(folder.read.arguments, [("a".to_owned(), window(5, 3))]);
     }
 
@@ -145,7 +141,7 @@ mod tests {
     async fn null_offset_and_limit_mean_the_defaults() {
         let (tool, folder) = tool();
         let input = json!({"path": "a", "offset": null, "limit": null});
-        tool.run(READ, &input).await.unwrap();
+        tool.run(&input).await.unwrap();
         assert_eq!(
             folder.read.arguments,
             [("a".to_owned(), window(1, DEFAULT_LIMIT))]
@@ -156,16 +152,8 @@ mod tests {
     async fn folder_errors_are_returned() {
         let (tool, folder) = tool();
         folder.read.returns.set_fn(|_| Err(anyhow!("no such file")));
-        let error = tool.run(READ, &json!({"path": "x"})).await.unwrap_err();
+        let error = tool.run(&json!({"path": "x"})).await.unwrap_err();
         assert_eq!(error.to_string(), "no such file");
-    }
-
-    #[tokio::test]
-    async fn other_tool_names_are_unknown() {
-        let (tool, folder) = tool();
-        let error = tool.run("write", &json!({"path": "x"})).await.unwrap_err();
-        assert_eq!(error.to_string(), "unknown tool: write");
-        assert!(folder.read.arguments.is_empty());
     }
 
     #[tokio::test]

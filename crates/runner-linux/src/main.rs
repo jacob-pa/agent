@@ -15,7 +15,7 @@ use axum::routing::get;
 use runner::agent::Agent;
 use runner::hub::{EVENT_BACKLOG, Events, Hub};
 use runner::session::Session;
-use runner::tools::{Toolbox, Tools};
+use runner::tools::Toolbox;
 use runner::transport::Transport;
 use tokio::task::JoinError;
 
@@ -93,14 +93,13 @@ fn build_agent(hub: &'static Hub, auth: Auth, config: &Config) -> anyhow::Result
     ))
 }
 
-fn build_tools(runner: &RunnerConfig) -> anyhow::Result<Box<dyn Tools>> {
+fn build_tools(runner: &RunnerConfig) -> anyhow::Result<Toolbox> {
     let Some(folder) = &runner.read_folder else {
-        return Ok(Box::new(Toolbox));
+        return Ok(Toolbox::default());
     };
     tracing::info!(folder = %folder.display(), "the agent may read this folder");
-    Ok(Box::new(ReadTool::new(Arc::new(ConfinedFolder::open(
-        folder,
-    )?))))
+    let read = ReadTool::new(Arc::new(ConfinedFolder::open(folder)?));
+    Ok(Toolbox::new(vec![Box::new(read)]))
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {

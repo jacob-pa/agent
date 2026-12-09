@@ -8,12 +8,12 @@ use anyhow::anyhow;
 use crate::conversation::{Content, Message, ToolCall, ToolResult};
 use crate::hub::Hub;
 use crate::model::{Model, Response, StopReason};
-use crate::tools::Tools;
+use crate::tools::Toolbox;
 
 pub struct Agent {
     hub: &'static Hub,
     model: Box<dyn Model>,
-    tools: Box<dyn Tools>,
+    tools: Toolbox,
     max_steps: u32,
 }
 
@@ -31,12 +31,7 @@ enum Action {
 }
 
 impl Agent {
-    pub fn new(
-        hub: &'static Hub,
-        model: Box<dyn Model>,
-        tools: Box<dyn Tools>,
-        max_steps: u32,
-    ) -> Self {
+    pub fn new(hub: &'static Hub, model: Box<dyn Model>, tools: Toolbox, max_steps: u32) -> Self {
         Self {
             hub,
             model,
@@ -201,12 +196,12 @@ mod tests {
     use crate::conversation::{ToolSpec, parse_tool_input};
     use crate::hub::{Event, drain, test_hub};
     use crate::model::{EventSink, ModelSpy, StreamEvent};
-    use crate::tools::ToolsSpy;
+    use crate::tools::{Tool, ToolSpy};
 
     struct Harness {
         agent: Agent,
         model: ModelSpy,
-        tools: ToolsSpy,
+        tools: ToolSpy,
         events: Receiver<'static, Event>,
     }
 
@@ -222,15 +217,19 @@ mod tests {
         let (hub, store) = test_hub(vec![Message::user_text("hi")]);
         store.append.returns.set_fn(|_| Ok(()));
         let events = hub.lock().await.connect_client().events;
-        let (model, tools) = (ModelSpy::default(), ToolsSpy::default());
-        tools.definitions.returns.set_fn(|_| vec![echo_spec()]);
-        let agent = Agent::new(hub, Box::new(model.clone()), Box::new(tools.clone()), 3);
+        let (model, tools) = (ModelSpy::default(), ToolSpy::default());
+        tools.spec.returns.set_fn(|_| echo_spec());
+        let agent = Agent::new(hub, Box::new(model.clone()), toolbox(&tools), 3);
         Harness {
             agent,
             model,
             tools,
             events,
         }
+    }
+
+    fn toolbox(tool: &ToolSpy) -> Toolbox {
+        Toolbox::new(vec![Box::new(tool.clone()) as Box<dyn Tool>])
     }
 
     // The spy does not capture the event sink, so streaming needs a hand-written model.
@@ -323,7 +322,7 @@ mod tests {
         let agent = Agent::new(
             harness.agent.hub,
             Box::new(StreamingModel),
-            Box::new(harness.tools.clone()),
+            toolbox(&harness.tools),
             3,
         );
         agent.run_turn().await;
@@ -347,10 +346,7 @@ mod tests {
         ]);
         harness.tools.run.returns.set([Ok("out".into())]);
         assert_eq!(harness.agent.run_turn().await, Some(StopReason::EndTurn));
-        assert_eq!(
-            harness.tools.run.arguments,
-            [("echo".to_owned(), json!({"x": 1}))]
-        );
+        assert_eq!(harness.tools.run.arguments, [json!({"x": 1})]);
         assert_eq!(
             messages(&harness).await[2],
             Message::user(vec![tool_result("t1", "out", false)])
