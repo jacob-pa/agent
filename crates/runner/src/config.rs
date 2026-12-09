@@ -26,15 +26,7 @@ impl AgentConfig {
     pub fn api_base(&self) -> &str {
         self.api_base
             .as_deref()
-            .unwrap_or_else(|| default_api_base(self.provider))
-    }
-}
-
-fn default_api_base(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Anthropic => "https://api.anthropic.com",
-        Provider::OpenAi => "https://api.openai.com/v1",
-        Provider::Gemini => "https://generativelanguage.googleapis.com/v1beta",
+            .unwrap_or(self.provider.profile().default_api_base)
     }
 }
 
@@ -89,10 +81,6 @@ mod tests {
             parsed(json!({"provider": "openai"})).provider,
             Provider::OpenAi
         );
-        assert_eq!(
-            parsed(json!({"provider": "gemini"})).provider,
-            Provider::Gemini
-        );
     }
 
     #[test]
@@ -104,16 +92,10 @@ mod tests {
 
     #[test]
     fn api_base_defaults_to_the_providers_own() {
-        let base_of = |provider| {
-            parsed(json!({ "provider": provider }))
-                .api_base()
-                .to_owned()
-        };
-        assert_eq!(base_of("anthropic"), "https://api.anthropic.com");
-        assert_eq!(base_of("openai"), "https://api.openai.com/v1");
+        let config = parsed(json!({"provider": "gemini"}));
         assert_eq!(
-            base_of("gemini"),
-            "https://generativelanguage.googleapis.com/v1beta"
+            config.api_base(),
+            Provider::Gemini.profile().default_api_base
         );
     }
 

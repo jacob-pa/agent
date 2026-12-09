@@ -2,56 +2,21 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+use runner::providers::{Profile, Provider};
+
 const WIFI_SECRETS: [&str; 2] = ["WIFI_SSID", "WIFI_PASSWORD"];
 const AGENT_TOML: &str = "../../package/agent.toml";
 
-struct ProviderSecrets {
-    api_key: &'static str,
-    ca_certificate: &'static str,
-}
-
-const PROVIDERS: [(&str, ProviderSecrets); 3] = [
-    (
-        "anthropic",
-        ProviderSecrets {
-            api_key: "ANTHROPIC_API_KEY",
-            ca_certificate: "ANTHROPIC_CA_CERT",
-        },
-    ),
-    (
-        "openai",
-        ProviderSecrets {
-            api_key: "OPENAI_API_KEY",
-            ca_certificate: "OPENAI_CA_CERT",
-        },
-    ),
-    (
-        "gemini",
-        ProviderSecrets {
-            api_key: "GEMINI_API_KEY",
-            ca_certificate: "GEMINI_CA_CERT",
-        },
-    ),
-];
-
 fn main() -> Result<(), Box<dyn Error>> {
-    watch_inputs();
+    println!("cargo::rerun-if-changed={AGENT_TOML}");
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?);
     let config: toml::Table = toml::from_str(&fs::read_to_string(AGENT_TOML)?)?;
     embed_config(&out, &config)?;
-    let secrets = provider_secrets(&config)?;
-    embed_api_key(secrets);
-    embed_ca_certificate(&out, secrets.ca_certificate)
-}
-
-fn watch_inputs() {
-    println!("cargo::rerun-if-changed={AGENT_TOML}");
-    let provider_vars = PROVIDERS
-        .iter()
-        .flat_map(|(_, secrets)| [secrets.api_key, secrets.ca_certificate]);
-    for name in WIFI_SECRETS.into_iter().chain(provider_vars) {
-        println!("cargo::rerun-if-env-changed={name}");
-    }
+    let profile = configured_provider(&config)?.profile();
+    let api_key_variable = api_key_variable(profile)?;
+    watch_secrets(api_key_variable, profile.ca_certificate_variable);
+    embed_api_key(api_key_variable, profile.ca_certificate_variable);
+    embed_ca_certificate(&out, profile.ca_certificate_variable)
 }
 
 // The chip cannot run a TOML parser (it needs atomics the C3 lacks), so the config is checked
@@ -61,28 +26,39 @@ fn embed_config(out: &Path, config: &toml::Table) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-fn provider_secrets(config: &toml::Table) -> Result<&'static ProviderSecrets, Box<dyn Error>> {
-    let provider = config
-        .get("agent")
-        .and_then(|agent| agent.get("provider"))
-        .and_then(|provider| provider.as_str())
-        .unwrap_or("anthropic");
-    PROVIDERS
-        .iter()
-        .find(|(name, _)| *name == provider)
-        .map(|(_, secrets)| secrets)
-        .ok_or_else(|| format!("unknown provider `{provider}` in agent.toml").into())
+fn configured_provider(config: &toml::Table) -> Result<Provider, Box<dyn Error>> {
+    let provider = config.get("agent").and_then(|agent| agent.get("provider"));
+    match provider {
+        Some(name) => Ok(name
+            .clone()
+            .try_into()
+            .map_err(|_| format!("unknown provider {name} in agent.toml"))?),
+        None => Ok(Provider::default()),
+    }
+}
+
+// The firmware can only send an API key, so it embeds the provider's preferred one.
+fn api_key_variable(profile: &Profile) -> Result<&'static str, Box<dyn Error>> {
+    Ok(profile
+        .credentials
+        .api_key_variables
+        .first()
+        .ok_or("the configured provider takes no API key")?)
+}
+
+fn watch_secrets(api_key_variable: &str, ca_certificate_variable: &str) {
+    let provider_secrets = [api_key_variable, ca_certificate_variable];
+    for name in WIFI_SECRETS.into_iter().chain(provider_secrets) {
+        println!("cargo::rerun-if-env-changed={name}");
+    }
 }
 
 // Only the configured provider's key is embedded; an empty value is reported at boot.
-fn embed_api_key(secrets: &ProviderSecrets) {
-    let key = env::var(secrets.api_key).unwrap_or_default();
-    println!("cargo::rustc-env=PROVIDER_API_KEY_NAME={}", secrets.api_key);
+fn embed_api_key(api_key_variable: &str, ca_certificate_variable: &str) {
+    let key = env::var(api_key_variable).unwrap_or_default();
+    println!("cargo::rustc-env=PROVIDER_API_KEY_NAME={api_key_variable}");
     println!("cargo::rustc-env=PROVIDER_API_KEY={key}");
-    println!(
-        "cargo::rustc-env=PROVIDER_CA_CERT_NAME={}",
-        secrets.ca_certificate
-    );
+    println!("cargo::rustc-env=PROVIDER_CA_CERT_NAME={ca_certificate_variable}");
 }
 
 // Without a CA certificate nothing is embedded, and the device refuses to call the API rather

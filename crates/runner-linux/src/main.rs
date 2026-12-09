@@ -3,7 +3,6 @@ mod platform;
 mod websocket;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::anyhow;
 use axum::Router;
@@ -20,7 +19,7 @@ use runner::transport::Transport;
 use tokio::task::JoinError;
 
 use config::Config;
-use platform::credentials::{Auth, InstalledAntCli, ProcessEnvironment};
+use platform::credentials::{Auth, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
@@ -30,9 +29,8 @@ async fn main() -> anyhow::Result<()> {
     init_tracing()?;
     let config = Config::load(&config_path())?;
     let auth = Auth::detect(
-        config.agent.provider,
+        &config.agent.provider.profile().credentials,
         &ProcessEnvironment,
-        Arc::new(InstalledAntCli),
     )?;
     tracing::info!(
         provider = ?config.agent.provider,

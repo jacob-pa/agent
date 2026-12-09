@@ -10,12 +10,24 @@ use alloc::vec::Vec;
 
 use serde_json::Value;
 
+use super::{CredentialSources, Profile};
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
 use crate::model::{EventSink, Model, Response, StopReason};
 use crate::ports::credentials::Credential;
 use crate::transport::{ApiRequest, Transport};
 use accumulator::{Accumulator, ApiMessage};
+
+pub const PROFILE: Profile = Profile {
+    default_api_base: "https://api.anthropic.com",
+    credentials: CredentialSources {
+        label: "Claude API",
+        api_key_variables: &["ANTHROPIC_API_KEY"],
+        bearer_token_variable: Some("ANTHROPIC_AUTH_TOKEN"),
+    },
+    ca_certificate_variable: "ANTHROPIC_CA_CERT",
+    build_model: |config, transport| Box::new(Anthropic::new(transport, config)),
+};
 
 const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";

@@ -14,7 +14,7 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 ## Run
 
 ```sh
-ant auth login                 # or: export ANTHROPIC_API_KEY=...
+export ANTHROPIC_API_KEY=...
 (cd crates/web && trunk build --release)
 cargo run --bin runner         # terminal 1
 cargo run --bin frontend -- web      # terminal 2, then open http://127.0.0.1:7800/
@@ -26,7 +26,7 @@ cargo run --bin frontend -- terminal
 
 ## Providers
 
-Set `provider` in `[agent]` to `anthropic` (the default), `openai` or `gemini`, and `model` to one of that provider's models. The runner reads `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`, or the `ant` CLI sign-in), `OPENAI_API_KEY`, or `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).
+Set `provider` in `[agent]` to `anthropic` (the default), `openai` or `gemini`, and `model` to one of that provider's models. The runner reads `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, or `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).
 
 | Provider | API | Default `api_base` |
 |---|---|---|
@@ -97,3 +97,11 @@ The core `runner` crate must keep building without `std`. The C3 has no atomic c
 2. Add a match arm for it in `Toolbox::run()`.
 
 The agent loop (`Agent::run_turn` in `crates/runner/src/agent.rs`) already handles a reply that stops for tool use. It runs every tool call, sends all the results back in one user message, and continues until the model stops.
+
+## Adding a provider
+
+1. Add a module under `crates/runner/src/providers/` with a type that implements `Model`, and a `PROFILE` naming its default API base, credential variables, CA certificate variable and how to build the model.
+2. Add a variant to `Provider` in `crates/runner/src/providers/mod.rs`, with its config name, and return its `PROFILE` from `Provider::profile()`.
+
+Nothing outside that folder needs to change, apart from listing the provider in this README and in `package/agent.toml`.
+

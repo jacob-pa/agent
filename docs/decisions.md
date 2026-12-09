@@ -19,6 +19,9 @@ The runner, terminal UI and wasm page share these types, so they can't drift apa
 **The runner can talk to Anthropic, OpenAI (Chat Completions) or Gemini, chosen by `provider` in `agent.toml`.**
 Each provider is an adapter behind the `Model` trait (`runner/src/providers/`). The agent loop, session and UI see only provider-neutral types (`conversation.rs`), so switching provider changes one setting. OpenAI is spoken through Chat Completions rather than the Responses API because most compatible servers (vLLM, Ollama, OpenRouter, LiteLLM) offer only that.
 
+**Everything provider-specific stays in `runner/src/providers/`.**
+Each provider module exports a `Profile`: its default API base, where its credentials come from, the variable naming its CA certificate and how to build its `Model`. `Provider::profile()` is the only list of providers. Config, the Linux credential lookup and the ESP32 build script (which takes `runner` as a build-dependency for this) read the profile instead of matching on providers, so adding one touches nothing outside that folder except the docs.
+
 **The session is stored in the neutral format, not in any provider's wire format.**
 A conversation can then continue after the provider changes. Fields only one provider understands (thinking signatures, citations, Gemini thought signatures) are kept on the block as `extra`, tagged with that provider, and sent back only to it. Blocks with no neutral meaning are kept whole as `Opaque`. Thinking from another provider is shown but not sent, because the APIs only accept thinking they signed. Gemini gets its documented placeholder signature on tool calls it didn't make. Sessions in the old Anthropic-shaped format aren't migrated.
 

@@ -3,7 +3,7 @@
 [agent]
 # anthropic | openai | gemini. openai speaks Chat Completions, so it also fits compatible
 # servers (vLLM, Ollama, OpenRouter, LiteLLM): point api_base at one, e.g. "http://localhost:11434/v1".
-# Credentials: ANTHROPIC_API_KEY (or `ant auth login`), OPENAI_API_KEY, GEMINI_API_KEY.
+# Credentials: ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY, GEMINI_API_KEY.
 provider = "anthropic"
 model = "claude-opus-5-5"
 # api_base defaults to the provider's own API.

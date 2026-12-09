@@ -6,12 +6,24 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::{CredentialSources, Profile};
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
 use crate::model::{EventSink, Model, Response};
 use crate::ports::credentials::Credential;
 use crate::transport::{ApiRequest, Transport};
 use accumulator::Accumulator;
+
+pub const PROFILE: Profile = Profile {
+    default_api_base: "https://generativelanguage.googleapis.com/v1beta",
+    credentials: CredentialSources {
+        label: "Gemini",
+        api_key_variables: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        bearer_token_variable: None,
+    },
+    ca_certificate_variable: "GEMINI_CA_CERT",
+    build_model: |config, transport| Box::new(Gemini::new(transport, config)),
+};
 
 pub struct Gemini {
     transport: Transport,

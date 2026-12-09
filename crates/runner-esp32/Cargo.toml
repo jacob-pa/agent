@@ -37,6 +37,7 @@ reqwless = { version = "0.14.0", features = ["alloc", "rsa"] }
 spin = { version = "0.9.9", default-features = false, features = ["portable_atomic"] }
 
 [build-dependencies]
+runner = { path = "../runner" }
 serde_json = "1.0.157"
 toml = "1.2.3"
 

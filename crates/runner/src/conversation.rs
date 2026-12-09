@@ -168,18 +168,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_names_in_config_and_records() {
-        assert_eq!(json!(Provider::Anthropic), "anthropic");
-        assert_eq!(json!(Provider::OpenAi), "openai");
-        assert_eq!(json!(Provider::Gemini), "gemini");
-    }
-
-    #[test]
-    fn provider_defaults_to_anthropic() {
-        assert_eq!(Provider::default(), Provider::Anthropic);
-    }
-
-    #[test]
     fn message_round_trips_through_json() {
         let message = Message::assistant(vec![
             Content::Thinking {

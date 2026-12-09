@@ -6,12 +6,24 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::{CredentialSources, Profile};
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
 use crate::model::{EventSink, Model, Response};
 use crate::ports::credentials::Credential;
 use crate::transport::{ApiRequest, Transport};
 use accumulator::Accumulator;
+
+pub const PROFILE: Profile = Profile {
+    default_api_base: "https://api.openai.com/v1",
+    credentials: CredentialSources {
+        label: "OpenAI",
+        api_key_variables: &["OPENAI_API_KEY"],
+        bearer_token_variable: None,
+    },
+    ca_certificate_variable: "OPENAI_CA_CERT",
+    build_model: |config, transport| Box::new(OpenAi::new(transport, config)),
+};
 
 // Speaks the Chat Completions API, which OpenAI and most compatible servers (vLLM, Ollama,
 // OpenRouter, LiteLLM) all offer.
