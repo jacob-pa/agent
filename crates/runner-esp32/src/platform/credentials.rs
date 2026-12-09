@@ -1,6 +1,6 @@
 use alloc::boxed::Box;
 
-use runner::ports::credentials::{Credential, Credentials};
+use runner::platform::credentials::{Credential, Credentials};
 
 pub struct ApiKey(pub &'static str);
 

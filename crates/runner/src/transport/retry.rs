@@ -5,7 +5,7 @@ use core::time::Duration;
 
 use serde_json::Value;
 
-use crate::ports::http::{HttpFailure, SendError};
+use crate::platform::http::{HttpFailure, SendError};
 
 pub const MAX_ATTEMPTS: u32 = 4;
 const MAX_WAIT: Duration = Duration::from_secs(60);

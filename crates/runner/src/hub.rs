@@ -240,7 +240,7 @@ fn append_delta(blocks: &mut [Block], text: String) -> ServerMsg {
 }
 
 #[cfg(test)]
-pub fn test_hub(messages: Vec<Message>) -> (&'static Hub, crate::ports::store::StoreSpy) {
+pub fn test_hub(messages: Vec<Message>) -> (&'static Hub, crate::platform::store::StoreSpy) {
     let (session, store) = crate::session::test_session(messages);
     let events = Box::leak(Box::new(Events::new(EVENT_BACKLOG)));
     (Box::leak(Box::new(Hub::new(session, events))), store)
@@ -263,7 +263,7 @@ mod tests {
     use protocol::{BlockKind, Entry};
 
     use super::*;
-    use crate::ports::store::StoreSpy;
+    use crate::platform::store::StoreSpy;
 
     fn saving_ok(store: &StoreSpy) {
         store.append.returns.set_fn(|_| Ok(()));

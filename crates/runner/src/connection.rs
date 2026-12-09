@@ -171,7 +171,7 @@ mod tests {
 
     use super::*;
     use crate::hub::{EVENT_BACKLOG, test_hub};
-    use crate::ports::store::StoreSpy;
+    use crate::platform::store::StoreSpy;
 
     fn text(value: serde_json::Value) -> Frame {
         Frame::Text(value.to_string())

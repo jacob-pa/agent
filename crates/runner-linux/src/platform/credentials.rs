@@ -1,6 +1,6 @@
 use anyhow::Context;
 use async_trait::async_trait;
-use runner::ports::credentials::{Credential, Credentials};
+use runner::platform::credentials::{Credential, Credentials};
 use runner::providers::CredentialSources;
 
 #[cfg_attr(test, autospy::autospy)]

@@ -45,8 +45,8 @@ The providers' effort scales don't line up, so mapping between them would be gue
 **The core `runner` crate is `no_std` + `alloc`.**
 So the same agent runs on constrained devices (ESP32-C3) as well as on Linux. Each platform supplies a minimal `main` of its own.
 
-**Everything platform-specific sits behind a trait, in `runner/src/ports/`.**
-This keeps tokio, reqwest and axum out of the core, and makes every piece replaceable with a test double. Each platform crate implements them in its own `platform/` folder, one file per port.
+**Everything platform-specific sits behind a trait, in `runner/src/platform/`.**
+This keeps tokio, reqwest and axum out of the core, and makes every piece replaceable with a test double. Each platform crate implements them in its own `platform/` folder, one file per trait.
 
 **`Http` pushes the response body into a `BodySink` instead of returning a stream.**
 On the ESP32, the TCP and TLS buffers are borrowed from the request's stack frame, so a `'static` byte stream can't be returned. Pushing chunks works on both platforms.

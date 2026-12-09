@@ -10,7 +10,7 @@ use super::{CredentialSources, Profile};
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
 use crate::model::{EventSink, Model, Response};
-use crate::ports::credentials::Credential;
+use crate::platform::credentials::Credential;
 use crate::transport::{ApiRequest, Transport};
 use accumulator::Accumulator;
 

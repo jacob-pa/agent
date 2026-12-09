@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use async_trait::async_trait;
-use runner::ports::store::Store;
+use runner::platform::store::Store;
 use tokio::fs::{File, OpenOptions};
 use tokio::io::AsyncWriteExt;
 

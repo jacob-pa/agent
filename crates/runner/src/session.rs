@@ -5,7 +5,7 @@ use anyhow::Context;
 use protocol::Entry;
 
 use crate::conversation::Message;
-use crate::ports::store::Store;
+use crate::platform::store::Store;
 
 pub struct Session {
     store: Box<dyn Store>,
@@ -67,8 +67,8 @@ fn parse_records(records: Vec<Vec<u8>>) -> anyhow::Result<Vec<Message>> {
 }
 
 #[cfg(test)]
-pub fn test_session(messages: Vec<Message>) -> (Session, crate::ports::store::StoreSpy) {
-    let store = crate::ports::store::StoreSpy::default();
+pub fn test_session(messages: Vec<Message>) -> (Session, crate::platform::store::StoreSpy) {
+    let store = crate::platform::store::StoreSpy::default();
     let records = messages.iter().map(|m| serde_json::to_vec(m).unwrap());
     store.load.returns.set([Ok(records.collect())]);
     let session = futures_util::FutureExt::now_or_never(Session::load(Box::new(store.clone())))
@@ -82,7 +82,7 @@ mod tests {
     use protocol::{Block, Role};
 
     use super::*;
-    use crate::ports::store::{MemoryStore, StoreSpy};
+    use crate::platform::store::{MemoryStore, StoreSpy};
 
     fn message(number: u32) -> Message {
         Message::user_text(alloc::format!("{number}"))

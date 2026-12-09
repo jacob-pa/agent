@@ -18,7 +18,7 @@ use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use runner::agent::Agent;
 use runner::hub::{Events, Hub};
-use runner::ports::store::MemoryStore;
+use runner::platform::store::MemoryStore;
 use runner::session::Session;
 use runner::tools::Toolbox;
 use runner::transport::Transport;

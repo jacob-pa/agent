@@ -9,7 +9,7 @@ pub mod connection;
 pub mod conversation;
 pub mod hub;
 pub mod model;
-pub mod ports;
+pub mod platform;
 pub mod providers;
 pub mod session;
 pub mod tools;

@@ -9,9 +9,9 @@ use anyhow::anyhow;
 use serde_json::Value;
 
 use crate::model::{EventSink, Response, StreamEvent};
-use crate::ports::credentials::{Credential, Credentials};
-use crate::ports::http::{BodySink, Http, HttpReply, HttpRequest, Reading};
-use crate::ports::timer::Timer;
+use crate::platform::credentials::{Credential, Credentials};
+use crate::platform::http::{BodySink, Http, HttpReply, HttpRequest, Reading};
+use crate::platform::timer::Timer;
 use retry::Decision;
 use sse::SseParser;
 
@@ -133,9 +133,9 @@ pub mod testing {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::ports::credentials::CredentialsSpy;
-    use crate::ports::http::{HttpFailure, SendError, deliver};
-    use crate::ports::timer::TimerSpy;
+    use crate::platform::credentials::CredentialsSpy;
+    use crate::platform::http::{HttpFailure, SendError, deliver};
+    use crate::platform::timer::TimerSpy;
 
     pub enum Scripted {
         Body(Vec<std::io::Result<Vec<u8>>>),
@@ -259,8 +259,8 @@ mod tests {
     use super::testing::*;
     use super::*;
     use crate::conversation::Content;
-    use crate::ports::credentials::CredentialsSpy;
-    use crate::ports::http::SendError;
+    use crate::platform::credentials::CredentialsSpy;
+    use crate::platform::http::SendError;
 
     // Each payload is a line of text; "end" finishes the response.
     #[derive(Default)]
