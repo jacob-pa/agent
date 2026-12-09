@@ -20,6 +20,9 @@
 - Unit test everything thoroughly.
 - Put dependencies behind traits so they can be mocked, and use the `autospy` crate for test doubles where it fits.
 
+## Design decisions
+- When you make or change a major design decision, record it in `docs/decisions.md`: what was decided and why, in a few lines. Update or remove entries that no longer hold.
+
 ## Before finishing any code change
 Run the check script and fix every warning, lint and failure before calling the work done:
 
