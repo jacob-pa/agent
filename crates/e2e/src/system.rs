@@ -12,7 +12,7 @@ use crate::net::{free_port, wait_for_port};
 
 pub const API_KEY: &str = "e2e-key";
 pub const MODEL: &str = "e2e-model";
-const TERMINAL_TIMEOUT: Duration = Duration::from_secs(30);
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct System {
     binaries: Binaries,
@@ -48,26 +48,38 @@ impl System {
         format!("http://127.0.0.1:{}/", self.web_port)
     }
 
-    pub async fn terminal(&self, typed_lines: &[&str]) -> anyhow::Result<String> {
-        let mut terminal = spawn_terminal(&self.binaries.frontend, &self.config)?;
-        let mut stdin = terminal.stdin.take().context("terminal stdin")?;
+    pub async fn chat(&self, typed_lines: &[&str]) -> anyhow::Result<String> {
+        let mut chat = spawn_chat(&self.binaries.frontend, &self.config)?;
+        let mut stdin = chat.stdin.take().context("chat stdin")?;
         stdin.write_all(typed_input(typed_lines).as_bytes()).await?;
         drop(stdin);
-        let output = tokio::time::timeout(TERMINAL_TIMEOUT, terminal.wait_with_output())
+        let output = tokio::time::timeout(CLIENT_TIMEOUT, chat.wait_with_output())
             .await
-            .context("the terminal client did not exit")??;
+            .context("the chat client did not exit")??;
         Ok(String::from_utf8(output.stdout)?)
     }
 
-    pub async fn oneshot(&self, message: &str) -> anyhow::Result<ExitStatus> {
-        let mut oneshot = spawn_oneshot(&self.binaries.frontend, &self.config, message)?;
-        Ok(tokio::time::timeout(TERMINAL_TIMEOUT, oneshot.wait())
+    pub async fn ask(&self, message: &str) -> anyhow::Result<(ExitStatus, String)> {
+        let ask = spawn_one_message(&self.binaries.frontend, &self.config, "ask", message)?;
+        let output = tokio::time::timeout(CLIENT_TIMEOUT, ask.wait_with_output())
             .await
-            .context("the oneshot client did not exit")??)
+            .context("the ask client did not exit")??;
+        Ok((output.status, String::from_utf8(output.stdout)?))
+    }
+
+    pub async fn send(&self, message: &str) -> anyhow::Result<ExitStatus> {
+        let mut send = spawn_one_message(&self.binaries.frontend, &self.config, "send", message)?;
+        Ok(tokio::time::timeout(CLIENT_TIMEOUT, send.wait())
+            .await
+            .context("the send client did not exit")??)
+    }
+
+    pub fn runner_is_running(&mut self) -> anyhow::Result<bool> {
+        Ok(self.runner.try_wait()?.is_none())
     }
 
     pub async fn runner_exit(&mut self) -> anyhow::Result<ExitStatus> {
-        Ok(tokio::time::timeout(TERMINAL_TIMEOUT, self.runner.wait())
+        Ok(tokio::time::timeout(CLIENT_TIMEOUT, self.runner.wait())
             .await
             .context("the runner did not exit")??)
     }
@@ -222,28 +234,34 @@ fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
         .with_context(|| format!("starting {name}"))
 }
 
-fn spawn_terminal(binary: &Path, config: &Path) -> anyhow::Result<Child> {
+fn spawn_chat(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     Command::new(binary)
         .arg("--config")
         .arg(config)
-        .arg("terminal")
+        .arg("chat")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("starting frontend terminal")
+        .context("starting frontend chat")
 }
 
-fn spawn_oneshot(binary: &Path, config: &Path, message: &str) -> anyhow::Result<Child> {
+fn spawn_one_message(
+    binary: &Path,
+    config: &Path,
+    mode: &str,
+    message: &str,
+) -> anyhow::Result<Child> {
     Command::new(binary)
         .arg("--config")
         .arg(config)
-        .arg("oneshot")
+        .arg(mode)
         .arg(message)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("starting frontend oneshot")
+        .with_context(|| format!("starting frontend {mode}"))
 }
 
 #[cfg(test)]

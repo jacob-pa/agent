@@ -7,7 +7,7 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 | `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, streams replies from Anthropic, OpenAI (or any Chat Completions server) or Gemini, runs the agent loop, and will run tool calls (`src/tools.rs`). Everything platform-specific (HTTP, storage, credentials, timers, the client transport) sits behind a trait in `src/ports/`. |
 | `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum (`src/platform/`). Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. Offers the agent a `read` tool for one folder (`src/tools/read/`) when `[runner].read_folder` is set, a `service_logs` tool (`src/tools/logs/`) when `[runner].service_logs` is true, and a `service_status` tool (`src/tools/status/`) when `[runner].service_status` is true. |
 | `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Kept outside the workspace because it only builds for the chip. |
-| `crates/frontend` | Front ends, with no state of their own. `frontend web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and relays its WebSocket to the runner. `frontend terminal` is a chat in your terminal that connects to the runner directly. `frontend oneshot "<message>"` sends one message and leaves. |
+| `crates/frontend` | Front ends, with no state of their own. `frontend web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and relays its WebSocket to the runner. `frontend chat` is a chat in your terminal that connects to the runner directly. `frontend ask "<message>"` prints the reply to one message and exits. `frontend send "<message>"` sends one message and leaves, and the runner stops once it has answered. |
 | `crates/web` | The chat page: Rust compiled to wasm (web-sys) and built with `trunk`. |
 | `crates/protocol` | The JSON messages exchanged between browser and runner. |
 
@@ -19,7 +19,7 @@ export ANTHROPIC_API_KEY=...
 cargo run --bin runner         # terminal 1
 cargo run --bin frontend -- web      # terminal 2, then open http://127.0.0.1:7800/
 # or, instead of the browser:
-cargo run --bin frontend -- terminal
+cargo run --bin frontend -- chat
 ```
 
 `package/agent.toml` sets the provider, model, effort, system prompt, thinking display, ports and session file. To reset the session, stop the runner and delete `session.jsonl`.
@@ -40,9 +40,11 @@ The session is stored in a provider-neutral format (`crates/runner/src/conversat
 
 Both binaries read `package/agent.toml` (relative to the working directory) by default. To use another file, pass the path as the runner's first argument, or `-c <path>` to `frontend`.
 
-In `frontend terminal`, a line entered while the agent is working is not sent. Piped input waits instead: each line is sent once the previous turn finishes, and the client exits when the input ends. That makes it handy for scripted tests, for example `printf 'hello\n' | cargo run --bin frontend -- terminal`.
+In `frontend chat`, a line entered while the agent is working is not sent. Piped input waits instead: each line is sent once the previous turn finishes, and the client exits when the input ends. That makes it handy for scripted tests, for example `printf 'hello\n' | cargo run --bin frontend -- chat`.
 
-`frontend oneshot "<message>"` sends one message and exits once the runner has accepted it, without waiting for the reply. It then tells the runner it has detached and won't come back. The runner refuses any further messages, finishes the turn, including every tool call, saves it to the session, and exits. On the ESP32 the chip restarts instead. The client exits with an error, and the runner keeps running, if the message is refused, for example because the agent is still busy.
+`frontend ask "<message>"` sends one message, prints the text of the reply to stdout without the thinking, and exits when the turn is done. Notices and errors during the turn go to stderr. The runner keeps running, so this is the one to use from scripts.
+
+`frontend send "<message>"` sends one message and exits once the runner has accepted it, without waiting for the reply. It then tells the runner it has detached and won't come back. The runner refuses any further messages, finishes the turn, including every tool call, saves it to the session, and exits. On the ESP32 the chip restarts instead. The client exits with an error, and the runner keeps running, if the message is refused, for example because the agent is still busy.
 
 ## Behaviour
 
@@ -55,7 +57,7 @@ In `frontend terminal`, a line entered while the agent is working is not sent. P
 
 `script/install-dev-deps.sh` installs the toolchain, targets and tools the build needs. `script/check.sh` runs formatting, lints and all tests, then builds every binary, including the wasm page and the ESP32 cross compile.
 
-`cargo test` also runs `crates/e2e/tests/end_to_end.rs`. That test builds the real `runner` and `frontend` binaries and the wasm page, and points them at a fake Anthropic API (`crates/e2e/src/fake_anthropic.rs`). A scripted human then chats through `frontend terminal` and through the page in headless Firefox, and the test checks what each interface renders. It needs `trunk` and `firefox` on the `PATH`.
+`cargo test` also runs `crates/e2e/tests/end_to_end.rs`. That test builds the real `runner` and `frontend` binaries and the wasm page, and points them at a fake Anthropic API (`crates/e2e/src/fake_anthropic.rs`). A scripted human then chats through `frontend chat` and through the page in headless Firefox, and the test checks what each interface renders. It needs `trunk` and `firefox` on the `PATH`.
 
 ## Embedded targets
 
@@ -79,7 +81,7 @@ cd crates/runner-esp32
 cargo run --release                             # flashes with espflash and opens the serial monitor
 ```
 
-The serial log prints the device's address once DHCP is done; point `frontend terminal` or the web page at `ws://<address>:7801/ws`. It reads `[agent]` and `[esp32]` from `package/agent.toml` at build time, and a broken file fails the build.
+The serial log prints the device's address once DHCP is done; point `frontend chat` or the web page at `ws://<address>:7801/ws`. It reads `[agent]` and `[esp32]` from `package/agent.toml` at build time, and a broken file fails the build.
 
 The build embeds the key and CA certificate of the provider set in `agent.toml`: `ANTHROPIC_API_KEY` and `ANTHROPIC_CA_CERT`, `OPENAI_API_KEY` and `OPENAI_CA_CERT`, or `GEMINI_API_KEY` and `GEMINI_CA_CERT`. Only Anthropic has been tried on the chip. Gemini's certificate names a wildcard host (`*.googleapis.com`), which embedded-tls's Common Name check may reject.
 

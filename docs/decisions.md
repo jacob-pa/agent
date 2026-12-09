@@ -3,7 +3,7 @@
 ## Structure
 
 **The runner owns the session, and the front ends are stateless.**
-The runner holds the conversation and runs the agent loop; the terminal and web UIs only render what it sends. A client can reconnect or be replaced without losing anything, and the runner can live on a device without a screen.
+The runner holds the conversation and runs the agent loop; the chat client and web page only render what it sends. A client can reconnect or be replaced without losing anything, and the runner can live on a device without a screen.
 
 **The agent loop and the clients meet only at the `Hub` (`runner/src/hub.rs`).**
 It owns the session and the turn being streamed, wakes the agent when a message arrives, and broadcasts every change to the clients.
@@ -12,10 +12,13 @@ It owns the session and the turn being streamed, wakes the agent when a message 
 A single-session agent has no need for several writers, and this stops two windows from talking over each other.
 
 **The wire protocol lives in its own crate (`protocol`).**
-The runner, terminal UI and wasm page share these types, so they can't drift apart. It is `no_std` so the firmware can use it too.
+The runner, chat client and wasm page share these types, so they can't drift apart. It is `no_std` so the firmware can use it too.
 
 **A client can detach, which makes the runner finish its work and stop.**
-`frontend oneshot` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
+`frontend send` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
+
+**Asking and sending are separate subcommands.**
+`frontend ask` waits for the reply and prints it, and leaves the runner running. `frontend send` leaves as soon as the message is accepted and stops the runner. They differ in output, exit condition and what happens to the runner, so a flag on one command would have options that only apply in one mode. Both share the connect-send-wait-for-acceptance steps in `crates/frontend/src/request.rs`.
 
 ## Model providers
 
@@ -118,4 +121,4 @@ A whole reply is held in RAM, and the C3 has about 300 KiB in total.
 ## Testing
 
 **The end-to-end test runs the real binaries against a fake Anthropic API.**
-So the terminal UI and web page are tested as a user would use them, without network access or cost.
+So the chat client and web page are tested as a user would use them, without network access or cost.

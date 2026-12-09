@@ -1,4 +1,4 @@
-//! Terminal chat: talks to the runner directly (no web server needed).
+//! Chat: talks to the runner directly (no web server needed).
 //!
 //! Type a line and press Enter to send it. While the agent is working, lines
 //! are not sent. When stdin is piped, each line waits for the previous turn to

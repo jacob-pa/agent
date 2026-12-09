@@ -1,7 +1,9 @@
+mod ask;
+mod chat;
 mod config;
-mod oneshot;
 mod relay;
-mod terminal;
+mod request;
+mod send;
 
 use std::path::PathBuf;
 
@@ -32,9 +34,14 @@ enum Mode {
     /// Serve the browser chat page and relay it to the runner.
     Web,
     /// Chat with the runner from this terminal.
-    Terminal,
+    Chat,
+    /// Send one message, print the reply and exit; the runner keeps running.
+    Ask {
+        /// The message to send.
+        message: String,
+    },
     /// Send one message and leave; the runner finishes that turn and then stops.
-    Oneshot {
+    Send {
         /// The message to send.
         message: String,
     },
@@ -46,8 +53,9 @@ async fn main() -> anyhow::Result<()> {
     let config = FrontendConfig::load(&cli.config)?;
     match cli.mode {
         Mode::Web => serve_web(&config).await,
-        Mode::Terminal => terminal::run(&config.runner_url).await,
-        Mode::Oneshot { message } => oneshot::run(&config.runner_url, &message).await,
+        Mode::Chat => chat::run(&config.runner_url).await,
+        Mode::Ask { message } => ask::run(&config.runner_url, &message).await,
+        Mode::Send { message } => send::run(&config.runner_url, &message).await,
     }
 }
 
@@ -90,31 +98,49 @@ mod tests {
         assert_eq!(cli.mode, Mode::Web);
         assert_eq!(cli.config, PathBuf::from("package/agent.toml"));
         assert_eq!(
-            Cli::try_parse_from(["frontend", "terminal"]).unwrap().mode,
-            Mode::Terminal
+            Cli::try_parse_from(["frontend", "chat"]).unwrap().mode,
+            Mode::Chat
         );
     }
 
     #[test]
     fn config_flag_works_after_subcommand() {
-        let cli = Cli::try_parse_from(["frontend", "terminal", "--config", "x.toml"]).unwrap();
+        let cli = Cli::try_parse_from(["frontend", "chat", "--config", "x.toml"]).unwrap();
         assert_eq!(cli.config, PathBuf::from("x.toml"));
     }
 
     #[test]
-    fn oneshot_takes_the_message() {
-        let cli = Cli::try_parse_from(["frontend", "oneshot", "do it"]).unwrap();
+    fn ask_takes_the_message() {
+        let cli = Cli::try_parse_from(["frontend", "ask", "do it"]).unwrap();
         assert_eq!(
             cli.mode,
-            Mode::Oneshot {
+            Mode::Ask {
                 message: "do it".into()
             }
         );
     }
 
     #[test]
-    fn oneshot_needs_a_message() {
-        assert!(Cli::try_parse_from(["frontend", "oneshot"]).is_err());
+    fn send_takes_the_message() {
+        let cli = Cli::try_parse_from(["frontend", "send", "do it"]).unwrap();
+        assert_eq!(
+            cli.mode,
+            Mode::Send {
+                message: "do it".into()
+            }
+        );
+    }
+
+    #[test]
+    fn ask_and_send_need_a_message() {
+        assert!(Cli::try_parse_from(["frontend", "ask"]).is_err());
+        assert!(Cli::try_parse_from(["frontend", "send"]).is_err());
+    }
+
+    #[test]
+    fn terminal_and_oneshot_are_gone() {
+        assert!(Cli::try_parse_from(["frontend", "terminal"]).is_err());
+        assert!(Cli::try_parse_from(["frontend", "oneshot", "hi"]).is_err());
     }
 
     #[test]

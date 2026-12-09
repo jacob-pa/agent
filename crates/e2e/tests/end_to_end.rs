@@ -29,25 +29,39 @@ const TURNS: [Turn; 3] = [
 ];
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_conversation_renders_in_the_terminal_and_the_browser() {
+async fn a_conversation_renders_in_the_chat_and_the_browser() {
     let anthropic = FakeAnthropic::start(scripted_replies()).await.unwrap();
     let system = System::start(anthropic.url()).await.unwrap();
 
-    human_chats_in_the_terminal(&system).await;
+    human_chats_in_the_chat_client(&system).await;
     human_continues_in_the_browser(&system).await;
-    terminal_replays_the_whole_conversation(&system).await;
+    chat_replays_the_whole_conversation(&system).await;
     anthropic_saw_each_turn_with_its_history(&anthropic.requests());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_oneshot_message_is_answered_and_then_the_runner_stops() {
+async fn an_asked_message_prints_the_answer_and_the_runner_keeps_running() {
     let turn = &TURNS[0];
     let anthropic = FakeAnthropic::start(vec![Reply::new(turn.thinking, turn.answer)])
         .await
         .unwrap();
     let mut system = System::start(anthropic.url()).await.unwrap();
 
-    assert!(system.oneshot(turn.question).await.unwrap().success());
+    let (status, output) = system.ask(turn.question).await.unwrap();
+    assert!(status.success());
+    assert_eq!(output, format!("{}\n", turn.answer));
+    assert!(system.runner_is_running().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sent_message_is_answered_and_then_the_runner_stops() {
+    let turn = &TURNS[0];
+    let anthropic = FakeAnthropic::start(vec![Reply::new(turn.thinking, turn.answer)])
+        .await
+        .unwrap();
+    let mut system = System::start(anthropic.url()).await.unwrap();
+
+    assert!(system.send(turn.question).await.unwrap().success());
     assert!(system.runner_exit().await.unwrap().success());
     assert_eq!(anthropic.requests().len(), 1);
     let session = system.saved_session().unwrap();
@@ -62,12 +76,12 @@ fn scripted_replies() -> Vec<Reply> {
         .collect()
 }
 
-async fn human_chats_in_the_terminal(system: &System) {
+async fn human_chats_in_the_chat_client(system: &System) {
     let output = system
-        .terminal(&[TURNS[0].question, TURNS[1].question])
+        .chat(&[TURNS[0].question, TURNS[1].question])
         .await
         .unwrap();
-    assert_eq!(output, terminal_transcript(&TURNS[..2]));
+    assert_eq!(output, chat_transcript(&TURNS[..2]));
 }
 
 async fn human_continues_in_the_browser(system: &System) {
@@ -85,11 +99,8 @@ async fn human_continues_in_the_browser(system: &System) {
     );
 }
 
-async fn terminal_replays_the_whole_conversation(system: &System) {
-    assert_eq!(
-        system.terminal(&[]).await.unwrap(),
-        terminal_transcript(&TURNS)
-    );
+async fn chat_replays_the_whole_conversation(system: &System) {
+    assert_eq!(system.chat(&[]).await.unwrap(), chat_transcript(&TURNS));
 }
 
 fn anthropic_saw_each_turn_with_its_history(requests: &[RecordedRequest]) {
@@ -102,7 +113,7 @@ fn anthropic_saw_each_turn_with_its_history(requests: &[RecordedRequest]) {
     }
 }
 
-fn terminal_transcript(turns: &[Turn]) -> String {
+fn chat_transcript(turns: &[Turn]) -> String {
     turns
         .iter()
         .map(|turn| {
