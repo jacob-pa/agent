@@ -7,11 +7,19 @@ use anyhow::{Context, bail, ensure};
 use protocol::BlockKind;
 use serde_json::{Map, Value, json};
 
-use crate::model::{Response, StreamEvent};
+use crate::conversation::parse_tool_input;
+use crate::model::StreamEvent;
 
 // The API numbers content blocks from zero. A far larger index means a corrupt stream, and
 // growing the block list to reach it could exhaust the memory of a small device.
 const MAX_BLOCKS: usize = 1024;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Reply {
+    pub blocks: Vec<Value>,
+    pub stop_reason: Option<String>,
+    pub stop_details: Option<Value>,
+}
 
 #[derive(Default)]
 pub struct Accumulator {
@@ -42,12 +50,12 @@ impl Accumulator {
         self.done
     }
 
-    pub fn finish(self) -> anyhow::Result<Response> {
+    pub fn finish(self) -> anyhow::Result<Reply> {
         if !self.done {
             bail!("stream ended before message_stop");
         }
-        Ok(Response {
-            content: self
+        Ok(Reply {
+            blocks: self
                 .blocks
                 .into_iter()
                 .filter(|block| !block.is_null())
@@ -98,7 +106,7 @@ impl Accumulator {
         );
         if !json.is_empty() {
             let block = self.block(index).context("stop for unknown block")?;
-            block.insert("input".into(), parse_tool_input(json));
+            block.insert("input".into(), parse_tool_input(&json));
         }
         Ok(())
     }
@@ -194,10 +202,6 @@ fn push_citation(
     Ok(None)
 }
 
-fn parse_tool_input(json: String) -> Value {
-    serde_json::from_str(&json).unwrap_or_else(|_| json!({ "__invalid_json": json }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,7 +229,7 @@ mod tests {
         json!({"type": "message_stop"})
     }
 
-    fn finished(events: &[Value]) -> Response {
+    fn finished(events: &[Value]) -> Reply {
         let mut accumulator = Accumulator::default();
         feed(&mut accumulator, events);
         accumulator.finish().unwrap()
@@ -297,7 +301,7 @@ mod tests {
                 StreamEvent::Delta("lo".into())
             ]
         );
-        assert_eq!(accumulator.finish().unwrap().content[0]["text"], "Hello");
+        assert_eq!(accumulator.finish().unwrap().blocks[0]["text"], "Hello");
     }
 
     #[test]
@@ -309,7 +313,7 @@ mod tests {
             message_stop(),
         ]);
         assert_eq!(
-            response.content[0],
+            response.blocks[0],
             json!({"type": "thinking", "thinking": "hm", "signature": "sig"})
         );
     }
@@ -322,7 +326,7 @@ mod tests {
             delta(0, json!({"type": "citations_delta", "citation": 2})),
             message_stop(),
         ]);
-        assert_eq!(response.content[0]["citations"], json!([1, 2]));
+        assert_eq!(response.blocks[0]["citations"], json!([1, 2]));
     }
 
     #[test]
@@ -337,7 +341,7 @@ mod tests {
             stop(0),
             message_stop(),
         ]);
-        assert_eq!(response.content[0]["input"], json!({"a": 1}));
+        assert_eq!(response.blocks[0]["input"], json!({"a": 1}));
     }
 
     #[test]
@@ -352,7 +356,7 @@ mod tests {
             message_stop(),
         ]);
         assert_eq!(
-            response.content[0]["input"],
+            response.blocks[0]["input"],
             json!({"__invalid_json": "{\"a\""})
         );
     }
@@ -364,7 +368,7 @@ mod tests {
             stop(0),
             message_stop(),
         ]);
-        assert_eq!(response.content[0], json!({"type": "text", "text": "x"}));
+        assert_eq!(response.blocks[0], json!({"type": "text", "text": "x"}));
     }
 
     #[test]
@@ -448,7 +452,7 @@ mod tests {
             start(1, json!({"type": "text", "text": "x"})),
             message_stop(),
         ]);
-        assert_eq!(response.content, [json!({"type": "text", "text": "x"})]);
+        assert_eq!(response.blocks, [json!({"type": "text", "text": "x"})]);
     }
 
     #[test]
@@ -501,6 +505,6 @@ mod tests {
             delta(0, json!({"type": "text_delta", "text": "a"})),
             message_stop(),
         ]);
-        assert_eq!(response.content[0]["text"], "a");
+        assert_eq!(response.blocks[0]["text"], "a");
     }
 }

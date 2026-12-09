@@ -1,0 +1,302 @@
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub use protocol::Role;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+const INVALID_INPUT_KEY: &str = "__invalid_json";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Provider {
+    #[default]
+    #[serde(rename = "anthropic")]
+    Anthropic,
+    #[serde(rename = "openai")]
+    OpenAi,
+    #[serde(rename = "gemini")]
+    Gemini,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: Vec<Content>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Content {
+    Text {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra: Option<Extra>,
+    },
+    Thinking {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extra: Option<Extra>,
+    },
+    ToolCall(ToolCall),
+    ToolResult(ToolResult),
+    Opaque {
+        provider: Provider,
+        data: Value,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<Extra>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub call_id: String,
+    pub name: String,
+    pub output: String,
+    pub is_error: bool,
+}
+
+// Fields one provider attached to a block, such as a thinking signature, that only that provider
+// understands. They are echoed back to it and dropped for every other provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Extra {
+    pub provider: Provider,
+    pub fields: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+impl Message {
+    pub fn user_text(text: impl Into<String>) -> Self {
+        Self::user(vec![Content::text(text)])
+    }
+
+    pub fn user(content: Vec<Content>) -> Self {
+        Self {
+            role: Role::User,
+            content,
+        }
+    }
+
+    pub fn assistant(content: Vec<Content>) -> Self {
+        Self {
+            role: Role::Assistant,
+            content,
+        }
+    }
+}
+
+impl Content {
+    pub fn text(text: impl Into<String>) -> Self {
+        Content::Text {
+            text: text.into(),
+            extra: None,
+        }
+    }
+
+    pub fn thinking(text: impl Into<String>) -> Self {
+        Content::Thinking {
+            text: text.into(),
+            extra: None,
+        }
+    }
+}
+
+impl ToolCall {
+    pub fn has_valid_input(&self) -> bool {
+        self.input.get(INVALID_INPUT_KEY).is_none()
+    }
+}
+
+impl Extra {
+    pub fn from_unknown_fields(
+        provider: Provider,
+        object: &Map<String, Value>,
+        known: &[&str],
+    ) -> Option<Self> {
+        let fields: Map<String, Value> = object
+            .iter()
+            .filter(|(key, _)| !known.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        (!fields.is_empty()).then_some(Self { provider, fields })
+    }
+
+    pub fn fields_for(extra: Option<&Extra>, provider: Provider) -> Option<&Map<String, Value>> {
+        extra
+            .filter(|extra| extra.provider == provider)
+            .map(|extra| &extra.fields)
+    }
+}
+
+pub fn merge_extra(object: &mut Map<String, Value>, extra: Option<&Extra>, provider: Provider) {
+    if let Some(fields) = Extra::fields_for(extra, provider) {
+        object.extend(fields.clone());
+    }
+}
+
+// Unparsable input is kept so the model can be told what was wrong, but marked so it is never run.
+pub fn parse_tool_input(json: &str) -> Value {
+    if json.trim().is_empty() {
+        return json!({});
+    }
+    serde_json::from_str(json).unwrap_or_else(|_| json!({ INVALID_INPUT_KEY: json }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    fn signed(provider: Provider) -> Extra {
+        Extra {
+            provider,
+            fields: object(json!({"signature": "s"})),
+        }
+    }
+
+    #[test]
+    fn provider_names_in_config_and_records() {
+        assert_eq!(json!(Provider::Anthropic), "anthropic");
+        assert_eq!(json!(Provider::OpenAi), "openai");
+        assert_eq!(json!(Provider::Gemini), "gemini");
+    }
+
+    #[test]
+    fn provider_defaults_to_anthropic() {
+        assert_eq!(Provider::default(), Provider::Anthropic);
+    }
+
+    #[test]
+    fn message_round_trips_through_json() {
+        let message = Message::assistant(vec![
+            Content::Thinking {
+                text: "hm".into(),
+                extra: Some(signed(Provider::Anthropic)),
+            },
+            Content::text("hi"),
+            Content::ToolCall(ToolCall {
+                id: "t".into(),
+                name: "echo".into(),
+                input: json!({"x": 1}),
+                extra: None,
+            }),
+            Content::Opaque {
+                provider: Provider::Gemini,
+                data: json!({"executableCode": {}}),
+            },
+        ]);
+        let json = serde_json::to_value(&message).unwrap();
+        assert_eq!(serde_json::from_value::<Message>(json).unwrap(), message);
+    }
+
+    #[test]
+    fn plain_blocks_are_stored_without_extra() {
+        assert_eq!(
+            serde_json::to_value(Message::user_text("hi")).unwrap(),
+            json!({"role": "user", "content": [{"type": "text", "text": "hi"}]})
+        );
+    }
+
+    #[test]
+    fn tool_result_is_stored_flat() {
+        let result = Content::ToolResult(ToolResult {
+            call_id: "t".into(),
+            name: "echo".into(),
+            output: "out".into(),
+            is_error: false,
+        });
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!({"type": "tool_result", "call_id": "t", "name": "echo", "output": "out", "is_error": false})
+        );
+    }
+
+    #[test]
+    fn unknown_fields_become_extra() {
+        let block = object(json!({"type": "thinking", "thinking": "hm", "signature": "s"}));
+        assert_eq!(
+            Extra::from_unknown_fields(Provider::Anthropic, &block, &["type", "thinking"]),
+            Some(signed(Provider::Anthropic))
+        );
+    }
+
+    #[test]
+    fn no_unknown_fields_means_no_extra() {
+        let block = object(json!({"type": "text", "text": "a"}));
+        assert_eq!(
+            Extra::from_unknown_fields(Provider::Anthropic, &block, &["type", "text"]),
+            None
+        );
+    }
+
+    #[test]
+    fn extra_is_merged_for_its_own_provider() {
+        let mut block = object(json!({"type": "thinking"}));
+        merge_extra(
+            &mut block,
+            Some(&signed(Provider::Anthropic)),
+            Provider::Anthropic,
+        );
+        assert_eq!(block["signature"], "s");
+    }
+
+    #[test]
+    fn extra_of_another_provider_is_not_merged() {
+        let mut block = object(json!({"type": "thinking"}));
+        merge_extra(
+            &mut block,
+            Some(&signed(Provider::Gemini)),
+            Provider::Anthropic,
+        );
+        assert!(block.get("signature").is_none());
+    }
+
+    #[test]
+    fn tool_input_is_parsed() {
+        assert_eq!(parse_tool_input("{\"a\":1}"), json!({"a": 1}));
+    }
+
+    #[test]
+    fn empty_tool_input_is_an_empty_object() {
+        assert_eq!(parse_tool_input(" "), json!({}));
+    }
+
+    #[test]
+    fn unparsable_tool_input_is_marked_and_not_valid() {
+        let call = ToolCall {
+            id: "t".into(),
+            name: "echo".into(),
+            input: parse_tool_input("{\"a\""),
+            extra: None,
+        };
+        assert_eq!(call.input, json!({"__invalid_json": "{\"a\""}));
+        assert!(!call.has_valid_input());
+    }
+
+    #[test]
+    fn parsed_tool_input_is_valid() {
+        let call = ToolCall {
+            id: "t".into(),
+            name: "echo".into(),
+            input: json!({}),
+            extra: None,
+        };
+        assert!(call.has_valid_input());
+    }
+}

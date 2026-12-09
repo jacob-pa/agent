@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
+use runner::conversation::Provider;
 use runner::credentials::{AuthHeader, Credentials};
 
 #[cfg_attr(test, autospy::autospy)]
@@ -63,31 +64,38 @@ fn non_empty_token(token: &str) -> anyhow::Result<String> {
     Ok(token.to_owned())
 }
 
+const ANTHROPIC_KEYS: [&str; 1] = ["ANTHROPIC_API_KEY"];
+const OPENAI_KEYS: [&str; 1] = ["OPENAI_API_KEY"];
+const GEMINI_KEYS: [&str; 2] = ["GEMINI_API_KEY", "GOOGLE_API_KEY"];
+const ANTHROPIC_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+
 #[derive(Clone)]
 pub enum Auth {
-    ApiKey(String),
-    Bearer(String),
+    Static {
+        header: AuthHeader,
+        source: &'static str,
+    },
     AntCli(Arc<dyn AntCli>),
 }
 
 impl Auth {
-    pub fn detect(env: &impl Environment, ant: Arc<dyn AntCli>) -> anyhow::Result<Self> {
-        if let Some(key) = non_empty_var(env, "ANTHROPIC_API_KEY") {
-            return Ok(Auth::ApiKey(key));
+    pub fn detect(
+        provider: Provider,
+        env: &impl Environment,
+        ant: Arc<dyn AntCli>,
+    ) -> anyhow::Result<Self> {
+        match provider {
+            Provider::Anthropic => detect_anthropic(env, ant),
+            Provider::OpenAi => api_key(env, &OPENAI_KEYS)
+                .context("no OpenAI credentials found: set OPENAI_API_KEY"),
+            Provider::Gemini => api_key(env, &GEMINI_KEYS)
+                .context("no Gemini credentials found: set GEMINI_API_KEY"),
         }
-        if let Some(token) = non_empty_var(env, "ANTHROPIC_AUTH_TOKEN") {
-            return Ok(Auth::Bearer(token));
-        }
-        if ant.is_installed() {
-            return Ok(Auth::AntCli(ant));
-        }
-        bail!("no Claude API credentials found: run `ant auth login`, or set ANTHROPIC_API_KEY")
     }
 
     pub fn describe(&self) -> &'static str {
         match self {
-            Auth::ApiKey(_) => "ANTHROPIC_API_KEY",
-            Auth::Bearer(_) => "ANTHROPIC_AUTH_TOKEN",
+            Auth::Static { source, .. } => source,
             Auth::AntCli(_) => "ant CLI sign-in",
         }
     }
@@ -97,11 +105,35 @@ impl Auth {
 impl Credentials for Auth {
     async fn header(&self) -> anyhow::Result<AuthHeader> {
         Ok(match self {
-            Auth::ApiKey(key) => AuthHeader::ApiKey(key.clone()),
-            Auth::Bearer(token) => AuthHeader::Bearer(token.clone()),
+            Auth::Static { header, .. } => header.clone(),
             Auth::AntCli(ant) => AuthHeader::Bearer(ant.access_token().await?),
         })
     }
+}
+
+fn detect_anthropic(env: &impl Environment, ant: Arc<dyn AntCli>) -> anyhow::Result<Auth> {
+    if let Some(auth) = api_key(env, &ANTHROPIC_KEYS) {
+        return Ok(auth);
+    }
+    if let Some(token) = non_empty_var(env, ANTHROPIC_TOKEN) {
+        return Ok(Auth::Static {
+            header: AuthHeader::Bearer(token),
+            source: ANTHROPIC_TOKEN,
+        });
+    }
+    if ant.is_installed() {
+        return Ok(Auth::AntCli(ant));
+    }
+    bail!("no Claude API credentials found: run `ant auth login`, or set ANTHROPIC_API_KEY")
+}
+
+fn api_key(env: &impl Environment, names: &[&'static str]) -> Option<Auth> {
+    names.iter().find_map(|&name| {
+        non_empty_var(env, name).map(|key| Auth::Static {
+            header: AuthHeader::ApiKey(key),
+            source: name,
+        })
+    })
 }
 
 fn non_empty_var(env: &impl Environment, name: &str) -> Option<String> {
@@ -115,22 +147,28 @@ mod tests {
 
     use super::*;
 
-    fn env_with(api_key: Option<&str>, auth_token: Option<&str>) -> EnvironmentSpy {
+    fn env(vars: &[(&str, &str)]) -> EnvironmentSpy {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
         let env = EnvironmentSpy::default();
-        let api_key = api_key.map(str::to_owned);
-        let auth_token = auth_token.map(str::to_owned);
-        env.var.returns.set_fn(move |name| match name.as_str() {
-            "ANTHROPIC_API_KEY" => api_key.clone(),
-            "ANTHROPIC_AUTH_TOKEN" => auth_token.clone(),
-            _ => None,
+        env.var.returns.set_fn(move |name| {
+            vars.iter()
+                .find(|(var, _)| var == name)
+                .map(|(_, value)| value.clone())
         });
         env
     }
 
-    fn ant_installed(installed: bool) -> AntCliSpy {
+    fn ant_installed(installed: bool) -> Arc<AntCliSpy> {
         let ant = AntCliSpy::default();
         ant.is_installed.returns.set([installed]);
-        ant
+        Arc::new(ant)
+    }
+
+    fn no_ant() -> Arc<AntCliSpy> {
+        Arc::new(AntCliSpy::default())
     }
 
     fn exit_output(code: i32, stdout: &str, stderr: &str) -> Output {
@@ -141,64 +179,120 @@ mod tests {
         }
     }
 
-    #[test]
-    fn api_key_wins() {
-        let auth = Auth::detect(
-            &env_with(Some("k"), Some("t")),
-            Arc::new(AntCliSpy::default()),
-        );
-        assert!(matches!(auth.unwrap(), Auth::ApiKey(key) if key == "k"));
+    fn detected(provider: Provider, vars: &[(&str, &str)]) -> Auth {
+        Auth::detect(provider, &env(vars), no_ant()).unwrap()
+    }
+
+    fn api_key_from(auth: &Auth) -> Option<(&str, &'static str)> {
+        match auth {
+            Auth::Static {
+                header: AuthHeader::ApiKey(key),
+                source,
+            } => Some((key.as_str(), *source)),
+            _ => None,
+        }
     }
 
     #[test]
-    fn auth_token_used_without_api_key() {
-        let auth = Auth::detect(&env_with(None, Some("t")), Arc::new(AntCliSpy::default()));
-        assert!(matches!(auth.unwrap(), Auth::Bearer(token) if token == "t"));
+    fn anthropic_api_key_wins() {
+        let auth = detected(
+            Provider::Anthropic,
+            &[("ANTHROPIC_API_KEY", "k"), ("ANTHROPIC_AUTH_TOKEN", "t")],
+        );
+        assert_eq!(api_key_from(&auth), Some(("k", "ANTHROPIC_API_KEY")));
+    }
+
+    #[test]
+    fn anthropic_auth_token_used_without_api_key() {
+        let auth = detected(Provider::Anthropic, &[("ANTHROPIC_AUTH_TOKEN", "t")]);
+        assert!(matches!(
+            auth,
+            Auth::Static { header: AuthHeader::Bearer(token), source: "ANTHROPIC_AUTH_TOKEN" } if token == "t"
+        ));
     }
 
     #[test]
     fn blank_api_key_is_ignored() {
-        let auth = Auth::detect(
-            &env_with(Some("  "), Some("t")),
-            Arc::new(AntCliSpy::default()),
+        let auth = detected(
+            Provider::Anthropic,
+            &[("ANTHROPIC_API_KEY", "  "), ("ANTHROPIC_AUTH_TOKEN", "t")],
         );
-        assert!(matches!(auth.unwrap(), Auth::Bearer(_)));
+        assert!(matches!(
+            auth,
+            Auth::Static {
+                header: AuthHeader::Bearer(_),
+                ..
+            }
+        ));
     }
 
     #[test]
-    fn falls_back_to_ant_cli() {
-        let auth = Auth::detect(&env_with(None, None), Arc::new(ant_installed(true)));
+    fn anthropic_falls_back_to_ant_cli() {
+        let auth = Auth::detect(Provider::Anthropic, &env(&[]), ant_installed(true));
         assert!(matches!(auth.unwrap(), Auth::AntCli(_)));
     }
 
     #[test]
-    fn errors_without_any_credentials() {
-        let error = Auth::detect(&env_with(None, None), Arc::new(ant_installed(false)))
+    fn anthropic_errors_without_any_credentials() {
+        let error = Auth::detect(Provider::Anthropic, &env(&[]), ant_installed(false))
             .err()
             .unwrap();
         assert!(error.to_string().contains("ant auth login"));
     }
 
     #[test]
-    fn describes_each_source() {
-        assert_eq!(Auth::ApiKey("k".into()).describe(), "ANTHROPIC_API_KEY");
-        assert_eq!(Auth::Bearer("t".into()).describe(), "ANTHROPIC_AUTH_TOKEN");
-        assert_eq!(
-            Auth::AntCli(Arc::new(AntCliSpy::default())).describe(),
-            "ant CLI sign-in"
+    fn openai_uses_its_api_key() {
+        let auth = detected(
+            Provider::OpenAi,
+            &[("ANTHROPIC_API_KEY", "a"), ("OPENAI_API_KEY", "o")],
         );
+        assert_eq!(api_key_from(&auth), Some(("o", "OPENAI_API_KEY")));
+    }
+
+    #[test]
+    fn openai_without_a_key_is_an_error() {
+        let error = Auth::detect(Provider::OpenAi, &env(&[]), no_ant())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("OPENAI_API_KEY"));
+    }
+
+    #[test]
+    fn gemini_prefers_gemini_api_key() {
+        let auth = detected(
+            Provider::Gemini,
+            &[("GOOGLE_API_KEY", "g"), ("GEMINI_API_KEY", "m")],
+        );
+        assert_eq!(api_key_from(&auth), Some(("m", "GEMINI_API_KEY")));
+    }
+
+    #[test]
+    fn gemini_accepts_google_api_key() {
+        let auth = detected(Provider::Gemini, &[("GOOGLE_API_KEY", "g")]);
+        assert_eq!(api_key_from(&auth), Some(("g", "GOOGLE_API_KEY")));
+    }
+
+    #[test]
+    fn gemini_without_a_key_is_an_error() {
+        let error = Auth::detect(Provider::Gemini, &env(&[]), no_ant())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("GEMINI_API_KEY"));
+    }
+
+    #[test]
+    fn describes_each_source() {
+        assert_eq!(
+            detected(Provider::OpenAi, &[("OPENAI_API_KEY", "o")]).describe(),
+            "OPENAI_API_KEY"
+        );
+        assert_eq!(Auth::AntCli(no_ant()).describe(), "ant CLI sign-in");
     }
 
     #[tokio::test]
-    async fn api_key_header() {
-        let header = Auth::ApiKey("k".into()).header().await.unwrap();
-        assert_eq!(header, AuthHeader::ApiKey("k".into()));
-    }
-
-    #[tokio::test]
-    async fn bearer_header() {
-        let header = Auth::Bearer("t".into()).header().await.unwrap();
-        assert_eq!(header, AuthHeader::Bearer("t".into()));
+    async fn static_header_is_returned_as_is() {
+        let auth = detected(Provider::Gemini, &[("GEMINI_API_KEY", "k")]);
+        assert_eq!(auth.header().await.unwrap(), AuthHeader::ApiKey("k".into()));
     }
 
     #[tokio::test]

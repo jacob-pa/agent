@@ -30,6 +30,8 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    use runner::conversation::Provider;
+
     use super::*;
 
     const VALID: &str = r#"
@@ -54,7 +56,7 @@ mod tests {
         let config = Config::parse(VALID).unwrap();
         assert_eq!(config.agent.model, "m");
         assert_eq!(config.agent.max_tokens, 10);
-        assert_eq!(config.agent.effort, "high");
+        assert_eq!(config.agent.effort.as_deref(), Some("high"));
         assert_eq!(config.agent.thinking_display, "omitted");
         assert_eq!(config.agent.system_prompt, "sys");
         assert!(config.agent.fallbacks);
@@ -70,9 +72,24 @@ mod tests {
     #[test]
     fn api_base_defaults_to_anthropic() {
         assert_eq!(
-            Config::parse(VALID).unwrap().agent.api_base,
+            Config::parse(VALID).unwrap().agent.api_base(),
             "https://api.anthropic.com"
         );
+    }
+
+    #[test]
+    fn provider_can_be_chosen() {
+        let text = VALID.replace("[agent]", "[agent]\nprovider = \"gemini\"");
+        assert_eq!(
+            Config::parse(&text).unwrap().agent.provider,
+            Provider::Gemini
+        );
+    }
+
+    #[test]
+    fn unknown_provider_is_an_error() {
+        let text = VALID.replace("[agent]", "[agent]\nprovider = \"nope\"");
+        assert!(Config::parse(&text).is_err());
     }
 
     #[test]
@@ -81,7 +98,7 @@ mod tests {
             "fallbacks = true",
             "fallbacks = true\napi_base = \"http://x\"",
         );
-        assert_eq!(Config::parse(&text).unwrap().agent.api_base, "http://x");
+        assert_eq!(Config::parse(&text).unwrap().agent.api_base(), "http://x");
     }
 
     #[test]

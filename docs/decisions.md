@@ -11,6 +11,23 @@ A single-session agent has no need for several writers, and this stops two windo
 **The wire protocol lives in its own crate (`protocol`).**
 The runner, terminal UI and wasm page share these types, so they can't drift apart. It is `no_std` so the firmware can use it too.
 
+## Model providers
+
+**The runner can talk to Anthropic, OpenAI (Chat Completions) or Gemini, chosen by `provider` in `agent.toml`.**
+Each provider is an adapter behind the `Model` trait (`runner/src/providers/`). The agent loop, session and UI see only provider-neutral types (`conversation.rs`), so switching provider changes one setting. OpenAI is spoken through Chat Completions rather than the Responses API because most compatible servers (vLLM, Ollama, OpenRouter, LiteLLM) offer only that.
+
+**The session is stored in the neutral format, not in any provider's wire format.**
+A conversation can then continue after the provider changes. Fields only one provider understands (thinking signatures, citations, Gemini thought signatures) are kept on the block as `extra`, tagged with that provider, and sent back only to it. Blocks with no neutral meaning are kept whole as `Opaque`. Thinking from another provider is shown but not sent, because the APIs only accept thinking they signed. Gemini gets its documented placeholder signature on tool calls it didn't make. Sessions in the old Anthropic-shaped format aren't migrated.
+
+**Retries, SSE parsing and credential refresh are shared (`runner/src/transport/`); each provider only supplies a URL, headers and a `StreamDecoder`.**
+The retry rules and bounds on network input then apply to every provider alike.
+
+**Anthropic's server-side fallback is resolved inside its adapter.**
+Thinking before a fallback is kept unsigned, and redacted thinking and tool calls from the declining model are dropped as the reply is read. The agent loop needs no provider-specific rules.
+
+**`effort` is passed to the provider unchanged and is optional.**
+The providers' effort scales don't line up, so mapping between them would be guesswork.
+
 ## Portability
 
 **The core `runner` crate is `no_std` + `alloc`.**

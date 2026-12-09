@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 
 use anyhow::Context;
 use protocol::Entry;
-use serde_json::Value;
 
+use crate::conversation::Message;
 use crate::transcript;
 
 #[cfg_attr(test, autospy::autospy)]
@@ -17,7 +17,7 @@ pub trait Store: crate::MaybeSend {
 
 pub struct Session {
     store: Box<dyn Store>,
-    messages: Vec<Value>,
+    messages: Vec<Message>,
     saved: usize,
 }
 
@@ -32,16 +32,16 @@ impl Session {
         })
     }
 
-    pub fn messages(&self) -> &[Value] {
+    pub fn messages(&self) -> &[Message] {
         &self.messages
     }
 
-    pub async fn push(&mut self, message: Value) -> anyhow::Result<()> {
+    pub async fn push(&mut self, message: Message) -> anyhow::Result<()> {
         self.messages.push(message);
         self.save_unsaved().await
     }
 
-    pub async fn push_or_undo(&mut self, message: Value) -> anyhow::Result<()> {
+    pub async fn push_or_undo(&mut self, message: Message) -> anyhow::Result<()> {
         let pushed = self.push(message).await;
         if pushed.is_err() {
             self.messages.pop();
@@ -84,7 +84,7 @@ impl Store for MemoryStore {
     }
 }
 
-fn parse_records(records: Vec<Vec<u8>>) -> anyhow::Result<Vec<Value>> {
+fn parse_records(records: Vec<Vec<u8>>) -> anyhow::Result<Vec<Message>> {
     records
         .iter()
         .enumerate()
@@ -95,7 +95,7 @@ fn parse_records(records: Vec<Vec<u8>>) -> anyhow::Result<Vec<Value>> {
 }
 
 #[cfg(test)]
-pub fn test_session(messages: Vec<Value>) -> (Session, StoreSpy) {
+pub fn test_session(messages: Vec<Message>) -> (Session, StoreSpy) {
     let store = StoreSpy::default();
     let records = messages.iter().map(|m| serde_json::to_vec(m).unwrap());
     store.load.returns.set([Ok(records.collect())]);
@@ -108,11 +108,14 @@ pub fn test_session(messages: Vec<Value>) -> (Session, StoreSpy) {
 #[cfg(test)]
 mod tests {
     use protocol::{Block, Role};
-    use serde_json::json;
 
     use super::*;
 
-    fn appended(store: &StoreSpy) -> Vec<Value> {
+    fn message(number: u32) -> Message {
+        Message::user_text(alloc::format!("{number}"))
+    }
+
+    fn appended(store: &StoreSpy) -> Vec<Message> {
         store
             .append
             .arguments
@@ -124,11 +127,8 @@ mod tests {
 
     #[test]
     fn load_takes_messages_from_store() {
-        let (session, _) = test_session(vec![json!({"role": "user", "content": "hi"})]);
-        assert_eq!(
-            session.messages(),
-            [json!({"role": "user", "content": "hi"})]
-        );
+        let (session, _) = test_session(vec![Message::user_text("hi")]);
+        assert_eq!(session.messages(), [Message::user_text("hi")]);
     }
 
     #[tokio::test]
@@ -141,21 +141,21 @@ mod tests {
     #[tokio::test]
     async fn load_reports_unparsable_record() {
         let store = StoreSpy::default();
-        store
-            .load
-            .returns
-            .set([Ok(vec![b"1".to_vec(), b"{".to_vec()])]);
+        store.load.returns.set([Ok(vec![
+            serde_json::to_vec(&message(1)).unwrap(),
+            b"{".to_vec(),
+        ])]);
         let error = Session::load(Box::new(store)).await.err().unwrap();
         assert_eq!(error.to_string(), "parsing record 1");
     }
 
     #[tokio::test]
     async fn push_appends_only_the_new_message() {
-        let (mut session, store) = test_session(vec![json!(1)]);
+        let (mut session, store) = test_session(vec![message(1)]);
         store.append.returns.set([Ok(())]);
-        session.push(json!(2)).await.unwrap();
-        assert_eq!(session.messages(), [json!(1), json!(2)]);
-        assert_eq!(appended(&store), [json!(2)]);
+        session.push(message(2)).await.unwrap();
+        assert_eq!(session.messages(), [message(1), message(2)]);
+        assert_eq!(appended(&store), [message(2)]);
     }
 
     #[tokio::test]
@@ -165,7 +165,7 @@ mod tests {
             .append
             .returns
             .set([Err(anyhow::anyhow!("disk full"))]);
-        assert!(session.push(json!(1)).await.is_err());
+        assert!(session.push(message(1)).await.is_err());
         assert_eq!(session.messages().len(), 1);
     }
 
@@ -176,34 +176,34 @@ mod tests {
             .append
             .returns
             .set([Err(anyhow::anyhow!("disk full")), Ok(()), Ok(())]);
-        let _ = session.push(json!(1)).await;
+        let _ = session.push(message(1)).await;
         appended(&store);
-        session.push(json!(2)).await.unwrap();
-        assert_eq!(appended(&store), [json!(1), json!(2)]);
+        session.push(message(2)).await.unwrap();
+        assert_eq!(appended(&store), [message(1), message(2)]);
     }
 
     #[tokio::test]
     async fn push_or_undo_keeps_saved_message() {
         let (mut session, store) = test_session(vec![]);
         store.append.returns.set([Ok(())]);
-        session.push_or_undo(json!(1)).await.unwrap();
-        assert_eq!(session.messages(), [json!(1)]);
+        session.push_or_undo(message(1)).await.unwrap();
+        assert_eq!(session.messages(), [message(1)]);
     }
 
     #[tokio::test]
     async fn push_or_undo_drops_unsaved_message() {
-        let (mut session, store) = test_session(vec![json!(1)]);
+        let (mut session, store) = test_session(vec![message(1)]);
         store
             .append
             .returns
             .set([Err(anyhow::anyhow!("disk full"))]);
-        assert!(session.push_or_undo(json!(2)).await.is_err());
-        assert_eq!(session.messages(), [json!(1)]);
+        assert!(session.push_or_undo(message(2)).await.is_err());
+        assert_eq!(session.messages(), [message(1)]);
     }
 
     #[test]
     fn display_renders_transcript() {
-        let (session, _) = test_session(vec![json!({"role": "user", "content": "hi"})]);
+        let (session, _) = test_session(vec![Message::user_text("hi")]);
         assert_eq!(
             session.display(),
             [Entry {
@@ -229,10 +229,7 @@ mod tests {
         let mut session = Session::load(Box::new(MemoryStore::default()))
             .await
             .unwrap();
-        session
-            .push(json!({"role": "user", "content": "hi"}))
-            .await
-            .unwrap();
+        session.push(Message::user_text("hi")).await.unwrap();
         assert_eq!(session.messages().len(), 1);
     }
 }

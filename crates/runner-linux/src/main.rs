@@ -15,10 +15,11 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use runner::agent::Agent;
-use runner::claude::Client;
+use runner::providers;
 use runner::session::Session;
 use runner::state::{App, EVENT_BACKLOG, Events};
 use runner::tools::Toolbox;
+use runner::transport::Transport;
 use tokio::task::JoinError;
 
 use auth::{Auth, InstalledAntCli, ProcessEnvironment};
@@ -31,8 +32,17 @@ use tokio_timer::TokioTimer;
 async fn main() -> anyhow::Result<()> {
     init_tracing()?;
     let config = Config::load(&config_path())?;
-    let auth = Auth::detect(&ProcessEnvironment, Arc::new(InstalledAntCli))?;
-    tracing::info!(model = %config.agent.model, auth = auth.describe(), "starting runner");
+    let auth = Auth::detect(
+        config.agent.provider,
+        &ProcessEnvironment,
+        Arc::new(InstalledAntCli),
+    )?;
+    tracing::info!(
+        provider = ?config.agent.provider,
+        model = %config.agent.model,
+        auth = auth.describe(),
+        "starting runner"
+    );
     let events = leak(Events::new(EVENT_BACKLOG));
     let app = leak(App::new(load_session(&config).await?, events));
     let agent = build_agent(app, auth, &config)?;
@@ -71,20 +81,14 @@ async fn load_session(config: &Config) -> anyhow::Result<Session> {
 }
 
 fn build_agent(app: &'static App, auth: Auth, config: &Config) -> anyhow::Result<Agent> {
-    let http = Box::new(ReqwestHttp::new()?);
-    let client = Client::new(
-        http,
+    let transport = Transport::new(
+        Box::new(ReqwestHttp::new()?),
         Box::new(auth),
         Box::new(TokioTimer),
-        config.agent.clone(),
     );
+    let model = providers::model(config.agent.clone(), transport);
     let max_steps = config.agent.max_steps_per_turn;
-    Ok(Agent::new(
-        app,
-        Box::new(client),
-        Box::new(Toolbox),
-        max_steps,
-    ))
+    Ok(Agent::new(app, model, Box::new(Toolbox), max_steps))
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {

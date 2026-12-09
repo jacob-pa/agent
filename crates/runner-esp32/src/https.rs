@@ -15,7 +15,7 @@ use reqwless::client::{HttpClient, TlsConfig, TlsVerify};
 use reqwless::headers::ContentType;
 use reqwless::request::{Method, RequestBuilder};
 use reqwless::response::Response;
-use runner::claude::http::{
+use runner::transport::http::{
     BodySink, Http, HttpFailure, HttpReply, HttpRequest, Reading, SendError, parse_retry_after,
 };
 

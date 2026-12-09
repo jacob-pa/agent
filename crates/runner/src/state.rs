@@ -5,16 +5,15 @@ use alloc::vec::Vec;
 
 use anyhow::{Context, bail};
 
+use crate::broadcast::{Broadcast, Receiver};
+use crate::conversation::{Content, Message};
+use crate::model::{EventSink, StopReason, StreamEvent};
+use crate::session::Session;
+use crate::transcript;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
 use protocol::{Block, Role, ServerMsg};
-use serde_json::{Value, json};
-
-use crate::broadcast::{Broadcast, Receiver};
-use crate::model::{EventSink, StreamEvent};
-use crate::session::Session;
-use crate::transcript;
 
 pub const EVENT_BACKLOG: usize = 4096;
 
@@ -97,7 +96,7 @@ impl Shared {
         }
     }
 
-    pub fn messages(&self) -> Vec<Value> {
+    pub fn messages(&self) -> Vec<Message> {
         self.session.messages().to_vec()
     }
 
@@ -127,7 +126,7 @@ impl Shared {
             bail!("The agent is still working on the previous message.");
         }
         self.session
-            .push_or_undo(json!({ "role": "user", "content": text }))
+            .push_or_undo(Message::user_text(text))
             .await
             .context("saving session")?;
         self.streaming = Some(Vec::new());
@@ -147,22 +146,23 @@ impl Shared {
         self.emit(message);
     }
 
-    pub async fn commit_assistant_output(&mut self, content: Vec<Value>) -> anyhow::Result<()> {
+    pub async fn commit_assistant_output(&mut self, content: Vec<Content>) -> anyhow::Result<()> {
         self.streaming = Some(Vec::new());
         if content.is_empty() {
             return Ok(());
         }
-        self.commit(json!({ "role": "assistant", "content": content }))
-            .await
+        self.commit(Message::assistant(content)).await
     }
 
-    pub async fn commit(&mut self, message: Value) -> anyhow::Result<()> {
+    pub async fn commit(&mut self, message: Message) -> anyhow::Result<()> {
         self.session.push(message).await.context("saving session")
     }
 
-    pub fn finish_turn(&mut self, stop_reason: Option<String>) {
+    pub fn finish_turn(&mut self, stop_reason: Option<StopReason>) {
         self.streaming = None;
-        self.emit(ServerMsg::TurnDone { stop_reason });
+        self.emit(ServerMsg::TurnDone {
+            stop_reason: stop_reason.as_ref().map(StopReason::name),
+        });
     }
 
     pub fn report_error(&self, message: String) {
@@ -206,7 +206,7 @@ fn append_delta(blocks: &mut [Block], text: String) -> ServerMsg {
 }
 
 #[cfg(test)]
-pub fn test_app(messages: Vec<Value>) -> (&'static App, crate::session::StoreSpy) {
+pub fn test_app(messages: Vec<Message>) -> (&'static App, crate::session::StoreSpy) {
     let (session, store) = crate::session::test_session(messages);
     let events = Box::leak(Box::new(Events::new(EVENT_BACKLOG)));
     (Box::leak(Box::new(App::new(session, events))), store)
@@ -263,10 +263,7 @@ mod tests {
             drain(&mut events),
             [ServerMsg::TurnStarted { text: "hi".into() }]
         );
-        assert_eq!(
-            app.lock().await.messages(),
-            [json!({"role": "user", "content": "hi"})]
-        );
+        assert_eq!(app.lock().await.messages(), [Message::user_text("hi")]);
         assert!(is_woken(app).await);
     }
 
@@ -317,7 +314,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_of_idle_session() {
-        let (app, _) = test_app(vec![json!({"role": "user", "content": "q"})]);
+        let (app, _) = test_app(vec![Message::user_text("q")]);
         assert_eq!(
             history_of(app).await,
             ServerMsg::History {
@@ -390,7 +387,7 @@ mod tests {
         app.emit(StreamEvent::Delta("a".into())).await;
         app.lock()
             .await
-            .commit_assistant_output(vec![json!({"type": "text", "text": "a"})])
+            .commit_assistant_output(vec![Content::text("a")])
             .await
             .unwrap();
         let ServerMsg::History { entries, busy } = history_of(app).await else {
@@ -418,7 +415,12 @@ mod tests {
             .append
             .returns
             .set([Err(anyhow::anyhow!("disk full"))]);
-        let error = app.lock().await.commit(json!({})).await.unwrap_err();
+        let error = app
+            .lock()
+            .await
+            .commit(Message::user(vec![]))
+            .await
+            .unwrap_err();
         assert_eq!(format!("{error:#}"), "saving session: disk full");
     }
 
@@ -433,7 +435,7 @@ mod tests {
         let committed = app
             .lock()
             .await
-            .commit_assistant_output(vec![json!({"type": "text", "text": "a"})])
+            .commit_assistant_output(vec![Content::text("a")])
             .await;
         assert!(committed.is_err());
         let ServerMsg::History { entries, .. } = history_of(app).await else {
@@ -445,7 +447,7 @@ mod tests {
     #[tokio::test]
     async fn finish_turn_makes_app_idle() {
         let (app, _, mut events) = busy_app().await;
-        app.lock().await.finish_turn(Some("end_turn".into()));
+        app.lock().await.finish_turn(Some(StopReason::EndTurn));
         assert_eq!(
             drain(&mut events),
             [ServerMsg::TurnDone {

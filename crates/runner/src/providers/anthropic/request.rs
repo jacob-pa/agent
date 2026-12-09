@@ -2,23 +2,27 @@ use alloc::vec::Vec;
 
 use serde_json::{Map, Value, json};
 
+use super::content;
 use crate::config::AgentConfig;
+use crate::conversation::{Message, ToolSpec};
 
-pub fn body(config: &AgentConfig, messages: &[Value], tools: &[Value]) -> Value {
+pub fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
     let mut body = Map::new();
     body.insert("model".into(), json!(config.model));
     body.insert("max_tokens".into(), json!(config.max_tokens));
     body.insert("stream".into(), json!(true));
     body.insert("system".into(), json!(config.system_prompt));
-    body.insert("messages".into(), json!(sanitize_for_echo(messages)));
+    body.insert("messages".into(), json!(content::messages_to_api(messages)));
     body.insert(
         "thinking".into(),
         json!({ "type": "adaptive", "display": config.thinking_display }),
     );
-    body.insert("output_config".into(), json!({ "effort": config.effort }));
+    if let Some(effort) = &config.effort {
+        body.insert("output_config".into(), json!({ "effort": effort }));
+    }
     body.insert("cache_control".into(), json!({ "type": "ephemeral" }));
     if !tools.is_empty() {
-        body.insert("tools".into(), Value::Array(tools.to_vec()));
+        body.insert("tools".into(), json!(tool_definitions(tools)));
     }
     if config.fallbacks {
         body.insert("fallbacks".into(), json!("default"));
@@ -26,43 +30,17 @@ pub fn body(config: &AgentConfig, messages: &[Value], tools: &[Value]) -> Value 
     Value::Object(body)
 }
 
-fn sanitize_for_echo(messages: &[Value]) -> Vec<Value> {
-    messages.iter().map(sanitize_message).collect()
-}
-
-fn sanitize_message(message: &Value) -> Value {
-    let Some(fields) = message.as_object() else {
-        return message.clone();
-    };
-    let Some(content) = fields.get("content").and_then(Value::as_array) else {
-        return message.clone();
-    };
-    let Some(last_fallback) = content
+fn tool_definitions(tools: &[ToolSpec]) -> Vec<Value> {
+    tools
         .iter()
-        .rposition(|block| block["type"] == "fallback")
-    else {
-        return message.clone();
-    };
-    let mut sanitized = fields.clone();
-    let kept = blocks_kept_after_fallback(content, last_fallback);
-    sanitized.insert("content".into(), Value::Array(kept));
-    Value::Object(sanitized)
-}
-
-fn blocks_kept_after_fallback(content: &[Value], last_fallback: usize) -> Vec<Value> {
-    content
-        .iter()
-        .enumerate()
-        .filter(|(index, block)| *index >= last_fallback || !is_unechoable_before_fallback(block))
-        .map(|(_, block)| block.clone())
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.input_schema,
+            })
+        })
         .collect()
-}
-
-fn is_unechoable_before_fallback(block: &Value) -> bool {
-    matches!(
-        block["type"].as_str(),
-        Some("thinking" | "redacted_thinking" | "tool_use")
-    )
 }
 
 #[cfg(test)]
@@ -70,13 +48,12 @@ mod tests {
     use super::*;
     use crate::config::test_agent_config;
 
-    fn content_types(message: &Value) -> Vec<String> {
-        message["content"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|block| block["type"].as_str().unwrap().to_owned())
-            .collect()
+    fn echo_tool() -> ToolSpec {
+        ToolSpec {
+            name: "echo".into(),
+            description: "Echoes".into(),
+            input_schema: json!({"type": "object"}),
+        }
     }
 
     #[test]
@@ -95,11 +72,19 @@ mod tests {
     }
 
     #[test]
+    fn body_omits_effort_when_unset() {
+        let config = AgentConfig {
+            effort: None,
+            ..test_agent_config()
+        };
+        assert!(body(&config, &[], &[]).get("output_config").is_none());
+    }
+
+    #[test]
     fn body_includes_messages() {
-        let messages = [json!({"role": "user", "content": "hi"})];
         assert_eq!(
-            body(&test_agent_config(), &messages, &[])["messages"],
-            json!(messages)
+            body(&test_agent_config(), &[Message::user_text("hi")], &[])["messages"],
+            json!([{"role": "user", "content": "hi"}])
         );
     }
 
@@ -109,11 +94,10 @@ mod tests {
     }
 
     #[test]
-    fn body_includes_tools() {
-        let tools = [json!({"name": "t"})];
+    fn body_includes_tools_with_input_schema() {
         assert_eq!(
-            body(&test_agent_config(), &[], &tools)["tools"],
-            json!(tools)
+            body(&test_agent_config(), &[], &[echo_tool()])["tools"],
+            json!([{"name": "echo", "description": "Echoes", "input_schema": {"type": "object"}}])
         );
     }
 
@@ -133,49 +117,5 @@ mod tests {
             ..test_agent_config()
         };
         assert_eq!(body(&config, &[], &[])["fallbacks"], "default");
-    }
-
-    #[test]
-    fn drops_unechoable_blocks_before_last_fallback() {
-        let message = json!({"role": "assistant", "content": [
-            {"type": "thinking"},
-            {"type": "redacted_thinking"},
-            {"type": "tool_use"},
-            {"type": "text"},
-            {"type": "fallback"},
-            {"type": "thinking"},
-            {"type": "text"}
-        ]});
-        assert_eq!(
-            content_types(&sanitize_message(&message)),
-            ["text", "fallback", "thinking", "text"]
-        );
-    }
-
-    #[test]
-    fn only_the_last_fallback_counts() {
-        let message = json!({"role": "assistant", "content": [
-            {"type": "fallback"},
-            {"type": "thinking"},
-            {"type": "fallback"},
-            {"type": "tool_use"}
-        ]});
-        assert_eq!(
-            content_types(&sanitize_message(&message)),
-            ["fallback", "fallback", "tool_use"]
-        );
-    }
-
-    #[test]
-    fn message_without_fallback_is_unchanged() {
-        let message =
-            json!({"role": "assistant", "content": [{"type": "thinking"}, {"type": "text"}]});
-        assert_eq!(sanitize_message(&message), message);
-    }
-
-    #[test]
-    fn string_content_is_unchanged() {
-        let message = json!({"role": "user", "content": "hi"});
-        assert_eq!(sanitize_message(&message), message);
     }
 }

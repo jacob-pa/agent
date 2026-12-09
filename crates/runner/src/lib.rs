@@ -4,16 +4,18 @@ extern crate alloc;
 
 pub mod agent;
 pub mod broadcast;
-pub mod claude;
 pub mod config;
 pub mod connection;
+pub mod conversation;
 pub mod credentials;
 pub mod model;
+pub mod providers;
 pub mod session;
 pub mod state;
 pub mod timer;
 pub mod tools;
 mod transcript;
+pub mod transport;
 
 pub use maybe_send::{MaybeSend, MaybeSync};
 

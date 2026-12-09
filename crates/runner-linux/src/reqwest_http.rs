@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use runner::claude::http::{
+use runner::transport::http::{
     BodySink, Http, HttpFailure, HttpReply, HttpRequest, SendError, deliver, parse_retry_after,
 };
 
@@ -82,7 +82,7 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
-    use runner::claude::http::Reading;
+    use runner::transport::http::Reading;
     use serde_json::Value;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

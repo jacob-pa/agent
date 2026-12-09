@@ -19,10 +19,11 @@ use embassy_net::Stack;
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use runner::agent::Agent;
-use runner::claude::Client;
+use runner::providers;
 use runner::session::{MemoryStore, Session};
 use runner::state::{App, Events};
 use runner::tools::Toolbox;
+use runner::transport::Transport;
 
 use esp_backtrace as _;
 
@@ -99,13 +100,13 @@ fn build_agent(
 ) -> Agent {
     let http = EspHttp::new(stack, leak(TcpState::new()), secrets.ca_certificate);
     let max_steps = config.agent.max_steps_per_turn;
-    let client = Client::new(
+    let transport = Transport::new(
         Box::new(http),
         Box::new(ApiKey(secrets.api_key)),
         Box::new(EmbassyTimer),
-        config.agent,
     );
-    Agent::new(app, Box::new(client), Box::new(Toolbox), max_steps)
+    let model = providers::model(config.agent, transport);
+    Agent::new(app, model, Box::new(Toolbox), max_steps)
 }
 
 // Everything the firmware builds lives until the chip resets, so it is never freed.

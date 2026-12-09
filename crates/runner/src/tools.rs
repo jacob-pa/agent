@@ -4,11 +4,13 @@ use alloc::vec::Vec;
 
 use serde_json::Value;
 
+use crate::conversation::ToolSpec;
+
 #[cfg_attr(test, autospy::autospy)]
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 pub trait Tools: crate::MaybeSend + crate::MaybeSync {
-    fn definitions(&self) -> Vec<Value>;
+    fn definitions(&self) -> Vec<ToolSpec>;
     async fn run(&self, name: &str, input: &Value) -> anyhow::Result<String>;
 }
 
@@ -17,7 +19,7 @@ pub struct Toolbox;
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tools for Toolbox {
-    fn definitions(&self) -> Vec<Value> {
+    fn definitions(&self) -> Vec<ToolSpec> {
         Vec::new()
     }
 

@@ -4,7 +4,7 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 
 | Crate | What it is |
 |---|---|
-| `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, calls `POST /v1/messages` (streaming), runs the agent loop, and will run tool calls (`src/tools.rs`). Everything platform-specific (HTTP, storage, credentials, timers, the client transport) sits behind a trait. |
+| `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, streams replies from Anthropic, OpenAI (or any Chat Completions server) or Gemini, runs the agent loop, and will run tool calls (`src/tools.rs`). Everything platform-specific (HTTP, storage, credentials, timers, the client transport) sits behind a trait. |
 | `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum. Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. |
 | `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Kept outside the workspace because it only builds for the chip. |
 | `crates/ui` | Front ends, with no state of their own. `ui web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and relays its WebSocket to the runner. `ui terminal` is a chat in your terminal that connects to the runner directly. |
@@ -22,7 +22,21 @@ cargo run --bin ui -- web      # terminal 2, then open http://127.0.0.1:7800/
 cargo run --bin ui -- terminal
 ```
 
-`package/agent.toml` sets the model, effort, system prompt, thinking display, ports and session file. To reset the session, stop the runner and delete `session.jsonl`.
+`package/agent.toml` sets the provider, model, effort, system prompt, thinking display, ports and session file. To reset the session, stop the runner and delete `session.jsonl`.
+
+## Providers
+
+Set `provider` in `[agent]` to `anthropic` (the default), `openai` or `gemini`, and `model` to one of that provider's models. The runner reads `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`, or the `ant` CLI sign-in), `OPENAI_API_KEY`, or `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).
+
+| Provider | API | Default `api_base` |
+|---|---|---|
+| `anthropic` | Messages, `POST /v1/messages` | `https://api.anthropic.com` |
+| `openai` | Chat Completions, `POST /chat/completions` | `https://api.openai.com/v1` |
+| `gemini` | `POST /models/<model>:streamGenerateContent?alt=sse` | `https://generativelanguage.googleapis.com/v1beta` |
+
+`openai` works with any server that offers Chat Completions (vLLM, Ollama, OpenRouter, LiteLLM): set `api_base` to its `/v1` URL. `effort` is passed through as Anthropic's `effort`, OpenAI's `reasoning_effort` or Gemini's `thinkingLevel`, so it must be a value the model accepts; leave it out to use the model's default. `fallbacks` only applies to Anthropic.
+
+The session is stored in a provider-neutral format (`crates/runner/src/conversation.rs`), so you can change `provider` and restart without losing the conversation. Each adapter in `crates/runner/src/providers/` translates it into its API's format and back. Data that only one provider understands, such as thinking signatures, is kept with the block and sent back only to that provider. Thinking from another provider is still shown, but isn't sent, and Gemini gets a placeholder signature for tool calls it didn't make. Sessions saved before this format was introduced can't be loaded: delete `session.jsonl`.
 
 Both binaries read `package/agent.toml` (relative to the working directory) by default. To use another file, pass the path as the runner's first argument, or `-c <path>` to `ui`.
 
@@ -65,7 +79,9 @@ cargo run --release                             # flashes with espflash and open
 
 The serial log prints the device's address once DHCP is done; point `ui terminal` or the web page at `ws://<address>:7801/ws`. It reads `[agent]` and `[esp32]` from `package/agent.toml` at build time, and a broken file fails the build.
 
-Without `ANTHROPIC_CA_CERT`, the device refuses to call the API rather than connecting without verification. To find the right root, run `openssl s_client -connect api.anthropic.com:443 -showcerts` on a network without a TLS-inspecting proxy, then convert the last certificate in the chain with `openssl x509 -outform der`. embedded-tls checks the chain, and checks the hostname against the certificate's Common Name only (not its alternative names). The chip has no clock, so it doesn't check expiry. TLS 1.3 only.
+The build embeds the key and CA certificate of the provider set in `agent.toml`: `ANTHROPIC_API_KEY` and `ANTHROPIC_CA_CERT`, `OPENAI_API_KEY` and `OPENAI_CA_CERT`, or `GEMINI_API_KEY` and `GEMINI_CA_CERT`. Only Anthropic has been tried on the chip. Gemini's certificate names a wildcard host (`*.googleapis.com`), which embedded-tls's Common Name check may reject.
+
+Without the CA certificate, the device refuses to call the API rather than connecting without verification. To find the right root, run `openssl s_client -connect <api host>:443 -showcerts` on a network without a TLS-inspecting proxy, then convert the last certificate in the chain with `openssl x509 -outform der`. embedded-tls checks the chain, and checks the hostname against the certificate's Common Name only (not its alternative names). The chip has no clock, so it doesn't check expiry. TLS 1.3 only.
 
 Limits on the chip:
 
@@ -77,7 +93,7 @@ The core `runner` crate must keep building without `std`. The C3 has no atomic c
 
 ## Adding a tool
 
-1. Add its JSON definition to `Toolbox::definitions()` in `crates/runner/src/tools.rs`.
+1. Add a `ToolSpec` (name, description, JSON Schema for its input) to `Toolbox::definitions()` in `crates/runner/src/tools.rs`. Every provider gets the same spec.
 2. Add a match arm for it in `Toolbox::run()`.
 
-The agent loop (`Agent::run_turn` in `crates/runner/src/agent.rs`) already handles `stop_reason: "tool_use"`. It runs every `tool_use` block, sends all the results back in one user message, and continues until the model stops.
+The agent loop (`Agent::run_turn` in `crates/runner/src/agent.rs`) already handles a reply that stops for tool use. It runs every tool call, sends all the results back in one user message, and continues until the model stops.
