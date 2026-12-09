@@ -19,6 +19,8 @@ pub struct AgentConfig {
     pub fallbacks: bool,
     #[serde(default = "default_api_base")]
     pub api_base: String,
+    #[serde(default = "default_max_steps_per_turn")]
+    pub max_steps_per_turn: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -29,6 +31,10 @@ pub struct RunnerConfig {
 
 fn default_api_base() -> String {
     "https://api.anthropic.com".into()
+}
+
+fn default_max_steps_per_turn() -> u32 {
+    100
 }
 
 impl Config {
@@ -53,6 +59,7 @@ pub fn test_agent_config() -> AgentConfig {
         system_prompt: "be brief".into(),
         fallbacks: false,
         api_base: "https://api.test/".into(),
+        max_steps_per_turn: 100,
     }
 }
 
@@ -110,6 +117,20 @@ mod tests {
             "fallbacks = true\napi_base = \"http://x\"",
         );
         assert_eq!(Config::parse(&text).unwrap().agent.api_base, "http://x");
+    }
+
+    #[test]
+    fn max_steps_per_turn_defaults_to_a_hundred() {
+        assert_eq!(Config::parse(VALID).unwrap().agent.max_steps_per_turn, 100);
+    }
+
+    #[test]
+    fn max_steps_per_turn_can_be_overridden() {
+        let text = VALID.replace(
+            "fallbacks = true",
+            "fallbacks = true\nmax_steps_per_turn = 7",
+        );
+        assert_eq!(Config::parse(&text).unwrap().agent.max_steps_per_turn, 7);
     }
 
     #[test]

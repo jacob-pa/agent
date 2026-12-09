@@ -8,7 +8,7 @@ use std::io::{IsTerminal, Write};
 
 use anyhow::Context;
 use futures_util::{SinkExt, StreamExt};
-use protocol::{BlockKind, ClientMsg, Entry, Role, ServerMsg};
+use protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -28,7 +28,7 @@ pub async fn run(runner_url: &str) -> anyhow::Result<()> {
     let mut out = std::io::stdout();
 
     let mut connected = false; // History received
-    let mut busy = false; // a turn is running, or we sent a message the runner hasn't answered
+    let mut turn = Turn::Idle;
     let mut stdin_open = true;
 
     loop {
@@ -44,35 +44,28 @@ pub async fn run(runner_url: &str) -> anyhow::Result<()> {
                     Some(Err(error)) => return Err(error).context("reading from the runner"),
                 };
                 let msg: ServerMsg = serde_json::from_str(&text).context("bad message from runner")?;
-                match &msg {
-                    ServerMsg::History { busy: b, .. } => {
-                        connected = true;
-                        busy = *b;
-                    }
-                    ServerMsg::TurnStarted { .. } => busy = true,
-                    ServerMsg::TurnDone { .. } | ServerMsg::Error { .. } => busy = false,
-                    _ => {}
-                }
+                connected |= matches!(msg, ServerMsg::History { .. });
+                turn = turn.after(&msg);
                 print(&mut out, &renderer.render(&msg))?;
-                if !stdin_open && !busy {
+                if !stdin_open && !turn.is_busy() {
                     return Ok(());
                 }
             }
             // Piped input is only read between turns, so lines queue up in the pipe.
-            line = lines.next_line(), if connected && stdin_open && (interactive || !busy) => {
+            line = lines.next_line(), if connected && stdin_open && (interactive || !turn.is_busy()) => {
                 match line.context("reading stdin")? {
                     None => {
                         stdin_open = false;
-                        if !busy {
+                        if !turn.is_busy() {
                             return Ok(());
                         }
                     }
                     Some(line) if line.trim().is_empty() => {}
-                    Some(_) if busy => print(&mut out, &renderer.busy())?,
+                    Some(_) if turn.is_busy() => print(&mut out, &renderer.busy())?,
                     Some(text) => {
                         let msg = serde_json::to_string(&ClientMsg::UserMessage { text })?;
                         sink.send(Message::text(msg)).await.context("sending to the runner")?;
-                        busy = true;
+                        turn = Turn::Requested;
                     }
                 }
             }
@@ -85,12 +78,36 @@ fn print(out: &mut impl Write, text: &str) -> std::io::Result<()> {
     out.flush()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Turn {
+    Idle,
+    Requested,
+    Running,
+}
+
+impl Turn {
+    // An error mid-turn (say, a failed save) does not end the turn; only the reply to our own request does.
+    fn after(self, msg: &ServerMsg) -> Self {
+        match msg {
+            ServerMsg::History { busy: true, .. } | ServerMsg::TurnStarted { .. } => Turn::Running,
+            ServerMsg::History { busy: false, .. } | ServerMsg::TurnDone { .. } => Turn::Idle,
+            ServerMsg::Error { .. } if self == Turn::Requested => Turn::Idle,
+            _ => self,
+        }
+    }
+
+    fn is_busy(self) -> bool {
+        self != Turn::Idle
+    }
+}
+
 const DIM_ITALIC: &str = "\x1b[2;3m";
 const DIM: &str = "\x1b[2m";
 const BOLD: &str = "\x1b[1m";
 const RED: &str = "\x1b[31m";
 const RESET: &str = "\x1b[0m";
 const PROMPT: &str = "> ";
+const REPLACED: &str = "This session was opened in another window.";
 
 /// Turns runner messages into terminal output.
 #[derive(Default)]
@@ -140,47 +157,47 @@ impl Renderer {
             }
             ServerMsg::Notice { text } => self.note(DIM, text),
             ServerMsg::Error { message } => self.note(RED, message),
+            ServerMsg::Replaced => self.note(DIM, REPLACED),
         }
     }
 
     fn history(&mut self, entries: &[Entry], busy: bool) -> String {
-        let mut out = String::new();
-        for entry in entries {
-            match entry.role {
-                Role::User => {
-                    let text: Vec<&str> = entry.blocks.iter().map(|b| b.text.as_str()).collect();
-                    out.push_str(&self.user_line(&text.join("\n")));
-                    out.push('\n');
-                }
-                Role::Assistant => {
-                    for block in &entry.blocks {
-                        out.push('\n');
-                        out.push_str(self.block_style(block.kind));
-                        out.push_str(&block.text);
-                        out.push_str(self.style(RESET));
-                        out.push('\n');
-                    }
-                    out.push('\n');
-                }
-            }
+        let streaming = if busy { streaming_entry(entries) } else { None };
+        self.blocks_in_message = streaming.map_or(0, |entry| entry.blocks.len());
+        let finished = &entries[..entries.len() - usize::from(streaming.is_some())];
+        let mut out: String = finished.iter().map(|entry| self.entry(entry)).collect();
+        match streaming {
+            Some(entry) => out.push_str(&self.open_blocks(&entry.blocks)),
+            None if !busy => out.push_str(self.prompt()),
+            None => {}
         }
-        // Mid-turn: the next Delta continues the last block, so leave its style on.
-        self.blocks_in_message = 0;
-        if busy {
-            if let Some(Entry {
-                role: Role::Assistant,
-                blocks,
-            }) = entries.last()
-            {
-                self.blocks_in_message = blocks.len();
-                let mut trimmed = out.trim_end_matches('\n').to_owned();
-                trimmed.truncate(trimmed.len() - self.style(RESET).len());
-                return trimmed;
-            }
-            return out;
-        }
-        out.push_str(self.prompt());
         out
+    }
+
+    fn entry(&self, entry: &Entry) -> String {
+        match entry.role {
+            Role::User => format!("{}\n", self.user_line(&joined_text(entry))),
+            Role::Assistant => format!("{}\n", self.closed_blocks(&entry.blocks)),
+        }
+    }
+
+    fn closed_blocks(&self, blocks: &[Block]) -> String {
+        blocks
+            .iter()
+            .map(|block| format!("{}{}\n", self.open_block(block), self.style(RESET)))
+            .collect()
+    }
+
+    // Mid-turn: the next Delta continues the last block, so leave its style on.
+    fn open_blocks(&self, blocks: &[Block]) -> String {
+        match blocks.split_last() {
+            Some((last, earlier)) => self.closed_blocks(earlier) + &self.open_block(last),
+            None => String::new(),
+        }
+    }
+
+    fn open_block(&self, block: &Block) -> String {
+        format!("\n{}{}", self.block_style(block.kind), block.text)
     }
 
     fn prompt(&self) -> &'static str {
@@ -216,10 +233,21 @@ impl Renderer {
     }
 }
 
+fn streaming_entry(entries: &[Entry]) -> Option<&Entry> {
+    entries.last().filter(|entry| entry.role == Role::Assistant)
+}
+
+fn joined_text(entry: &Entry) -> String {
+    let texts: Vec<&str> = entry
+        .blocks
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect();
+    texts.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
-    use protocol::Block;
-
     use super::*;
 
     fn plain() -> Renderer {
@@ -249,6 +277,59 @@ mod tests {
                 stop_reason: Some("end_turn".into()),
             },
         ]
+    }
+
+    fn error(message: &str) -> ServerMsg {
+        ServerMsg::Error {
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn turn_runs_from_start_to_done() {
+        let started = Turn::Requested.after(&ServerMsg::TurnStarted { text: "hi".into() });
+        assert_eq!(started, Turn::Running);
+        assert_eq!(
+            started.after(&ServerMsg::TurnDone { stop_reason: None }),
+            Turn::Idle
+        );
+    }
+
+    #[test]
+    fn error_answering_our_request_ends_the_wait() {
+        assert_eq!(Turn::Requested.after(&error("disk full")), Turn::Idle);
+    }
+
+    #[test]
+    fn error_mid_turn_keeps_the_turn_running() {
+        assert_eq!(Turn::Running.after(&error("saving session")), Turn::Running);
+    }
+
+    #[test]
+    fn history_sets_the_turn_from_the_runner() {
+        let history = |busy| ServerMsg::History {
+            entries: vec![],
+            busy,
+        };
+        assert_eq!(Turn::Idle.after(&history(true)), Turn::Running);
+        assert_eq!(Turn::Running.after(&history(false)), Turn::Idle);
+    }
+
+    #[test]
+    fn stream_output_leaves_the_turn_alone() {
+        let delta = ServerMsg::Delta { text: "x".into() };
+        assert_eq!(Turn::Running.after(&delta), Turn::Running);
+        assert_eq!(
+            Turn::Running.after(&ServerMsg::Notice { text: "n".into() }),
+            Turn::Running
+        );
+    }
+
+    #[test]
+    fn only_idle_is_not_busy() {
+        assert!(!Turn::Idle.is_busy());
+        assert!(Turn::Requested.is_busy());
+        assert!(Turn::Running.is_busy());
     }
 
     #[test]
@@ -342,6 +423,62 @@ mod tests {
             })
             .contains("\n\n")
         );
+    }
+
+    #[test]
+    fn busy_history_without_color_keeps_trailing_newlines() {
+        let history = ServerMsg::History {
+            entries: vec![Entry {
+                role: Role::Assistant,
+                blocks: vec![Block::text("one"), Block::text("two\n\n")],
+            }],
+            busy: true,
+        };
+        assert_eq!(plain().render(&history), "\none\n\ntwo\n\n");
+    }
+
+    #[test]
+    fn busy_history_ending_with_user_waits_without_prompt() {
+        let history = ServerMsg::History {
+            entries: vec![Entry {
+                role: Role::User,
+                blocks: vec![Block::text("hi")],
+            }],
+            busy: true,
+        };
+        let mut r = plain();
+        assert_eq!(r.render(&history), "> hi\n");
+        assert_eq!(
+            r.render(&ServerMsg::BlockStart {
+                kind: BlockKind::Text
+            }),
+            "\n"
+        );
+    }
+
+    #[test]
+    fn user_entry_with_several_blocks_is_one_prompt_line() {
+        let history = ServerMsg::History {
+            entries: vec![Entry {
+                role: Role::User,
+                blocks: vec![Block::text("a"), Block::text("b")],
+            }],
+            busy: false,
+        };
+        assert_eq!(plain().render(&history), "> a\nb\n> ");
+    }
+
+    #[test]
+    fn replaced_is_a_note() {
+        assert_eq!(
+            plain().render(&ServerMsg::Replaced),
+            format!("\n[{REPLACED}]\n")
+        );
+    }
+
+    #[test]
+    fn replaced_leaves_the_turn_alone() {
+        assert_eq!(Turn::Running.after(&ServerMsg::Replaced), Turn::Running);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub enum ServerMsg {
     TurnDone { stop_reason: Option<String> },
     Notice { text: String },
     Error { message: String },
+    Replaced,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +151,11 @@ mod tests {
             message: "e".into(),
         };
         assert_eq!(to_json(&msg), json!({"type": "error", "message": "e"}));
+    }
+
+    #[test]
+    fn replaced_wire_format() {
+        assert_eq!(to_json(&ServerMsg::Replaced), json!({"type": "replaced"}));
     }
 
     #[test]

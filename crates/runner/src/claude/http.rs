@@ -5,6 +5,10 @@ use async_trait::async_trait;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+// The API pings during long responses, so this much silence means the stream has stalled.
+const READ_TIMEOUT: Duration = Duration::from_secs(300);
+
 pub type ByteStream = Pin<Box<dyn Stream<Item = anyhow::Result<Vec<u8>>> + Send>>;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,8 +48,13 @@ pub struct ReqwestHttp {
 
 impl ReqwestHttp {
     pub fn new() -> anyhow::Result<Self> {
+        Self::with_read_timeout(READ_TIMEOUT)
+    }
+
+    fn with_read_timeout(read_timeout: Duration) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(30))
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(read_timeout)
             .build()?;
         Ok(Self { client })
     }
@@ -100,6 +109,7 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
 
@@ -142,6 +152,35 @@ mod tests {
             http.post(request).await,
             Err(SendError::Transient(_))
         ));
+    }
+
+    async fn server_that_stalls_after_headers() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = socket.read(&mut request).await;
+            let headers = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+            socket.write_all(headers.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        format!("http://{address}/")
+    }
+
+    #[tokio::test]
+    async fn stalled_stream_times_out() {
+        let http = ReqwestHttp::with_read_timeout(Duration::from_millis(100)).unwrap();
+        let request = HttpRequest {
+            url: server_that_stalls_after_headers().await,
+            headers: vec![],
+            body: Value::Null,
+        };
+        let Ok(HttpReply::Streaming(mut bytes)) = http.post(request).await else {
+            panic!("expected a streaming reply");
+        };
+        let next = tokio::time::timeout(Duration::from_secs(5), bytes.next()).await;
+        assert!(matches!(next, Ok(Some(Err(_)))));
     }
 
     #[tokio::test]

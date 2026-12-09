@@ -9,6 +9,8 @@ effort = "medium"
 thinking_display = "summarized"
 # Server-side fallback to another model if a request is declined by safety classifiers.
 fallbacks = true
+# Model calls allowed in one turn (each tool round or paused turn is one) before the agent stops.
+max_steps_per_turn = 100
 system_prompt = """
 You are a helpful assistant running as an agent. You have no tools yet. \
 Answer the user's messages directly and concisely."""

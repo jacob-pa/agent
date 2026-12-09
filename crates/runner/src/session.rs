@@ -33,6 +33,12 @@ impl Session {
         self.store.save(&self.messages)
     }
 
+    pub fn push_or_undo(&mut self, message: Value) -> anyhow::Result<()> {
+        self.push(message).inspect_err(|_| {
+            self.messages.pop();
+        })
+    }
+
     pub fn display(&self) -> Vec<Entry> {
         transcript::entries(&self.messages)
     }
@@ -133,6 +139,22 @@ mod tests {
         store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
         assert!(session.push(json!(1)).is_err());
         assert_eq!(session.messages().len(), 1);
+    }
+
+    #[test]
+    fn push_or_undo_keeps_saved_message() {
+        let (mut session, store) = test_session(vec![]);
+        store.save.returns.set([Ok(())]);
+        session.push_or_undo(json!(1)).unwrap();
+        assert_eq!(session.messages(), [json!(1)]);
+    }
+
+    #[test]
+    fn push_or_undo_drops_unsaved_message() {
+        let (mut session, store) = test_session(vec![json!(1)]);
+        store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
+        assert!(session.push_or_undo(json!(2)).is_err());
+        assert_eq!(session.messages(), [json!(1)]);
     }
 
     #[test]

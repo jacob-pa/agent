@@ -10,6 +10,7 @@ use crate::state::{App, Connected};
 #[derive(Debug, PartialEq)]
 enum Flow {
     Continue,
+    Resync,
     Stop,
 }
 
@@ -19,8 +20,6 @@ enum Incoming {
     Ignored,
     Closed,
 }
-
-const REPLACED_NOTICE: &str = "Another window connected to this session.";
 
 pub async fn serve(app: Arc<App>, socket: WebSocket) {
     let (sink, incoming) = socket.split();
@@ -56,29 +55,39 @@ impl<S: Sink<Message> + Unpin> Connection<S> {
             mut replaced,
         } = connected;
         let mut flow = self.send(&history).await;
-        while flow == Flow::Continue {
+        while flow != Flow::Stop {
             flow = tokio::select! {
                 biased;
                 _ = &mut replaced => self.on_replaced().await,
                 event = events.recv() => self.on_event(event).await,
                 message = incoming.next() => self.on_incoming(parse_incoming(message)).await,
             };
+            if flow == Flow::Resync {
+                flow = self.resync(&mut events).await;
+            }
         }
     }
 
     async fn on_replaced(&mut self) -> Flow {
-        self.send(&ServerMsg::Notice {
-            text: REPLACED_NOTICE.into(),
-        })
-        .await;
+        self.send(&ServerMsg::Replaced).await;
         Flow::Stop
     }
 
     async fn on_event(&mut self, event: Result<ServerMsg, broadcast::error::RecvError>) -> Flow {
         match event {
             Ok(message) => self.send(&message).await,
-            Err(_) => Flow::Stop,
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                tracing::warn!(skipped, "client fell behind; resending history");
+                Flow::Resync
+            }
+            Err(broadcast::error::RecvError::Closed) => Flow::Stop,
         }
+    }
+
+    async fn resync(&mut self, events: &mut broadcast::Receiver<ServerMsg>) -> Flow {
+        let (history, fresh) = self.app.lock().resync();
+        *events = fresh;
+        self.send(&history).await
     }
 
     async fn on_incoming(&mut self, incoming: Incoming) -> Flow {
@@ -133,6 +142,7 @@ mod tests {
 
     use super::*;
     use crate::session::{StoreSpy, test_session};
+    use crate::state::EVENT_BACKLOG;
 
     fn app() -> (Arc<App>, StoreSpy) {
         let (session, store) = test_session(vec![]);
@@ -262,10 +272,33 @@ mod tests {
         task.await.unwrap();
         assert_eq!(
             sent(vec![received.recv().await.unwrap()]),
-            [ServerMsg::Notice {
-                text: REPLACED_NOTICE.into()
-            }]
+            [ServerMsg::Replaced]
         );
+    }
+
+    #[tokio::test]
+    async fn lagging_client_is_sent_fresh_history() {
+        let (app, _) = app();
+        let connected = app.lock().connect_client();
+        for _ in 0..=EVENT_BACKLOG {
+            app.lock().notice("n".into());
+        }
+        let mut out = Vec::new();
+        let mut connection = Connection {
+            app: app.clone(),
+            sink: &mut out,
+        };
+        connection
+            .relay(
+                connected,
+                &mut stream::iter(Vec::<Result<Message, Infallible>>::new()),
+            )
+            .await;
+        let idle_history = ServerMsg::History {
+            entries: vec![],
+            busy: false,
+        };
+        assert_eq!(sent(out), [idle_history.clone(), idle_history]);
     }
 
     #[test]

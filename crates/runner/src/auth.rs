@@ -52,7 +52,14 @@ fn token_from_output(output: Output) -> anyhow::Result<String> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    non_empty_token(String::from_utf8(output.stdout)?.trim())
+}
+
+fn non_empty_token(token: &str) -> anyhow::Result<String> {
+    if token.is_empty() {
+        bail!("`ant auth print-credentials` printed no token (try `ant auth login`)");
+    }
+    Ok(token.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -249,6 +256,12 @@ mod tests {
             token_from_output(exit_output(0, " tok\n", "")).unwrap(),
             "tok"
         );
+    }
+
+    #[test]
+    fn empty_token_is_an_error() {
+        let error = token_from_output(exit_output(0, " \n", "")).unwrap_err();
+        assert!(error.to_string().contains("ant auth login"));
     }
 
     #[test]

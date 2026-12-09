@@ -37,8 +37,10 @@ async fn main() -> anyhow::Result<()> {
     let session = load_session(&config)?;
     let (wake_agent, woken) = mpsc::channel(1);
     let app = Arc::new(App::new(session, wake_agent));
+    let max_steps = config.agent.max_steps_per_turn;
     let client = Client::new(Box::new(ReqwestHttp::new()?), auth, config.agent.clone());
-    tokio::spawn(Agent::new(app.clone(), Box::new(client), Box::new(Toolbox)).run(woken));
+    let agent = Agent::new(app.clone(), Box::new(client), Box::new(Toolbox), max_steps);
+    tokio::spawn(agent.run(woken));
     serve(app, &config.runner.listen).await
 }
 

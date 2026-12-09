@@ -14,7 +14,7 @@ pub fn entries(messages: &[Value]) -> Vec<Entry> {
 
 pub fn push_entry(entries: &mut Vec<Entry>, role: Role, blocks: Vec<Block>) {
     match entries.last_mut() {
-        Some(last) if last.role == role => last.blocks.extend(blocks),
+        Some(last) if last.role == role && role == Role::Assistant => last.blocks.extend(blocks),
         _ => entries.push(Entry { role, blocks }),
     }
 }
@@ -123,6 +123,27 @@ mod tests {
                 role: Role::Assistant,
                 blocks: vec![Block::text("a"), Block::text("b")]
             }]
+        );
+    }
+
+    #[test]
+    fn consecutive_user_messages_stay_separate() {
+        let entries = entries(&[
+            json!({"role": "user", "content": "first"}),
+            json!({"role": "user", "content": "retry"}),
+        ]);
+        assert_eq!(
+            entries,
+            [
+                Entry {
+                    role: Role::User,
+                    blocks: vec![Block::text("first")]
+                },
+                Entry {
+                    role: Role::User,
+                    blocks: vec![Block::text("retry")]
+                }
+            ]
         );
     }
 

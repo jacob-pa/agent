@@ -30,15 +30,26 @@ pub trait View {
 
 pub const WORKING: &str = "Working…";
 pub const RECONNECTING: &str = "Disconnected, reconnecting…";
+pub const REPLACED: &str = "This session was opened in another window. Reload to continue here.";
 
 pub struct Chat<V: View> {
     view: V,
     busy: bool,
+    replaced: bool,
 }
 
 impl<V: View> Chat<V> {
     pub fn new(view: V) -> Self {
-        Self { view, busy: false }
+        Self {
+            view,
+            busy: false,
+            replaced: false,
+        }
+    }
+
+    // Reconnecting after being replaced would take the session back, and the two windows would trade it forever.
+    pub fn should_reconnect(&self) -> bool {
+        !self.replaced
     }
 
     pub fn submission(&self, socket_open: bool, text: String) -> Option<String> {
@@ -65,6 +76,7 @@ impl<V: View> Chat<V> {
             ServerMsg::TurnDone { .. } => self.finish_turn(),
             ServerMsg::Notice { text } => self.view.add_note(NoteKind::Notice, &text),
             ServerMsg::Error { message } => self.view.add_note(NoteKind::Error, &message),
+            ServerMsg::Replaced => self.give_way(),
         }
         self.view.scroll_to_bottom();
     }
@@ -96,6 +108,12 @@ impl<V: View> Chat<V> {
     fn finish_turn(&mut self) {
         self.view.end_current_entry();
         self.set_busy(false);
+    }
+
+    fn give_way(&mut self) {
+        self.replaced = true;
+        self.view.add_note(NoteKind::Notice, REPLACED);
+        self.view.set_status(REPLACED);
     }
 
     fn set_busy(&mut self, busy: bool) {
@@ -238,6 +256,25 @@ mod tests {
                 (NoteKind::Error, "e".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn reconnects_until_replaced() {
+        let (mut chat, _) = chat();
+        assert!(chat.should_reconnect());
+        chat.handle(ServerMsg::Replaced);
+        assert!(!chat.should_reconnect());
+    }
+
+    #[test]
+    fn replaced_explains_itself() {
+        let (mut chat, view) = chat();
+        chat.handle(ServerMsg::Replaced);
+        assert_eq!(
+            view.add_note.arguments,
+            [(NoteKind::Notice, REPLACED.to_owned())]
+        );
+        assert_eq!(view.set_status.arguments, [REPLACED]);
     }
 
     #[test]

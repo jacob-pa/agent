@@ -1,4 +1,4 @@
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use protocol::{Block, Role, ServerMsg};
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use crate::model::StreamEvent;
 use crate::session::Session;
 use crate::transcript;
 
-const EVENT_BACKLOG: usize = 4096;
+pub const EVENT_BACKLOG: usize = 4096;
 
 pub struct App {
     shared: Mutex<Shared>,
@@ -23,8 +23,9 @@ impl App {
         }
     }
 
+    // A panic while holding the lock must not take every later request down with it.
     pub fn lock(&self) -> MutexGuard<'_, Shared> {
-        self.shared.lock().unwrap()
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn submit(&self, text: &str) -> Result<(), String> {
@@ -81,6 +82,10 @@ impl Shared {
         }
     }
 
+    pub fn resync(&self) -> (ServerMsg, broadcast::Receiver<ServerMsg>) {
+        (self.history(), self.events.subscribe())
+    }
+
     pub fn begin_turn(&mut self, text: &str) -> Result<TurnRequest, String> {
         let text = text.trim();
         if text.is_empty() {
@@ -90,7 +95,7 @@ impl Shared {
             return Err("The agent is still working on the previous message.".into());
         }
         self.session
-            .push(json!({ "role": "user", "content": text }))
+            .push_or_undo(json!({ "role": "user", "content": text }))
             .map_err(save_error)?;
         self.streaming = Some(Vec::new());
         self.emit(ServerMsg::TurnStarted {
@@ -250,6 +255,18 @@ mod tests {
     }
 
     #[test]
+    fn failed_submit_leaves_no_message_behind() {
+        let (app, store, _) = app_with(vec![]);
+        store.save.returns.set([Err(anyhow::anyhow!("disk full"))]);
+        let _ = app.submit("hi");
+        assert!(app.lock().messages().is_empty());
+        assert!(matches!(
+            history_of(&app),
+            ServerMsg::History { busy: false, .. }
+        ));
+    }
+
+    #[test]
     fn history_of_idle_session() {
         let (app, _, _) = app_with(vec![json!({"role": "user", "content": "q"})]);
         assert_eq!(
@@ -383,6 +400,42 @@ mod tests {
         assert!(first.replaced.try_recv().is_err());
         let _second = app.lock().connect_client();
         assert!(first.replaced.try_recv().is_ok());
+    }
+
+    #[test]
+    fn resync_gives_history_and_only_later_events() {
+        let (app, _, _) = busy_app();
+        app.lock().notice("before".into());
+        let (history, mut events) = app.lock().resync();
+        app.lock().notice("after".into());
+        assert!(matches!(history, ServerMsg::History { busy: true, .. }));
+        assert_eq!(
+            drain(&mut events),
+            [ServerMsg::Notice {
+                text: "after".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn resync_does_not_replace_the_client() {
+        let (app, _, _) = app_with(vec![]);
+        let mut first = app.lock().connect_client();
+        let _ = app.lock().resync();
+        assert!(first.replaced.try_recv().is_err());
+    }
+
+    #[test]
+    fn lock_survives_a_panic_while_held() {
+        let (app, _, _) = app_with(vec![]);
+        let app = std::sync::Arc::new(app);
+        let poisoner = app.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock();
+            panic!("poison");
+        })
+        .join();
+        assert!(app.lock().messages().is_empty());
     }
 
     #[test]

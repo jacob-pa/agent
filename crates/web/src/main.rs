@@ -113,7 +113,7 @@ fn on_close(socket: &WebSocket, page: &SharedPage) {
     let page = page.clone();
     let closed = socket.clone();
     let callback = Closure::<dyn FnMut()>::new(move || {
-        if is_current_socket(&page.borrow(), &closed) {
+        if should_reconnect(&page.borrow(), &closed) {
             page.borrow_mut().chat.disconnected();
             schedule_reconnect(&page);
         }
@@ -122,8 +122,8 @@ fn on_close(socket: &WebSocket, page: &SharedPage) {
     callback.forget();
 }
 
-fn is_current_socket(page: &Page, socket: &WebSocket) -> bool {
-    page.socket.as_ref() == Some(socket)
+fn should_reconnect(page: &Page, closed: &WebSocket) -> bool {
+    page.socket.as_ref() == Some(closed) && page.chat.should_reconnect()
 }
 
 fn schedule_reconnect(page: &SharedPage) {
