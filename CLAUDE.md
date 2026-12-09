@@ -23,6 +23,9 @@
 ## Design decisions
 - When you make or change a major design decision, record it in `docs/decisions.md`: what was decided and why, in a few lines. Update or remove entries that no longer hold.
 
+## Worktrees
+- Do every code change in your own git worktree on its own branch, never in the main checkout. Several Claude sessions often work on this repo at once, and edits to a shared working tree overwrite each other.
+
 ## Before finishing any code change
 Run the check script and fix every warning, lint and failure before calling the work done:
 
