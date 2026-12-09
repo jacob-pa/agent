@@ -5,7 +5,7 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 | Crate | What it is |
 |---|---|
 | `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, streams replies from Anthropic, OpenAI (or any Chat Completions server) or Gemini, runs the agent loop, and will run tool calls (`src/tools.rs`). Everything platform-specific (HTTP, storage, credentials, timers, the client transport) sits behind a trait in `src/ports/`. |
-| `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum (`src/platform/`). Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. |
+| `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements those traits with reqwest, tokio and axum (`src/platform/`). Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. Offers the agent a `read` tool for one folder (`src/tools/`) when `[runner].read_folder` is set. |
 | `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Kept outside the workspace because it only builds for the chip. |
 | `crates/frontend` | Front ends, with no state of their own. `frontend web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and relays its WebSocket to the runner. `frontend terminal` is a chat in your terminal that connects to the runner directly. |
 | `crates/web` | The chat page: Rust compiled to wasm (web-sys) and built with `trunk`. |
@@ -91,7 +91,13 @@ Limits on the chip:
 
 The core `runner` crate must keep building without `std`. The C3 has no atomic compare-and-swap, so the core shares state through `&'static` references instead of `Arc`, and its locks come from `embassy-sync`. Its network stack is not `Send`, so the firmware turns off the core's default `send` feature, which makes the platform traits drop their `Send` bounds.
 
+## Reading files (Linux)
+
+Set `read_folder` under `[runner]` in `package/agent.toml` and the Linux runner gives the agent a `read` tool. It reads a text file, with numbered lines and an optional `offset` and `limit`, or lists a folder, and takes paths relative to that folder; the agent is never told the folder's real location. A path is resolved (following `..` and symbolic links) and refused unless it ends up inside the folder; anything that is not a regular file or a folder is refused too. One read returns at most 256 KiB.
+
 ## Adding a tool
+
+Linux-only tools live in `crates/runner-linux/src/tools/`, which implements `Tools` itself. A tool for every platform goes in the core:
 
 1. Add a `ToolSpec` (name, description, JSON Schema for its input) to `Toolbox::definitions()` in `crates/runner/src/tools.rs`. Every provider gets the same spec.
 2. Add a match arm for it in `Toolbox::run()`.

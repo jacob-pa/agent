@@ -1,8 +1,10 @@
 mod config;
 mod platform;
+mod tools;
 mod websocket;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::anyhow;
 use axum::Router;
@@ -14,15 +16,16 @@ use runner::agent::Agent;
 use runner::hub::{EVENT_BACKLOG, Events, Hub};
 use runner::providers;
 use runner::session::Session;
-use runner::tools::Toolbox;
+use runner::tools::{Toolbox, Tools};
 use runner::transport::Transport;
 use tokio::task::JoinError;
 
-use config::Config;
+use config::{Config, RunnerConfig};
 use platform::credentials::{Auth, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
+use tools::{ConfinedFolder, ReadTool};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -83,7 +86,22 @@ fn build_agent(hub: &'static Hub, auth: Auth, config: &Config) -> anyhow::Result
     );
     let model = providers::build_model(config.agent.clone(), transport);
     let max_steps = config.agent.max_steps_per_turn;
-    Ok(Agent::new(hub, model, Box::new(Toolbox), max_steps))
+    Ok(Agent::new(
+        hub,
+        model,
+        build_tools(&config.runner)?,
+        max_steps,
+    ))
+}
+
+fn build_tools(runner: &RunnerConfig) -> anyhow::Result<Box<dyn Tools>> {
+    let Some(folder) = &runner.read_folder else {
+        return Ok(Box::new(Toolbox));
+    };
+    tracing::info!(folder = %folder.display(), "the agent may read this folder");
+    Ok(Box::new(ReadTool::new(Arc::new(ConfinedFolder::open(
+        folder,
+    )?))))
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {

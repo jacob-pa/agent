@@ -14,6 +14,7 @@ pub struct Config {
 pub struct RunnerConfig {
     pub listen: String,
     pub session_file: PathBuf,
+    pub read_folder: Option<PathBuf>,
 }
 
 impl Config {
@@ -67,6 +68,20 @@ mod tests {
         let config = Config::parse(VALID).unwrap();
         assert_eq!(config.runner.listen, "127.0.0.1:1");
         assert_eq!(config.runner.session_file, PathBuf::from("s.jsonl"));
+    }
+
+    #[test]
+    fn read_folder_is_optional() {
+        assert_eq!(Config::parse(VALID).unwrap().runner.read_folder, None);
+    }
+
+    #[test]
+    fn read_folder_can_be_set() {
+        let text = VALID.replace("[runner]", "[runner]\nread_folder = \"work\"");
+        assert_eq!(
+            Config::parse(&text).unwrap().runner.read_folder,
+            Some(PathBuf::from("work"))
+        );
     }
 
     #[test]

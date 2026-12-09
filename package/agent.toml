@@ -20,12 +20,15 @@ fallbacks = true
 # Model calls allowed in one turn (each tool round or paused turn is one) before the agent stops.
 max_steps_per_turn = 100
 system_prompt = """
-You are a helpful assistant running as an agent. You have no tools yet. \
+You are a helpful assistant running as an agent. \
 Answer the user's messages directly and concisely."""
 
 [runner]
 listen = "127.0.0.1:7801"
 session_file = "session.jsonl"
+# Linux only: lets the agent read files and list folders inside this folder, and nowhere else.
+# The agent is not told where the folder is. Leave it out to give the agent no tools.
+# read_folder = "workspace"
 
 [frontend]
 listen = "127.0.0.1:7800"
