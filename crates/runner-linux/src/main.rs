@@ -116,10 +116,9 @@ fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
-    match stopped {
-        Ok(()) => Err(anyhow!("the agent stopped")),
-        Err(error) => Err(anyhow!("the agent crashed: {error}")),
-    }
+    stopped.map_err(|error| anyhow!("the agent crashed: {error}"))?;
+    tracing::info!("the client detached and the agent is done; stopping");
+    Ok(())
 }
 
 async fn serve(hub: &'static Hub, listen: &str) -> anyhow::Result<()> {
@@ -132,4 +131,21 @@ async fn serve(hub: &'static Hub, listen: &str) -> anyhow::Result<()> {
 
 async fn ws_handler(ws: WebSocketUpgrade, State(hub): State<&'static Hub>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| websocket::serve(hub, socket))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_finishing_is_a_clean_stop() {
+        assert!(agent_stopped(Ok(())).is_ok());
+    }
+
+    #[tokio::test]
+    async fn agent_crashing_is_an_error() {
+        let crashed = tokio::spawn(async { panic!("boom") }).await;
+        let error = agent_stopped(crashed).unwrap_err();
+        assert!(error.to_string().starts_with("the agent crashed"));
+    }
 }

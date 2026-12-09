@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use anyhow::anyhow;
 
 use crate::conversation::{Content, Message, ToolCall, ToolResult};
-use crate::hub::Hub;
+use crate::hub::{Hub, Work};
 use crate::model::{Model, Response, StopReason};
 use crate::tools::Toolbox;
 
@@ -41,13 +41,12 @@ impl Agent {
     }
 
     pub async fn run(&self) {
-        loop {
-            self.serve_next_turn().await;
+        while self.hub.next_work().await == Work::Turn {
+            self.serve_turn().await;
         }
     }
 
-    async fn serve_next_turn(&self) {
-        self.hub.wait_for_turn().await;
+    async fn serve_turn(&self) {
         let stop_reason = self.run_turn().await;
         self.hub.lock().await.finish_turn(stop_reason);
     }
@@ -516,7 +515,7 @@ mod tests {
             .returns
             .set([reply(StopReason::EndTurn, vec![])]);
         harness.agent.hub.submit("go").await.unwrap();
-        harness.agent.serve_next_turn().await;
+        harness.agent.serve_turn().await;
         assert_eq!(
             drain(&mut harness.events),
             [
@@ -526,6 +525,34 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn run_finishes_the_submitted_turn_then_returns_once_detached() {
+        let mut harness = harness().await;
+        harness.model.stream.returns.set([
+            reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
+            reply(StopReason::EndTurn, vec![text("done")]),
+        ]);
+        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.agent.hub.submit("go").await.unwrap();
+        harness.agent.hub.detach().await;
+        harness.agent.run().await;
+        assert_eq!(harness.tools.run.arguments.len(), 1);
+        assert_eq!(
+            drain(&mut harness.events).last(),
+            Some(&ServerMsg::TurnDone {
+                stop_reason: Some("end_turn".into())
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn run_returns_at_once_when_detached_while_idle() {
+        let harness = harness().await;
+        harness.agent.hub.detach().await;
+        harness.agent.run().await;
+        assert!(harness.model.stream.arguments.is_empty());
     }
 
     #[tokio::test]

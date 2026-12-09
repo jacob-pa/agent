@@ -27,6 +27,7 @@ enum Flow {
 #[derive(Debug, PartialEq)]
 enum Incoming {
     UserMessage(String),
+    Detach,
     Ignored,
     Closed,
 }
@@ -114,6 +115,7 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
     async fn on_incoming(&mut self, incoming: Incoming) -> anyhow::Result<Flow> {
         match incoming {
             Incoming::UserMessage(text) => self.submit(&text).await,
+            Incoming::Detach => self.detach().await,
             Incoming::Ignored => Ok(Flow::Continue),
             Incoming::Closed => Ok(Flow::Stop),
         }
@@ -125,6 +127,12 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
             self.send(&ServerMsg::Error { message }).await?;
         }
         Ok(Flow::Continue)
+    }
+
+    async fn detach(&mut self) -> anyhow::Result<Flow> {
+        log::info!("client detached; the runner stops once the agent is idle");
+        self.hub.detach().await;
+        Ok(Flow::Stop)
     }
 
     async fn send(&mut self, message: &ServerMsg) -> anyhow::Result<()> {
@@ -147,6 +155,7 @@ fn parse_incoming(frame: Option<Frame>) -> Incoming {
 fn parse_client_message(text: &str) -> Incoming {
     match serde_json::from_str::<ClientMsg>(text) {
         Ok(ClientMsg::UserMessage { text }) => Incoming::UserMessage(text),
+        Ok(ClientMsg::Detach) => Incoming::Detach,
         Err(error) => {
             log::warn!("bad client message: {error}");
             Incoming::Ignored
@@ -309,6 +318,26 @@ mod tests {
         let _second = hub.lock().await.connect_client();
         let sent = relay_after_lagging(hub, connected).await;
         assert_eq!(sent.last(), Some(&ServerMsg::Replaced));
+    }
+
+    #[tokio::test]
+    async fn detach_stops_reading_and_detaches_the_hub() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        let detach = text(json!({"type": "detach"}));
+        serve_with(hub, vec![detach, user_message("ignored")]).await;
+        assert!(hub.lock().await.messages().is_empty());
+        assert_eq!(hub.next_work().await, crate::hub::Work::Stop);
+    }
+
+    #[tokio::test]
+    async fn message_then_detach_runs_the_turn_before_stopping() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        let detach = text(json!({"type": "detach"}));
+        serve_with(hub, vec![user_message("hi"), detach]).await;
+        assert_eq!(hub.lock().await.messages().len(), 1);
+        assert_eq!(hub.next_work().await, crate::hub::Work::Turn);
     }
 
     #[test]

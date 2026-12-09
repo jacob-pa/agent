@@ -1,4 +1,5 @@
 mod config;
+mod oneshot;
 mod relay;
 mod terminal;
 
@@ -32,6 +33,11 @@ enum Mode {
     Web,
     /// Chat with the runner from this terminal.
     Terminal,
+    /// Send one message and leave; the runner finishes that turn and then stops.
+    Oneshot {
+        /// The message to send.
+        message: String,
+    },
 }
 
 #[tokio::main]
@@ -41,6 +47,7 @@ async fn main() -> anyhow::Result<()> {
     match cli.mode {
         Mode::Web => serve_web(&config).await,
         Mode::Terminal => terminal::run(&config.runner_url).await,
+        Mode::Oneshot { message } => oneshot::run(&config.runner_url, &message).await,
     }
 }
 
@@ -92,6 +99,22 @@ mod tests {
     fn config_flag_works_after_subcommand() {
         let cli = Cli::try_parse_from(["frontend", "terminal", "--config", "x.toml"]).unwrap();
         assert_eq!(cli.config, PathBuf::from("x.toml"));
+    }
+
+    #[test]
+    fn oneshot_takes_the_message() {
+        let cli = Cli::try_parse_from(["frontend", "oneshot", "do it"]).unwrap();
+        assert_eq!(
+            cli.mode,
+            Mode::Oneshot {
+                message: "do it".into()
+            }
+        );
+    }
+
+    #[test]
+    fn oneshot_needs_a_message() {
+        assert!(Cli::try_parse_from(["frontend", "oneshot"]).is_err());
     }
 
     #[test]

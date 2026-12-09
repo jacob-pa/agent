@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
     UserMessage { text: String },
+    Detach,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +89,17 @@ mod tests {
         let msg: ClientMsg =
             serde_json::from_str(r#"{"type":"user_message","text":"hi"}"#).unwrap();
         assert_eq!(msg, ClientMsg::UserMessage { text: "hi".into() });
+    }
+
+    #[test]
+    fn detach_wire_format() {
+        assert_eq!(to_json(&ClientMsg::Detach), json!({"type": "detach"}));
+    }
+
+    #[test]
+    fn detach_parses_from_wire() {
+        let msg: ClientMsg = serde_json::from_str(r#"{"type":"detach"}"#).unwrap();
+        assert_eq!(msg, ClientMsg::Detach);
     }
 
     #[test]

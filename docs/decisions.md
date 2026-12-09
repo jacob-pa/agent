@@ -14,6 +14,9 @@ A single-session agent has no need for several writers, and this stops two windo
 **The wire protocol lives in its own crate (`protocol`).**
 The runner, terminal UI and wasm page share these types, so they can't drift apart. It is `no_std` so the firmware can use it too.
 
+**A client can detach, which makes the runner finish its work and stop.**
+`frontend oneshot` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
+
 ## Model providers
 
 **The runner can talk to Anthropic, OpenAI (Chat Completions) or Gemini, chosen by `provider` in `agent.toml`.**

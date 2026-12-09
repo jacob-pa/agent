@@ -12,7 +12,6 @@ mod wifi;
 
 use alloc::boxed::Box;
 
-use anyhow::anyhow;
 use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp_hal::system::software_reset;
@@ -42,10 +41,11 @@ const RESTART_DELAY_SECONDS: u64 = 10;
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger_from_env();
-    if let Err(error) = run(spawner).await {
-        log::error!("the runner stopped: {error:#}");
+    match run(spawner).await {
+        Ok(()) => log::info!("the client detached and the agent is done"),
+        Err(error) => log::error!("the runner stopped: {error:#}"),
     }
-    log::error!("restarting in {RESTART_DELAY_SECONDS} seconds");
+    log::info!("restarting in {RESTART_DELAY_SECONDS} seconds");
     embassy_time::Timer::after_secs(RESTART_DELAY_SECONDS).await;
     software_reset()
 }
@@ -66,7 +66,7 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     serve_clients(spawner, stack, hub, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
     build_agent(hub, stack, config, &secrets).run().await;
-    Err(anyhow!("the agent stopped"))
+    Ok(())
 }
 
 fn init_heap() {

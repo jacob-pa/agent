@@ -50,8 +50,18 @@ impl Hub {
         Ok(())
     }
 
-    pub async fn wait_for_turn(&self) {
-        self.wake_agent.wait().await;
+    pub async fn detach(&self) {
+        self.lock().await.detached = true;
+        self.wake_agent.signal(());
+    }
+
+    pub async fn next_work(&self) -> Work {
+        loop {
+            if let Some(work) = self.lock().await.pending_work() {
+                return work;
+            }
+            self.wake_agent.wait().await;
+        }
     }
 }
 
@@ -73,6 +83,12 @@ pub struct Connected {
 pub struct Replaced;
 
 #[derive(Debug, PartialEq)]
+pub enum Work {
+    Turn,
+    Stop,
+}
+
+#[derive(Debug, PartialEq)]
 pub enum TurnRequest {
     Started,
     IgnoredBlank,
@@ -82,6 +98,7 @@ pub struct HubState {
     session: Session,
     streaming: Option<Vec<Block>>,
     current_client: u64,
+    detached: bool,
     events: &'static Events,
 }
 
@@ -91,6 +108,7 @@ impl HubState {
             session,
             streaming: None,
             current_client: 0,
+            detached: false,
             events,
         }
     }
@@ -123,6 +141,9 @@ impl HubState {
         let text = text.trim();
         if text.is_empty() {
             return Ok(TurnRequest::IgnoredBlank);
+        }
+        if self.detached {
+            bail!("The runner is finishing its last turn and will then stop.");
         }
         if self.is_busy() {
             bail!("The agent is still working on the previous message.");
@@ -173,6 +194,17 @@ impl HubState {
 
     pub fn notice(&self, text: String) {
         self.emit(ServerMsg::Notice { text });
+    }
+
+    // Only the agent asks, and only between turns, so a busy hub means a turn is waiting to run.
+    fn pending_work(&self) -> Option<Work> {
+        if self.is_busy() {
+            Some(Work::Turn)
+        } else if self.detached {
+            Some(Work::Stop)
+        } else {
+            None
+        }
     }
 
     fn is_busy(&self) -> bool {
@@ -249,10 +281,10 @@ mod tests {
         hub.lock().await.connect_client().history
     }
 
-    async fn is_woken(hub: &'static Hub) -> bool {
-        tokio::time::timeout(Duration::from_millis(10), hub.wait_for_turn())
+    async fn next_work_soon(hub: &'static Hub) -> Option<Work> {
+        tokio::time::timeout(Duration::from_millis(10), hub.next_work())
             .await
-            .is_ok()
+            .ok()
     }
 
     #[tokio::test]
@@ -266,7 +298,7 @@ mod tests {
             [ServerMsg::TurnStarted { text: "hi".into() }]
         );
         assert_eq!(hub.lock().await.messages(), [Message::user_text("hi")]);
-        assert!(is_woken(hub).await);
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
     }
 
     #[tokio::test]
@@ -274,7 +306,7 @@ mod tests {
         let (hub, _store) = test_hub(vec![]);
         hub.submit("   ").await.unwrap();
         assert!(hub.lock().await.messages().is_empty());
-        assert!(!is_woken(hub).await);
+        assert_eq!(next_work_soon(hub).await, None);
     }
 
     #[tokio::test]
@@ -296,7 +328,7 @@ mod tests {
             .set([Err(anyhow::anyhow!("disk full"))]);
         let error = hub.submit("hi").await.unwrap_err();
         assert_eq!(format!("{error:#}"), "saving session: disk full");
-        assert!(!is_woken(hub).await);
+        assert_eq!(next_work_soon(hub).await, None);
     }
 
     #[tokio::test]
@@ -312,6 +344,44 @@ mod tests {
             history_of(hub).await,
             ServerMsg::History { busy: false, .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn detaching_while_idle_stops_the_agent() {
+        let (hub, _) = test_hub(vec![]);
+        hub.detach().await;
+        assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
+    }
+
+    #[tokio::test]
+    async fn detaching_wakes_an_agent_waiting_for_work() {
+        let (hub, _) = test_hub(vec![]);
+        let waiting = tokio::spawn(hub.next_work());
+        tokio::task::yield_now().await;
+        hub.detach().await;
+        assert_eq!(waiting.await.unwrap(), Work::Stop);
+    }
+
+    #[tokio::test]
+    async fn turn_submitted_before_detaching_still_runs_first() {
+        let (hub, _store, _) = busy_hub().await;
+        hub.detach().await;
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
+        hub.lock().await.finish_turn(None);
+        assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
+    }
+
+    #[tokio::test]
+    async fn submit_refused_once_detached() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        hub.detach().await;
+        let error = hub.submit("late").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The runner is finishing its last turn and will then stop."
+        );
+        assert!(hub.lock().await.messages().is_empty());
     }
 
     #[tokio::test]

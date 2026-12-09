@@ -39,6 +39,22 @@ async fn a_conversation_renders_in_the_terminal_and_the_browser() {
     anthropic_saw_each_turn_with_its_history(&anthropic.requests());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_oneshot_message_is_answered_and_then_the_runner_stops() {
+    let turn = &TURNS[0];
+    let anthropic = FakeAnthropic::start(vec![Reply::new(turn.thinking, turn.answer)])
+        .await
+        .unwrap();
+    let mut system = System::start(anthropic.url()).await.unwrap();
+
+    assert!(system.oneshot(turn.question).await.unwrap().success());
+    assert!(system.runner_exit().await.unwrap().success());
+    assert_eq!(anthropic.requests().len(), 1);
+    let session = system.saved_session().unwrap();
+    assert!(session.contains(turn.question));
+    assert!(session.contains(turn.answer));
+}
+
 fn scripted_replies() -> Vec<Reply> {
     TURNS
         .iter()

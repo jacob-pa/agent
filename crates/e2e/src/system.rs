@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -18,9 +18,9 @@ pub struct System {
     binaries: Binaries,
     config: PathBuf,
     web_port: u16,
-    _runner: Child,
+    runner: Child,
     _web: Child,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl System {
@@ -38,9 +38,9 @@ impl System {
             binaries,
             config,
             web_port: ports.web,
-            _runner: runner,
+            runner,
             _web: web,
-            _dir: dir,
+            dir,
         })
     }
 
@@ -57,6 +57,25 @@ impl System {
             .await
             .context("the terminal client did not exit")??;
         Ok(String::from_utf8(output.stdout)?)
+    }
+
+    pub async fn oneshot(&self, message: &str) -> anyhow::Result<ExitStatus> {
+        let mut oneshot = spawn_oneshot(&self.binaries.frontend, &self.config, message)?;
+        Ok(tokio::time::timeout(TERMINAL_TIMEOUT, oneshot.wait())
+            .await
+            .context("the oneshot client did not exit")??)
+    }
+
+    pub async fn runner_exit(&mut self) -> anyhow::Result<ExitStatus> {
+        Ok(tokio::time::timeout(TERMINAL_TIMEOUT, self.runner.wait())
+            .await
+            .context("the runner did not exit")??)
+    }
+
+    pub fn saved_session(&self) -> anyhow::Result<String> {
+        Ok(std::fs::read_to_string(
+            self.dir.path().join("session.jsonl"),
+        )?)
     }
 }
 
@@ -213,6 +232,18 @@ fn spawn_terminal(binary: &Path, config: &Path) -> anyhow::Result<Child> {
         .kill_on_drop(true)
         .spawn()
         .context("starting frontend terminal")
+}
+
+fn spawn_oneshot(binary: &Path, config: &Path, message: &str) -> anyhow::Result<Child> {
+    Command::new(binary)
+        .arg("--config")
+        .arg(config)
+        .arg("oneshot")
+        .arg(message)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("starting frontend oneshot")
 }
 
 #[cfg(test)]
