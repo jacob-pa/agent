@@ -4,8 +4,8 @@ mod runner_address;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use frontend::page::Chat;
 use protocol::ServerMsg;
+use ui::page::Chat;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, HtmlTextAreaElement, KeyboardEvent, MessageEvent, WebSocket};
@@ -86,7 +86,7 @@ fn build_page(document: &Document) -> Result<Page, JsValue> {
 fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {
     let handler_page = page.clone();
     let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
-        if frontend::page::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
+        if ui::page::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
             event.prevent_default();
             submit(&handler_page.borrow());
         }

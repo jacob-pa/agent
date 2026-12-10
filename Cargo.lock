@@ -593,41 +593,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "frontend"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "autospy",
- "futures-util",
- "protocol",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "frontend-linux"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "frontend",
- "futures-util",
- "protocol",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "toml",
- "tower",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1583,9 +1548,9 @@ dependencies = [
 name = "runner-web"
 version = "0.1.0"
 dependencies = [
- "frontend",
  "protocol",
  "serde_json",
+ "ui",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -2324,6 +2289,41 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "autospy",
+ "futures-util",
+ "protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ui-linux"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "futures-util",
+ "protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "toml",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-subscriber",
+ "ui",
+]
 
 [[package]]
 name = "unicase"

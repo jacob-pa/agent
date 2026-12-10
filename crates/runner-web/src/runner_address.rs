@@ -1,4 +1,4 @@
-use frontend::page_config::{FILE_NAME, PageConfig, RUNNER_URL_PARAMETER};
+use ui::page_config::{FILE_NAME, PageConfig, RUNNER_URL_PARAMETER};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Response, UrlSearchParams};

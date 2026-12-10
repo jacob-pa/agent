@@ -1,27 +1,24 @@
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use frontend::page_config::PageConfig;
 use tower_http::services::ServeDir;
+use ui::page_config::PageConfig;
 
-use crate::config::FrontendConfig;
+use crate::config::UiConfig;
 
-pub async fn serve(config: &FrontendConfig) -> anyhow::Result<()> {
+pub async fn serve(config: &UiConfig) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&config.listen).await?;
     serve_on(listener, config).await
 }
 
-async fn serve_on(
-    listener: tokio::net::TcpListener,
-    config: &FrontendConfig,
-) -> anyhow::Result<()> {
+async fn serve_on(listener: tokio::net::TcpListener, config: &UiConfig) -> anyhow::Result<()> {
     warn_if_page_missing(config);
     tracing::info!("UI on http://{}/", listener.local_addr()?);
     axum::serve(listener, router(config)).await?;
     Ok(())
 }
 
-fn warn_if_page_missing(config: &FrontendConfig) {
+fn warn_if_page_missing(config: &UiConfig) {
     if !config.has_page() {
         tracing::warn!(
             "{} has no index.html; build the page with `trunk build` in crates/runner-web",
@@ -30,13 +27,13 @@ fn warn_if_page_missing(config: &FrontendConfig) {
     }
 }
 
-fn router(config: &FrontendConfig) -> Router {
+fn router(config: &UiConfig) -> Router {
     let page_config = PageConfig {
         runner_url: config.runner_url.clone(),
     };
     Router::new()
         .route(
-            &format!("/{}", frontend::page_config::FILE_NAME),
+            &format!("/{}", ui::page_config::FILE_NAME),
             get(serve_page_config),
         )
         .fallback_service(ServeDir::new(&config.static_dir))
@@ -55,15 +52,15 @@ mod tests {
 
     use super::*;
 
-    fn config(static_dir: &std::path::Path) -> FrontendConfig {
-        FrontendConfig {
+    fn config(static_dir: &std::path::Path) -> UiConfig {
+        UiConfig {
             listen: "127.0.0.1:0".into(),
             runner_url: "ws://runner:1/ws".into(),
             static_dir: static_dir.to_owned(),
         }
     }
 
-    async fn get_body(config: &FrontendConfig, path: &str) -> (StatusCode, String) {
+    async fn get_body(config: &UiConfig, path: &str) -> (StatusCode, String) {
         let request = Request::get(path).body(Body::empty()).unwrap();
         let response = router(config).oneshot(request).await.unwrap();
         let status = response.status();
@@ -73,7 +70,7 @@ mod tests {
         (status, String::from_utf8(body.to_vec()).unwrap())
     }
 
-    async fn get_over_tcp(config: &FrontendConfig, path: &str) -> (String, String) {
+    async fn get_over_tcp(config: &UiConfig, path: &str) -> (String, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let config = config.clone();
@@ -112,7 +109,7 @@ mod tests {
     #[tokio::test]
     async fn serve_listens_on_the_configured_address() {
         let dir = tempfile::tempdir().unwrap();
-        let config = FrontendConfig {
+        let config = UiConfig {
             listen: free_address().await,
             ..config(dir.path())
         };

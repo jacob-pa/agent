@@ -1,4 +1,4 @@
-# Shared by every binary: the runner reads [agent] and [runner], the front ends read [frontend], the ESP32 firmware reads [agent] and [esp32].
+# Shared by every binary: the runner reads [agent] and [runner], the UIs read [ui], the ESP32 firmware reads [agent] and [esp32].
 
 [agent]
 # anthropic | openai | gemini. openai speaks Chat Completions, so it also fits compatible
@@ -44,9 +44,9 @@ session_file = "session.jsonl"
 [clients]
 allowed_origins = ["http://127.0.0.1:7800"]
 
-# Read by frontend-linux. `web` serves the page and tells it runner_url; the page then talks to
+# Read by ui-linux. `web` serves the page and tells it runner_url; the page then talks to
 # the runner itself, so runner_url must be reachable from the browser's machine.
-[frontend]
+[ui]
 listen = "127.0.0.1:7800"
 runner_url = "ws://127.0.0.1:7801/ws"
 static_dir = "crates/runner-web/dist"

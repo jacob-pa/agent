@@ -5,17 +5,17 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct Config {
-    frontend: FrontendConfig,
+    ui: UiConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct FrontendConfig {
+pub struct UiConfig {
     pub listen: String,
     pub runner_url: String,
     pub static_dir: PathBuf,
 }
 
-impl FrontendConfig {
+impl UiConfig {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -23,7 +23,7 @@ impl FrontendConfig {
     }
 
     fn parse(text: &str) -> anyhow::Result<Self> {
-        Ok(toml::from_str::<Config>(text)?.frontend)
+        Ok(toml::from_str::<Config>(text)?.ui)
     }
 
     pub fn has_page(&self) -> bool {
@@ -39,24 +39,24 @@ mod tests {
         [agent]
         model = "ignored"
 
-        [frontend]
+        [ui]
         listen = "127.0.0.1:2"
         runner_url = "ws://127.0.0.1:3/ws"
         static_dir = "dist"
     "#;
 
-    fn config_with_static_dir(static_dir: &Path) -> FrontendConfig {
-        FrontendConfig {
+    fn config_with_static_dir(static_dir: &Path) -> UiConfig {
+        UiConfig {
             static_dir: static_dir.to_owned(),
-            ..FrontendConfig::parse(VALID).unwrap()
+            ..UiConfig::parse(VALID).unwrap()
         }
     }
 
     #[test]
     fn parses_ui_section() {
         assert_eq!(
-            FrontendConfig::parse(VALID).unwrap(),
-            FrontendConfig {
+            UiConfig::parse(VALID).unwrap(),
+            UiConfig {
                 listen: "127.0.0.1:2".into(),
                 runner_url: "ws://127.0.0.1:3/ws".into(),
                 static_dir: "dist".into(),
@@ -65,29 +65,26 @@ mod tests {
     }
 
     #[test]
-    fn missing_frontend_section_is_an_error() {
-        assert!(FrontendConfig::parse("[agent]\nmodel = \"m\"").is_err());
+    fn missing_ui_section_is_an_error() {
+        assert!(UiConfig::parse("[agent]\nmodel = \"m\"").is_err());
     }
 
     #[test]
     fn shipped_config_loads() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../package/agent.toml");
-        assert!(FrontendConfig::load(&path).is_ok());
+        assert!(UiConfig::load(&path).is_ok());
     }
 
     #[test]
     fn load_reads_file() {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), VALID).unwrap();
-        assert_eq!(
-            FrontendConfig::load(file.path()).unwrap().listen,
-            "127.0.0.1:2"
-        );
+        assert_eq!(UiConfig::load(file.path()).unwrap().listen, "127.0.0.1:2");
     }
 
     #[test]
     fn load_reports_missing_file() {
-        let error = FrontendConfig::load(Path::new("/nonexistent.toml")).unwrap_err();
+        let error = UiConfig::load(Path::new("/nonexistent.toml")).unwrap_err();
         assert!(error.to_string().starts_with("reading"));
     }
 

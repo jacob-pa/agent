@@ -43,8 +43,8 @@ lint_native() {
 }
 
 lint_wasm() {
-    step "Linting the page and the frontend library for wasm"
-    cargo clippy -p runner-web -p frontend --target "$WASM_TARGET" -- -D warnings
+    step "Linting the page and the ui library for wasm"
+    cargo clippy -p runner-web -p ui --target "$WASM_TARGET" -- -D warnings
 }
 
 lint_esp32() {

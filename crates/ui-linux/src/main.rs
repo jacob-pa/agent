@@ -10,15 +10,15 @@ mod websocket;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use frontend::ask::Output;
+use ui::ask::Output;
 
-use config::FrontendConfig;
+use config::UiConfig;
 
 /// Front ends for the agent runner.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Config file (reads its [frontend] section).
+    /// Config file (reads its [ui] section).
     #[arg(short, long, global = true, default_value = "package/agent.toml")]
     config: PathBuf,
 
@@ -54,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
-    let config = FrontendConfig::load(&cli.config)?;
+    let config = UiConfig::load(&cli.config)?;
     match cli.mode {
         Mode::Web => web::serve(&config).await,
         Mode::Chat => chat::run(&config.runner_url).await,
@@ -64,19 +64,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 async fn ask(runner_url: &str, message: &str) -> anyhow::Result<()> {
-    let text = frontend::request::non_blank(message)?;
+    let text = ui::request::non_blank(message)?;
     let (mut outbox, mut inbox) = websocket::connect(runner_url).await?;
     let mut output = Output {
         reply: std::io::stdout(),
         notes: std::io::stderr(),
     };
-    frontend::ask::ask(&mut outbox, &mut inbox, text, &mut output).await
+    ui::ask::ask(&mut outbox, &mut inbox, text, &mut output).await
 }
 
 async fn send(runner_url: &str, message: &str) -> anyhow::Result<()> {
-    let text = frontend::request::non_blank(message)?;
+    let text = ui::request::non_blank(message)?;
     let (outbox, mut inbox) = websocket::connect(runner_url).await?;
-    frontend::send::send_and_detach(outbox, &mut inbox, text).await
+    ui::send::send_and_detach(outbox, &mut inbox, text).await
 }
 
 #[cfg(test)]
@@ -85,26 +85,24 @@ mod tests {
 
     #[test]
     fn parses_modes_and_default_config() {
-        let cli = Cli::try_parse_from(["frontend-linux", "web"]).unwrap();
+        let cli = Cli::try_parse_from(["ui-linux", "web"]).unwrap();
         assert_eq!(cli.mode, Mode::Web);
         assert_eq!(cli.config, PathBuf::from("package/agent.toml"));
         assert_eq!(
-            Cli::try_parse_from(["frontend-linux", "chat"])
-                .unwrap()
-                .mode,
+            Cli::try_parse_from(["ui-linux", "chat"]).unwrap().mode,
             Mode::Chat
         );
     }
 
     #[test]
     fn config_flag_works_after_subcommand() {
-        let cli = Cli::try_parse_from(["frontend-linux", "chat", "--config", "x.toml"]).unwrap();
+        let cli = Cli::try_parse_from(["ui-linux", "chat", "--config", "x.toml"]).unwrap();
         assert_eq!(cli.config, PathBuf::from("x.toml"));
     }
 
     #[test]
     fn ask_takes_the_message() {
-        let cli = Cli::try_parse_from(["frontend-linux", "ask", "do it"]).unwrap();
+        let cli = Cli::try_parse_from(["ui-linux", "ask", "do it"]).unwrap();
         assert_eq!(
             cli.mode,
             Mode::Ask {
@@ -115,7 +113,7 @@ mod tests {
 
     #[test]
     fn send_takes_the_message() {
-        let cli = Cli::try_parse_from(["frontend-linux", "send", "do it"]).unwrap();
+        let cli = Cli::try_parse_from(["ui-linux", "send", "do it"]).unwrap();
         assert_eq!(
             cli.mode,
             Mode::Send {
@@ -126,13 +124,13 @@ mod tests {
 
     #[test]
     fn ask_and_send_need_a_message() {
-        assert!(Cli::try_parse_from(["frontend-linux", "ask"]).is_err());
-        assert!(Cli::try_parse_from(["frontend-linux", "send"]).is_err());
+        assert!(Cli::try_parse_from(["ui-linux", "ask"]).is_err());
+        assert!(Cli::try_parse_from(["ui-linux", "send"]).is_err());
     }
 
     #[test]
     fn mode_is_required() {
-        assert!(Cli::try_parse_from(["frontend-linux"]).is_err());
+        assert!(Cli::try_parse_from(["ui-linux"]).is_err());
     }
 
     use protocol::ClientMsg;
@@ -148,7 +146,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let config_file = folder.path().join("agent.toml");
         let text = format!(
-            "[frontend]\nlisten = {listen:?}\nrunner_url = {runner_url:?}\nstatic_dir = \"dist\"\n"
+            "[ui]\nlisten = {listen:?}\nrunner_url = {runner_url:?}\nstatic_dir = \"dist\"\n"
         );
         std::fs::write(&config_file, text).unwrap();
         Setup {

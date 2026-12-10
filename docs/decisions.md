@@ -2,7 +2,7 @@
 
 ## Structure
 
-**The runner owns the session, and the front ends are stateless.**
+**The runner owns the session, and the UIs are stateless.**
 The runner holds the conversation and runs the agent loop; the chat client and web page only render what it sends. A client can reconnect or be replaced without losing anything, and the runner can live on a device without a screen.
 
 **The agent loop and the clients meet only at the `Hub` (`runner/src/hub.rs`).**
@@ -14,20 +14,20 @@ A single-session agent has no need for several writers, and this stops two windo
 **The wire protocol lives in its own crate (`protocol`).**
 The runner, chat client and wasm page share these types, so they can't drift apart. It is `no_std` so the firmware can use it too.
 
-**Client logic lives in a portable library (`frontend`); each platform adds only its transport and I/O.**
-`frontend` builds for Linux and wasm and holds request handling, ask, send, turn tracking, the terminal renderer and the page's chat logic. It speaks to the runner through a `Sink<ClientMsg>` and a `Stream<anyhow::Result<ServerMsg>>` rather than a socket type, so the tokio-tungstenite client in `frontend-linux` and tests share it, and the logic is tested once. It targets `std` + wasm only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
+**Client logic lives in a portable library (`ui`); each platform adds only its transport and I/O.**
+`ui` builds for Linux and wasm and holds request handling, ask, send, turn tracking, the terminal renderer and the page's chat logic. It speaks to the runner through a `Sink<ClientMsg>` and a `Stream<anyhow::Result<ServerMsg>>` rather than a socket type, so the tokio-tungstenite client in `ui-linux` and tests share it, and the logic is tested once. It targets `std` + wasm only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
 
-**The browser page (`runner-web`) talks to the runner directly; `frontend-linux web` only serves files.**
-The runner may be on another device, and a relay added a hop and a process the conversation depended on. The page reads the runner's address from `?runner=` if present, otherwise from `config.json` served next to it (filled from `[frontend].runner_url`). Keeping the address in `agent.toml` avoids putting it in every bookmark, and the override lets one page reach another runner, or be hosted without `frontend-linux`.
+**The browser page (`runner-web`) talks to the runner directly; `ui-linux web` only serves files.**
+The runner may be on another device, and a relay added a hop and a process the conversation depended on. The page reads the runner's address from `?runner=` if present, otherwise from `config.json` served next to it (filled from `[ui].runner_url`). Keeping the address in `agent.toml` avoids putting it in every bookmark, and the override lets one page reach another runner, or be hosted without `ui-linux`.
 
 **The runners admit a browser only from an origin in `[clients].allowed_origins`.**
 CORS does not apply to WebSockets, so any website in the browser could otherwise open one to the runner, read the history and drive the agent. Browsers always send `Origin` and pages cannot forge it, so both runners check it before upgrading (`runner/src/clients.rs`) and answer 403 otherwise. Clients with no `Origin` (not browsers) are admitted. This is not authentication: anything else on the network that reaches the port can still connect.
 
 **A client can detach, which makes the runner finish its work and stop.**
-`frontend-linux send` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
+`ui-linux send` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
 
 **Asking and sending are separate subcommands.**
-`frontend-linux ask` waits for the reply and prints it, and leaves the runner running. `frontend-linux send` leaves as soon as the message is accepted and stops the runner. They differ in output, exit condition and what happens to the runner, so a flag on one command would have options that only apply in one mode. Both share the connect-send-wait-for-acceptance steps in `crates/frontend/src/request.rs`.
+`ui-linux ask` waits for the reply and prints it, and leaves the runner running. `ui-linux send` leaves as soon as the message is accepted and stops the runner. They differ in output, exit condition and what happens to the runner, so a flag on one command would have options that only apply in one mode. Both share the connect-send-wait-for-acceptance steps in `crates/ui/src/request.rs`.
 
 ## Model providers
 
@@ -154,7 +154,7 @@ So the chat client and web page are tested as a user would use them, without net
 Coverage is measured with `cargo llvm-cov`. Regions count each branch, so the gate catches untested `match` arms and error paths that line coverage misses. The bar is 99% rather than 100% because some regions can't be reached usefully: each `tracing` macro's "logging is off" branch, `?` on calls that can't fail, a binary's `main`, and the `panic!` in a test's `let ... else`.
 
 **Coverage leaves out the e2e crate and the web page's browser bindings (`crates/runner-web`).**
-The e2e crate is test code. `runner-web` only wraps `web_sys` calls that run inside a browser, so native unit tests can't reach them. The end-to-end test drives it in headless Firefox. The page's logic sits in `crates/frontend/src/page.rs`, which is covered.
+The e2e crate is test code. `runner-web` only wraps `web_sys` calls that run inside a browser, so native unit tests can't reach them. The end-to-end test drives it in headless Firefox. The page's logic sits in `crates/ui/src/page.rs`, which is covered.
 
 **Log output is asserted in tests through a capturing logger installed once per test binary.**
 A per-test scoped `tracing` subscriber misses events when tests run in parallel, because callsite interest is cached globally. So one global subscriber (or `log` logger in `runner`) writes into a thread-local buffer, and each test reads its own thread's lines.

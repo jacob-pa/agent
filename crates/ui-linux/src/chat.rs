@@ -5,11 +5,11 @@
 use std::io::{IsTerminal, Write};
 
 use anyhow::Context;
-use frontend::terminal::Renderer;
-use frontend::turn::TurnState;
 use futures_util::{Sink, Stream, StreamExt};
 use protocol::{ClientMsg, ServerMsg};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
+use ui::terminal::Renderer;
+use ui::turn::TurnState;
 
 pub async fn run(runner_url: &str) -> anyhow::Result<()> {
     let (mut outbox, mut inbox) = crate::websocket::connect(runner_url).await?;
@@ -47,7 +47,7 @@ where
             // Piped input is only read between turns, so lines queue up in the pipe.
             line = lines.next_line(), if chat.wants_input() => {
                 if let Some(text) = chat.typed(line.context("reading stdin")?)? {
-                    frontend::request::send(outbox, ClientMsg::UserMessage { text }).await?;
+                    ui::request::send(outbox, ClientMsg::UserMessage { text }).await?;
                 }
             }
         }

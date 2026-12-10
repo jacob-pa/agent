@@ -36,7 +36,7 @@ impl System {
         let config = write_config(dir.path(), api_base, &ports)?;
         let runner = spawn_runner(&binaries.runner, &config)?;
         wait_for_port(ports.runner).await?;
-        let web = spawn_web(&binaries.frontend_linux, &config)?;
+        let web = spawn_web(&binaries.ui_linux, &config)?;
         wait_for_port(ports.web).await?;
         Ok(Self {
             binaries,
@@ -67,7 +67,7 @@ impl System {
     }
 
     pub async fn chat(&self, typed_lines: &[&str]) -> anyhow::Result<String> {
-        let mut chat = spawn_chat(&self.binaries.frontend_linux, &self.config)?;
+        let mut chat = spawn_chat(&self.binaries.ui_linux, &self.config)?;
         let mut stdin = chat.stdin.take().context("chat stdin")?;
         stdin.write_all(typed_input(typed_lines).as_bytes()).await?;
         drop(stdin);
@@ -78,7 +78,7 @@ impl System {
     }
 
     pub async fn ask(&self, message: &str) -> anyhow::Result<(ExitStatus, String)> {
-        let ask = spawn_one_message(&self.binaries.frontend_linux, &self.config, "ask", message)?;
+        let ask = spawn_one_message(&self.binaries.ui_linux, &self.config, "ask", message)?;
         let output = tokio::time::timeout(CLIENT_TIMEOUT, ask.wait_with_output())
             .await
             .context("the ask client did not exit")??;
@@ -86,8 +86,7 @@ impl System {
     }
 
     pub async fn send(&self, message: &str) -> anyhow::Result<ExitStatus> {
-        let mut send =
-            spawn_one_message(&self.binaries.frontend_linux, &self.config, "send", message)?;
+        let mut send = spawn_one_message(&self.binaries.ui_linux, &self.config, "send", message)?;
         Ok(tokio::time::timeout(CLIENT_TIMEOUT, send.wait())
             .await
             .context("the send client did not exit")??)
@@ -116,7 +115,7 @@ fn typed_input(lines: &[&str]) -> String {
 
 struct Binaries {
     runner: PathBuf,
-    frontend_linux: PathBuf,
+    ui_linux: PathBuf,
 }
 
 impl Binaries {
@@ -127,7 +126,7 @@ impl Binaries {
             "-p",
             "runner-linux",
             "-p",
-            "frontend-linux",
+            "ui-linux",
             "--message-format=json",
         ]);
         if !cfg!(debug_assertions) {
@@ -136,7 +135,7 @@ impl Binaries {
         let messages = run_quietly(cargo.current_dir(workspace_root()), "cargo build").await?;
         Ok(Self {
             runner: built_executable(&messages, "runner")?,
-            frontend_linux: built_executable(&messages, "frontend-linux")?,
+            ui_linux: built_executable(&messages, "ui-linux")?,
         })
     }
 }
@@ -227,7 +226,7 @@ session_file = "{session}"
 [clients]
 allowed_origins = ["{web_origin}"]
 
-[frontend]
+[ui]
 listen = "127.0.0.1:{web}"
 runner_url = "{runner_url}"
 static_dir = "{dist}"
@@ -254,7 +253,7 @@ fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
 fn spawn_web(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     let mut command = Command::new(binary);
     command.arg("--config").arg(config).arg("web");
-    spawn_service(command, "frontend-linux web")
+    spawn_service(command, "ui-linux web")
 }
 
 fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
@@ -275,7 +274,7 @@ fn spawn_chat(binary: &Path, config: &Path) -> anyhow::Result<Child> {
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("starting frontend-linux chat")
+        .context("starting ui-linux chat")
 }
 
 fn spawn_one_message(
@@ -293,7 +292,7 @@ fn spawn_one_message(
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("starting frontend-linux {mode}"))
+        .with_context(|| format!("starting ui-linux {mode}"))
 }
 
 #[cfg(test)]
@@ -332,7 +331,7 @@ mod tests {
 
     #[test]
     fn missing_executable_is_an_error() {
-        assert!(built_executable(CARGO_MESSAGES, "frontend").is_err());
+        assert!(built_executable(CARGO_MESSAGES, "ui").is_err());
         assert!(built_executable(CARGO_MESSAGES, "protocol").is_err());
     }
 
