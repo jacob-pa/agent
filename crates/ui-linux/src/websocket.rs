@@ -3,7 +3,7 @@ use std::future::ready;
 use anyhow::Context;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
-use ui::async_client::AsyncClient;
+use ui_lib::async_client::AsyncClient;
 use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn connect(

@@ -7,8 +7,8 @@ use std::io::{IsTerminal, Write};
 use anyhow::Context;
 use futures_util::{Sink, Stream};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
-use ui::async_client::AsyncClient;
-use ui::terminal::Renderer;
+use ui_lib::async_client::AsyncClient;
+use ui_lib::terminal::Renderer;
 use ui_protocol::client::{Client, Phase, Refusal};
 use ui_protocol::{ClientMsg, ServerMsg};
 

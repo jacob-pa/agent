@@ -10,7 +10,7 @@ mod websocket;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use ui::ask::Output;
+use ui_lib::ask::Output;
 
 use config::UiConfig;
 
@@ -69,7 +69,7 @@ async fn ask(runner_url: &str, message: &str) -> anyhow::Result<()> {
         reply: std::io::stdout(),
         notes: std::io::stderr(),
     };
-    ui::ask::ask(&mut client, message, &mut output).await
+    ui_lib::ask::ask(&mut client, message, &mut output).await
 }
 
 async fn send(runner_url: &str, message: &str) -> anyhow::Result<()> {
