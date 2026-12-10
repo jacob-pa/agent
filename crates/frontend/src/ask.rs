@@ -1,54 +1,39 @@
 use std::io::Write;
 
 use anyhow::{Context, bail};
-use futures_util::{Sink, Stream, StreamExt};
-use protocol::{BlockKind, ServerMsg};
-use tokio_tungstenite::tungstenite::Message;
+use futures_util::{Sink, Stream};
+use protocol::{BlockKind, ClientMsg, ServerMsg};
 
-use crate::request::BoxedError;
-
-pub async fn run(runner_url: &str, text: &str) -> anyhow::Result<()> {
-    let text = crate::request::non_blank(text)?;
-    let (mut sink, mut frames) = crate::request::connect(runner_url).await?.split();
-    let mut output = Output {
-        reply: std::io::stdout(),
-        notes: std::io::stderr(),
-    };
-    ask(&mut sink, &mut frames, text, &mut output).await
+pub struct Output<R, N> {
+    pub reply: R,
+    pub notes: N,
 }
 
-struct Output<R, N> {
-    reply: R,
-    notes: N,
-}
-
-async fn ask<S, F, E, R, N>(
-    sink: &mut S,
-    frames: &mut F,
+pub async fn ask<S, I, R, N>(
+    outbox: &mut S,
+    inbox: &mut I,
     text: &str,
     output: &mut Output<R, N>,
 ) -> anyhow::Result<()>
 where
-    S: Sink<Message> + Unpin,
-    S::Error: Into<BoxedError>,
-    F: Stream<Item = Result<Message, E>> + Unpin,
-    E: Into<BoxedError>,
+    S: Sink<ClientMsg> + Unpin,
+    S::Error: Into<anyhow::Error>,
+    I: Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
     R: Write,
     N: Write,
 {
-    crate::request::send_and_wait_until_accepted(sink, frames, text).await?;
-    print_reply(frames, output).await
+    crate::request::send_and_wait_until_accepted(outbox, inbox, text).await?;
+    print_reply(inbox, output).await
 }
 
-async fn print_reply<F, E, R, N>(frames: &mut F, output: &mut Output<R, N>) -> anyhow::Result<()>
+async fn print_reply<I, R, N>(inbox: &mut I, output: &mut Output<R, N>) -> anyhow::Result<()>
 where
-    F: Stream<Item = Result<Message, E>> + Unpin,
-    E: Into<BoxedError>,
+    I: Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
     R: Write,
     N: Write,
 {
     let mut reply = Reply::default();
-    while let Some(message) = crate::request::next_message(frames).await? {
+    while let Some(message) = crate::request::next_message(inbox).await? {
         let step = reply.step(message)?;
         write(output, &step).context("writing the reply")?;
         if step == Step::Done {
@@ -114,38 +99,43 @@ impl Reply {
 
 #[cfg(test)]
 mod tests {
-    use protocol::ClientMsg;
-    use serde_json::json;
+    use futures_util::StreamExt;
 
     use super::*;
-    use crate::request::fixtures::{client, frames, history, server, turn_started};
+    use crate::request::fixtures::{error, history, inbox, turn_started};
 
-    fn block_start(kind: &str) -> Message {
-        server(json!({"type": "block_start", "kind": kind}))
+    fn block_start(kind: BlockKind) -> ServerMsg {
+        ServerMsg::BlockStart { kind }
     }
 
-    fn delta(text: &str) -> Message {
-        server(json!({"type": "delta", "text": text}))
+    fn delta(text: &str) -> ServerMsg {
+        ServerMsg::Delta { text: text.into() }
     }
 
-    fn turn_done() -> Message {
-        server(json!({"type": "turn_done", "stop_reason": "end_turn"}))
+    fn turn_done() -> ServerMsg {
+        ServerMsg::TurnDone {
+            stop_reason: Some("end_turn".into()),
+        }
+    }
+
+    fn buffers() -> Output<Vec<u8>, Vec<u8>> {
+        Output {
+            reply: Vec::new(),
+            notes: Vec::new(),
+        }
     }
 
     struct Asked {
         result: anyhow::Result<()>,
-        sent: Vec<Message>,
+        sent: Vec<ClientMsg>,
         reply: String,
         notes: String,
     }
 
-    async fn ask_with(replies: Vec<Message>) -> Asked {
+    async fn ask_with(replies: Vec<ServerMsg>) -> Asked {
         let mut sent = Vec::new();
-        let mut output = Output {
-            reply: Vec::new(),
-            notes: Vec::new(),
-        };
-        let result = ask(&mut sent, &mut frames(replies), "hi", &mut output).await;
+        let mut output = buffers();
+        let result = ask(&mut sent, &mut inbox(replies), "hi", &mut output).await;
         Asked {
             result,
             sent,
@@ -159,9 +149,9 @@ mod tests {
         let asked = ask_with(vec![
             history(),
             turn_started(),
-            block_start("thinking"),
+            block_start(BlockKind::Thinking),
             delta("hmm"),
-            block_start("text"),
+            block_start(BlockKind::Text),
             delta("Hel"),
             delta("lo"),
             turn_done(),
@@ -174,21 +164,18 @@ mod tests {
     #[tokio::test]
     async fn sends_only_the_message() {
         let asked = ask_with(vec![turn_started(), turn_done()]).await;
-        assert_eq!(
-            asked.sent,
-            [client(&ClientMsg::UserMessage { text: "hi".into() })]
-        );
+        assert_eq!(asked.sent, [ClientMsg::UserMessage { text: "hi".into() }]);
     }
 
     #[tokio::test]
     async fn text_blocks_are_separated_by_a_blank_line() {
         let asked = ask_with(vec![
             turn_started(),
-            block_start("text"),
+            block_start(BlockKind::Text),
             delta("one"),
-            block_start("thinking"),
+            block_start(BlockKind::Thinking),
             delta("hmm"),
-            block_start("text"),
+            block_start(BlockKind::Text),
             delta("two"),
             turn_done(),
         ])
@@ -198,15 +185,9 @@ mod tests {
 
     #[tokio::test]
     async fn stops_reading_once_the_turn_is_done() {
-        let mut replies = futures_util::stream::iter(
-            [turn_started(), turn_done()].map(Ok::<_, std::convert::Infallible>),
-        )
-        .chain(futures_util::stream::pending());
-        let mut output = Output {
-            reply: Vec::new(),
-            notes: Vec::new(),
-        };
-        ask(&mut Vec::new(), &mut replies, "hi", &mut output)
+        let mut replies = futures_util::stream::iter([Ok(turn_started()), Ok(turn_done())])
+            .chain(futures_util::stream::pending());
+        ask(&mut Vec::new(), &mut replies, "hi", &mut buffers())
             .await
             .unwrap();
     }
@@ -215,8 +196,10 @@ mod tests {
     async fn notices_and_errors_mid_turn_go_to_notes() {
         let asked = ask_with(vec![
             turn_started(),
-            server(json!({"type": "notice", "text": "retrying"})),
-            server(json!({"type": "error", "message": "saving session"})),
+            ServerMsg::Notice {
+                text: "retrying".into(),
+            },
+            error("saving session"),
             turn_done(),
         ])
         .await;
@@ -227,21 +210,25 @@ mod tests {
 
     #[tokio::test]
     async fn refusal_is_reported() {
-        let busy = server(json!({"type": "error", "message": "busy"}));
-        let asked = ask_with(vec![history(), busy]).await;
+        let asked = ask_with(vec![history(), error("busy")]).await;
         assert!(asked.result.unwrap_err().to_string().contains("busy"));
         assert_eq!(asked.reply, "");
     }
 
     #[tokio::test]
     async fn replacement_mid_turn_is_an_error() {
-        let asked = ask_with(vec![turn_started(), server(json!({"type": "replaced"}))]).await;
+        let asked = ask_with(vec![turn_started(), ServerMsg::Replaced]).await;
         assert!(asked.result.unwrap_err().to_string().contains("took over"));
     }
 
     #[tokio::test]
     async fn closed_connection_mid_turn_is_an_error() {
-        let asked = ask_with(vec![turn_started(), block_start("text"), delta("par")]).await;
+        let asked = ask_with(vec![
+            turn_started(),
+            block_start(BlockKind::Text),
+            delta("par"),
+        ])
+        .await;
         assert!(
             asked
                 .result

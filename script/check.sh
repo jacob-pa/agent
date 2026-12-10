@@ -38,8 +38,8 @@ lint_native() {
 }
 
 lint_wasm() {
-    step "Linting the web crate for wasm"
-    cargo clippy -p web --target "$WASM_TARGET" -- -D warnings
+    step "Linting the page and the frontend library for wasm"
+    cargo clippy -p runner-web -p frontend --target "$WASM_TARGET" -- -D warnings
 }
 
 lint_esp32() {
@@ -62,7 +62,7 @@ build_native() {
 
 build_wasm() {
     step "Building the web page"
-    (cd crates/web && trunk build --release)
+    (cd crates/runner-web && trunk build --release)
 }
 
 build_esp32() {

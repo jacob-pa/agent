@@ -1,4 +1,5 @@
 use anyhow::Context;
+use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
 use serde::Deserialize;
 
@@ -8,6 +9,8 @@ const AGENT_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/agent.json"));
 pub struct Config {
     pub agent: AgentConfig,
     pub esp32: Esp32Config,
+    #[serde(default)]
+    pub clients: ClientsConfig,
 }
 
 #[derive(Deserialize)]

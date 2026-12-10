@@ -597,8 +597,22 @@ name = "frontend"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "autospy",
+ "futures-util",
+ "protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "frontend-linux"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "axum",
  "clap",
+ "frontend",
  "futures-util",
  "protocol",
  "serde",
@@ -607,6 +621,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.30.0",
  "toml",
+ "tower",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
@@ -1575,6 +1590,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "runner-web"
+version = "0.1.0"
+dependencies = [
+ "frontend",
+ "protocol",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2470,17 +2497,6 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "web"
-version = "0.1.0"
-dependencies = [
- "autospy",
- "protocol",
- "serde_json",
- "wasm-bindgen",
  "web-sys",
 ]
 

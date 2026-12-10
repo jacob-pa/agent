@@ -1,9 +1,21 @@
 use std::future::ready;
 
 use axum::extract::ws::{Message, WebSocket};
+use axum::http::header::ORIGIN;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use runner::clients::ClientsConfig;
 use runner::connection::Frame;
 use runner::hub::Hub;
+
+pub fn admit(clients: &ClientsConfig, headers: &HeaderMap) -> Result<(), StatusCode> {
+    let origin = headers.get(ORIGIN).map(HeaderValue::as_bytes);
+    if clients.admits(origin) {
+        return Ok(());
+    }
+    tracing::warn!(origin = ?headers.get(ORIGIN), "refused a page from an origin not in [clients].allowed_origins");
+    Err(StatusCode::FORBIDDEN)
+}
 
 pub async fn serve(hub: &'static Hub, socket: WebSocket) {
     let (sink, incoming) = socket.split();
@@ -35,6 +47,47 @@ fn to_frame(message: Option<Message>) -> Frame {
 mod tests {
 
     use super::*;
+
+    fn clients() -> ClientsConfig {
+        ClientsConfig {
+            allowed_origins: vec!["http://127.0.0.1:7800".into()],
+        }
+    }
+
+    fn with_origin(origin: &'static [u8]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(ORIGIN, HeaderValue::from_bytes(origin).unwrap());
+        headers
+    }
+
+    #[test]
+    fn a_client_without_an_origin_is_admitted() {
+        assert_eq!(admit(&clients(), &HeaderMap::new()), Ok(()));
+    }
+
+    #[test]
+    fn an_allowed_origin_is_admitted() {
+        assert_eq!(
+            admit(&clients(), &with_origin(b"http://127.0.0.1:7800")),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn another_origin_is_forbidden() {
+        assert_eq!(
+            admit(&clients(), &with_origin(b"https://evil.example")),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
+
+    #[test]
+    fn an_origin_that_is_not_text_is_forbidden() {
+        assert_eq!(
+            admit(&clients(), &with_origin(b"http://\xff")),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
 
     async fn frames_of(messages: Vec<Result<Message, &'static str>>) -> Vec<Frame> {
         frames(futures_util::stream::iter(messages)).collect().await

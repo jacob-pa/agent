@@ -24,6 +24,8 @@ You are a helpful assistant running as an agent. \
 Answer the user's messages directly and concisely."""
 
 [runner]
+# Browsers connect to the runner directly, so to reach it from another device listen on a
+# network address, such as "0.0.0.0:7801".
 listen = "127.0.0.1:7801"
 session_file = "session.jsonl"
 # Linux only: lets the agent read files and list folders inside this folder, and nowhere else.
@@ -36,10 +38,18 @@ session_file = "session.jsonl"
 # show: running or failed, how its main process last ended, restarts, memory and CPU. Off unless set.
 # service_status = true
 
+# Both runners read this. A browser names the page that opened a connection (its origin: scheme,
+# host and port), and the runner refuses any page not listed here, so other websites open in the
+# same browser cannot drive the agent. Clients that are not browsers send no origin and are let in.
+[clients]
+allowed_origins = ["http://127.0.0.1:7800"]
+
+# Read by frontend-linux. `web` serves the page and tells it runner_url; the page then talks to
+# the runner itself, so runner_url must be reachable from the browser's machine.
 [frontend]
 listen = "127.0.0.1:7800"
 runner_url = "ws://127.0.0.1:7801/ws"
-static_dir = "crates/web/dist"
+static_dir = "crates/runner-web/dist"
 
 # Only the ESP32 firmware reads this; it replaces [agent].max_tokens to fit the chip's RAM.
 [esp32]

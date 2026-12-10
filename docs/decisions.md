@@ -14,11 +14,20 @@ A single-session agent has no need for several writers, and this stops two windo
 **The wire protocol lives in its own crate (`protocol`).**
 The runner, chat client and wasm page share these types, so they can't drift apart. It is `no_std` so the firmware can use it too.
 
+**Client logic lives in a portable library (`frontend`); each platform adds only its transport and I/O.**
+`frontend` builds for Linux and wasm and holds request handling, ask, send, turn tracking, the terminal renderer and the page's chat logic. It speaks to the runner through a `Sink<ClientMsg>` and a `Stream<anyhow::Result<ServerMsg>>` rather than a socket type, so the tokio-tungstenite client in `frontend-linux` and tests share it, and the logic is tested once. It targets `std` + wasm only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
+
+**The browser page (`runner-web`) talks to the runner directly; `frontend-linux web` only serves files.**
+The runner may be on another device, and a relay added a hop and a process the conversation depended on. The page reads the runner's address from `?runner=` if present, otherwise from `config.json` served next to it (filled from `[frontend].runner_url`). Keeping the address in `agent.toml` avoids putting it in every bookmark, and the override lets one page reach another runner, or be hosted without `frontend-linux`.
+
+**The runners admit a browser only from an origin in `[clients].allowed_origins`.**
+CORS does not apply to WebSockets, so any website in the browser could otherwise open one to the runner, read the history and drive the agent. Browsers always send `Origin` and pages cannot forge it, so both runners check it before upgrading (`runner/src/clients.rs`) and answer 403 otherwise. Clients with no `Origin` (not browsers) are admitted. This is not authentication: anything else on the network that reaches the port can still connect.
+
 **A client can detach, which makes the runner finish its work and stop.**
-`frontend send` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
+`frontend-linux send` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
 
 **Asking and sending are separate subcommands.**
-`frontend ask` waits for the reply and prints it, and leaves the runner running. `frontend send` leaves as soon as the message is accepted and stops the runner. They differ in output, exit condition and what happens to the runner, so a flag on one command would have options that only apply in one mode. Both share the connect-send-wait-for-acceptance steps in `crates/frontend/src/request.rs`.
+`frontend-linux ask` waits for the reply and prints it, and leaves the runner running. `frontend-linux send` leaves as soon as the message is accepted and stops the runner. They differ in output, exit condition and what happens to the runner, so a flag on one command would have options that only apply in one mode. Both share the connect-send-wait-for-acceptance steps in `crates/frontend/src/request.rs`.
 
 ## Model providers
 
@@ -111,6 +120,9 @@ A device in the field must be able to report a failure, not just stop, and one b
 SSE event size, content block count and backoff arithmetic are bounded so bad data can't exhaust memory or cause a panic.
 
 ## Targets
+
+**`rust-toolchain.toml` pins the repo to stable, with the wasm, ESP32-C3 and Pi targets.**
+Every crate, the C3 firmware included, builds on stable. Tools such as espup can make another toolchain (`esp`, for Xtensa chips) the machine default, and that one lacks components and targets the build needs.
 
 **The Pi Zero 2 W gets a static `aarch64-unknown-linux-musl` binary built with `cargo zigbuild`.**
 It is the same Linux runner, with nothing extra to install on the Pi. Zig supplies the C cross compiler that `aws-lc-sys` needs.

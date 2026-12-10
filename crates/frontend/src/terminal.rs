@@ -1,107 +1,4 @@
-//! Chat: talks to the runner directly (no web server needed).
-//!
-//! Type a line and press Enter to send it. While the agent is working, lines
-//! are not sent. When stdin is piped, each line waits for the previous turn to
-//! finish, and the client exits once stdin ends and the last turn is done.
-
-use std::io::{IsTerminal, Write};
-
-use anyhow::Context;
-use futures_util::{SinkExt, StreamExt};
-use protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio_tungstenite::tungstenite::Message;
-
-pub async fn run(runner_url: &str) -> anyhow::Result<()> {
-    let (socket, _) = tokio_tungstenite::connect_async(runner_url)
-        .await
-        .with_context(|| format!("connecting to the runner at {runner_url}"))?;
-    let (mut sink, mut frames) = socket.split();
-
-    let interactive = std::io::stdin().is_terminal();
-    let mut renderer = Renderer {
-        color: std::io::stdout().is_terminal(),
-        interactive,
-        ..Renderer::default()
-    };
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut out = std::io::stdout();
-
-    let mut connected = false; // History received
-    let mut turn = TurnState::Idle;
-    let mut stdin_open = true;
-
-    loop {
-        tokio::select! {
-            frame = frames.next() => {
-                let text = match frame {
-                    Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(Message::Close(_))) | None => {
-                        print(&mut out, &renderer.disconnected())?;
-                        return Ok(());
-                    }
-                    Some(Ok(_)) => continue,
-                    Some(Err(error)) => return Err(error).context("reading from the runner"),
-                };
-                let msg: ServerMsg = serde_json::from_str(&text).context("bad message from runner")?;
-                connected |= matches!(msg, ServerMsg::History { .. });
-                turn = turn.after(&msg);
-                print(&mut out, &renderer.render(&msg))?;
-                if !stdin_open && !turn.is_busy() {
-                    return Ok(());
-                }
-            }
-            // Piped input is only read between turns, so lines queue up in the pipe.
-            line = lines.next_line(), if connected && stdin_open && (interactive || !turn.is_busy()) => {
-                match line.context("reading stdin")? {
-                    None => {
-                        stdin_open = false;
-                        if !turn.is_busy() {
-                            return Ok(());
-                        }
-                    }
-                    Some(line) if line.trim().is_empty() => {}
-                    Some(_) if turn.is_busy() => print(&mut out, &renderer.busy())?,
-                    Some(text) => {
-                        let msg = serde_json::to_string(&ClientMsg::UserMessage { text })?;
-                        sink.send(Message::text(msg)).await.context("sending to the runner")?;
-                        turn = TurnState::Requested;
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn print(out: &mut impl Write, text: &str) -> std::io::Result<()> {
-    out.write_all(text.as_bytes())?;
-    out.flush()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum TurnState {
-    Idle,
-    Requested,
-    Running,
-}
-
-impl TurnState {
-    // An error mid-turn (say, a failed save) does not end the turn; only the reply to our own request does.
-    fn after(self, msg: &ServerMsg) -> Self {
-        match msg {
-            ServerMsg::History { busy: true, .. } | ServerMsg::TurnStarted { .. } => {
-                TurnState::Running
-            }
-            ServerMsg::History { busy: false, .. } | ServerMsg::TurnDone { .. } => TurnState::Idle,
-            ServerMsg::Error { .. } if self == TurnState::Requested => TurnState::Idle,
-            _ => self,
-        }
-    }
-
-    fn is_busy(self) -> bool {
-        self != TurnState::Idle
-    }
-}
+use protocol::{Block, BlockKind, Entry, Role, ServerMsg};
 
 const DIM_ITALIC: &str = "\x1b[2;3m";
 const DIM: &str = "\x1b[2m";
@@ -111,24 +8,27 @@ const RESET: &str = "\x1b[0m";
 const PROMPT: &str = "> ";
 const REPLACED: &str = "This session was opened in another window.";
 
-/// Turns runner messages into terminal output.
 #[derive(Default)]
-struct Renderer {
-    /// Use ANSI styles.
+pub struct Renderer {
     color: bool,
-    /// stdin is a terminal: show a prompt. Otherwise echo the user's message
-    /// when its turn starts, since it was never shown while typing.
     interactive: bool,
-    /// Blocks already started in the current assistant message.
     blocks_in_message: usize,
 }
 
 impl Renderer {
+    pub fn new(color: bool, interactive: bool) -> Self {
+        Self {
+            color,
+            interactive,
+            blocks_in_message: 0,
+        }
+    }
+
     fn style(&self, code: &'static str) -> &'static str {
         if self.color { code } else { "" }
     }
 
-    fn render(&mut self, msg: &ServerMsg) -> String {
+    pub fn render(&mut self, msg: &ServerMsg) -> String {
         match msg {
             ServerMsg::History { entries, busy } => self.history(entries, *busy),
             ServerMsg::TurnStarted { text } => {
@@ -226,11 +126,11 @@ impl Renderer {
         )
     }
 
-    fn busy(&self) -> String {
+    pub fn busy(&self) -> String {
         self.note(DIM, "The agent is still working; that line was not sent.")
     }
 
-    fn disconnected(&self) -> String {
+    pub fn disconnected(&self) -> String {
         self.note(DIM, "Disconnected from the runner.")
     }
 }
@@ -279,65 +179,6 @@ mod tests {
                 stop_reason: Some("end_turn".into()),
             },
         ]
-    }
-
-    fn error(message: &str) -> ServerMsg {
-        ServerMsg::Error {
-            message: message.into(),
-        }
-    }
-
-    #[test]
-    fn turn_runs_from_start_to_done() {
-        let started = TurnState::Requested.after(&ServerMsg::TurnStarted { text: "hi".into() });
-        assert_eq!(started, TurnState::Running);
-        assert_eq!(
-            started.after(&ServerMsg::TurnDone { stop_reason: None }),
-            TurnState::Idle
-        );
-    }
-
-    #[test]
-    fn error_answering_our_request_ends_the_wait() {
-        assert_eq!(
-            TurnState::Requested.after(&error("disk full")),
-            TurnState::Idle
-        );
-    }
-
-    #[test]
-    fn error_mid_turn_keeps_the_turn_running() {
-        assert_eq!(
-            TurnState::Running.after(&error("saving session")),
-            TurnState::Running
-        );
-    }
-
-    #[test]
-    fn history_sets_the_turn_from_the_runner() {
-        let history = |busy| ServerMsg::History {
-            entries: vec![],
-            busy,
-        };
-        assert_eq!(TurnState::Idle.after(&history(true)), TurnState::Running);
-        assert_eq!(TurnState::Running.after(&history(false)), TurnState::Idle);
-    }
-
-    #[test]
-    fn stream_output_leaves_the_turn_alone() {
-        let delta = ServerMsg::Delta { text: "x".into() };
-        assert_eq!(TurnState::Running.after(&delta), TurnState::Running);
-        assert_eq!(
-            TurnState::Running.after(&ServerMsg::Notice { text: "n".into() }),
-            TurnState::Running
-        );
-    }
-
-    #[test]
-    fn only_idle_is_not_busy() {
-        assert!(!TurnState::Idle.is_busy());
-        assert!(TurnState::Requested.is_busy());
-        assert!(TurnState::Running.is_busy());
     }
 
     #[test]
@@ -481,14 +322,6 @@ mod tests {
         assert_eq!(
             plain().render(&ServerMsg::Replaced),
             format!("\n[{REPLACED}]\n")
-        );
-    }
-
-    #[test]
-    fn replaced_leaves_the_turn_alone() {
-        assert_eq!(
-            TurnState::Running.after(&ServerMsg::Replaced),
-            TurnState::Running
         );
     }
 

@@ -7,6 +7,10 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
+use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::StatusCode;
+use tokio_tungstenite::tungstenite::http::header::ORIGIN;
 
 use crate::net::{free_port, wait_for_port};
 
@@ -17,7 +21,7 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct System {
     binaries: Binaries,
     config: PathBuf,
-    web_port: u16,
+    ports: Ports,
     runner: Child,
     _web: Child,
     dir: TempDir,
@@ -32,12 +36,12 @@ impl System {
         let config = write_config(dir.path(), api_base, &ports)?;
         let runner = spawn_runner(&binaries.runner, &config)?;
         wait_for_port(ports.runner).await?;
-        let web = spawn_web(&binaries.frontend, &config)?;
+        let web = spawn_web(&binaries.frontend_linux, &config)?;
         wait_for_port(ports.web).await?;
         Ok(Self {
             binaries,
             config,
-            web_port: ports.web,
+            ports,
             runner,
             _web: web,
             dir,
@@ -45,11 +49,25 @@ impl System {
     }
 
     pub fn web_url(&self) -> String {
-        format!("http://127.0.0.1:{}/", self.web_port)
+        format!("{}/", self.ports.web_origin())
+    }
+
+    pub fn web_origin(&self) -> String {
+        self.ports.web_origin()
+    }
+
+    pub async fn runner_admits_origin(&self, origin: &str) -> anyhow::Result<bool> {
+        let mut request = self.ports.runner_url().into_client_request()?;
+        request.headers_mut().insert(ORIGIN, origin.parse()?);
+        match tokio_tungstenite::connect_async(request).await {
+            Ok(_) => Ok(true),
+            Err(WsError::Http(response)) if response.status() == StatusCode::FORBIDDEN => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub async fn chat(&self, typed_lines: &[&str]) -> anyhow::Result<String> {
-        let mut chat = spawn_chat(&self.binaries.frontend, &self.config)?;
+        let mut chat = spawn_chat(&self.binaries.frontend_linux, &self.config)?;
         let mut stdin = chat.stdin.take().context("chat stdin")?;
         stdin.write_all(typed_input(typed_lines).as_bytes()).await?;
         drop(stdin);
@@ -60,7 +78,7 @@ impl System {
     }
 
     pub async fn ask(&self, message: &str) -> anyhow::Result<(ExitStatus, String)> {
-        let ask = spawn_one_message(&self.binaries.frontend, &self.config, "ask", message)?;
+        let ask = spawn_one_message(&self.binaries.frontend_linux, &self.config, "ask", message)?;
         let output = tokio::time::timeout(CLIENT_TIMEOUT, ask.wait_with_output())
             .await
             .context("the ask client did not exit")??;
@@ -68,7 +86,8 @@ impl System {
     }
 
     pub async fn send(&self, message: &str) -> anyhow::Result<ExitStatus> {
-        let mut send = spawn_one_message(&self.binaries.frontend, &self.config, "send", message)?;
+        let mut send =
+            spawn_one_message(&self.binaries.frontend_linux, &self.config, "send", message)?;
         Ok(tokio::time::timeout(CLIENT_TIMEOUT, send.wait())
             .await
             .context("the send client did not exit")??)
@@ -97,7 +116,7 @@ fn typed_input(lines: &[&str]) -> String {
 
 struct Binaries {
     runner: PathBuf,
-    frontend: PathBuf,
+    frontend_linux: PathBuf,
 }
 
 impl Binaries {
@@ -108,7 +127,7 @@ impl Binaries {
             "-p",
             "runner-linux",
             "-p",
-            "frontend",
+            "frontend-linux",
             "--message-format=json",
         ]);
         if !cfg!(debug_assertions) {
@@ -117,7 +136,7 @@ impl Binaries {
         let messages = run_quietly(cargo.current_dir(workspace_root()), "cargo build").await?;
         Ok(Self {
             runner: built_executable(&messages, "runner")?,
-            frontend: built_executable(&messages, "frontend")?,
+            frontend_linux: built_executable(&messages, "frontend-linux")?,
         })
     }
 }
@@ -132,7 +151,7 @@ fn built_executable(cargo_messages: &str, name: &str) -> anyhow::Result<PathBuf>
         .with_context(|| format!("cargo built no `{name}` executable"))
 }
 
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
@@ -142,7 +161,7 @@ async fn build_web_page(dist: &Path) -> anyhow::Result<()> {
         .arg("build")
         .arg("--dist")
         .arg(dist)
-        .current_dir(workspace_root().join("crates/web"));
+        .current_dir(workspace_root().join("crates/runner-web"));
     run_quietly(&mut trunk, "trunk build").await?;
     Ok(())
 }
@@ -173,6 +192,14 @@ impl Ports {
             web: free_port()?,
         })
     }
+
+    fn runner_url(&self) -> String {
+        format!("ws://127.0.0.1:{}/ws", self.runner)
+    }
+
+    fn web_origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.web)
+    }
 }
 
 fn write_config(dir: &Path, api_base: &str, ports: &Ports) -> anyhow::Result<PathBuf> {
@@ -197,13 +224,18 @@ api_base = "{api_base}"
 listen = "127.0.0.1:{runner}"
 session_file = "{session}"
 
+[clients]
+allowed_origins = ["{web_origin}"]
+
 [frontend]
 listen = "127.0.0.1:{web}"
-runner_url = "ws://127.0.0.1:{runner}/ws"
+runner_url = "{runner_url}"
 static_dir = "{dist}"
 "#,
         runner = ports.runner,
         web = ports.web,
+        web_origin = ports.web_origin(),
+        runner_url = ports.runner_url(),
         session = dir.join("session.jsonl").display(),
         dist = dir.join("dist").display(),
     )
@@ -222,7 +254,7 @@ fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
 fn spawn_web(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     let mut command = Command::new(binary);
     command.arg("--config").arg(config).arg("web");
-    spawn_service(command, "frontend web")
+    spawn_service(command, "frontend-linux web")
 }
 
 fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
@@ -243,7 +275,7 @@ fn spawn_chat(binary: &Path, config: &Path) -> anyhow::Result<Child> {
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .context("starting frontend chat")
+        .context("starting frontend-linux chat")
 }
 
 fn spawn_one_message(
@@ -261,7 +293,7 @@ fn spawn_one_message(
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
-        .with_context(|| format!("starting frontend {mode}"))
+        .with_context(|| format!("starting frontend-linux {mode}"))
 }
 
 #[cfg(test)]
@@ -317,6 +349,12 @@ mod tests {
         assert!(text.contains(r#"listen = "127.0.0.1:1111""#));
         assert!(text.contains(r#"listen = "127.0.0.1:2222""#));
         assert!(text.contains(r#"runner_url = "ws://127.0.0.1:1111/ws""#));
+    }
+
+    #[test]
+    fn config_lets_the_served_page_reach_the_runner() {
+        let text = config_text(Path::new("/d"), "http://fake", &ports());
+        assert!(text.contains(r#"allowed_origins = ["http://127.0.0.1:2222"]"#));
     }
 
     #[test]

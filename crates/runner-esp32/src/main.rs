@@ -21,6 +21,7 @@ use lan_tools::discover::DiscoverTool;
 use lan_tools::scan::ScanTool;
 use lan_tools::sniff::SniffTool;
 use runner::agent::Agent;
+use runner::clients::ClientsConfig;
 use runner::hub::{Events, Hub};
 use runner::platform::store::MemoryStore;
 use runner::session::Session;
@@ -72,7 +73,8 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     spawner.spawn(wifi::stay_connected(controller, scans)?);
     let stack = network::start(spawner, station)?;
     let hub = start_hub().await?;
-    serve_clients(spawner, stack, hub, config.esp32.listen_port)?;
+    let clients = leak(config.clients.clone());
+    serve_clients(spawner, stack, hub, clients, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
     let tools = lan_tools(stack, scans, sniffer);
     build_agent(hub, stack, config, &secrets, tools).run().await;
@@ -94,10 +96,11 @@ fn serve_clients(
     spawner: Spawner,
     stack: Stack<'static>,
     hub: &'static Hub,
+    clients: &'static ClientsConfig,
     port: u16,
 ) -> anyhow::Result<()> {
     for task in 0..websocket::SERVER_TASKS {
-        spawner.spawn(websocket::serve_clients(task, stack, hub, port)?);
+        spawner.spawn(websocket::serve_clients(task, stack, hub, clients, port)?);
     }
     Ok(())
 }

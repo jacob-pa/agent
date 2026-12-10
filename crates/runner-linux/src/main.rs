@@ -10,9 +10,11 @@ use anyhow::anyhow;
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::response::IntoResponse;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use runner::agent::Agent;
+use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Events, Hub};
 use runner::session::Session;
 use runner::tools::{Tool, Toolbox};
@@ -43,8 +45,12 @@ async fn main() -> anyhow::Result<()> {
     let events = leak(Events::new(EVENT_BACKLOG));
     let hub = leak(Hub::new(load_session(&config).await?, events));
     let agent = build_agent(hub, auth, &config)?;
+    let server = Server {
+        hub,
+        clients: leak(config.clients.clone()),
+    };
     tokio::select! {
-        served = serve(hub, &config.runner.listen) => served,
+        served = serve(server, &config.runner.listen) => served,
         stopped = tokio::spawn(async move { agent.run().await }) => agent_stopped(stopped),
     }
 }
@@ -133,16 +139,33 @@ fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn serve(hub: &'static Hub, listen: &str) -> anyhow::Result<()> {
-    let router = Router::new().route("/ws", get(ws_handler)).with_state(hub);
+#[derive(Clone, Copy)]
+struct Server {
+    hub: &'static Hub,
+    clients: &'static ClientsConfig,
+}
+
+async fn serve(server: Server, listen: &str) -> anyhow::Result<()> {
+    let router = Router::new()
+        .route("/ws", get(ws_handler))
+        .with_state(server);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("runner listening on ws://{listen}/ws");
     axum::serve(listener, router).await?;
     Ok(())
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(hub): State<&'static Hub>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| websocket::serve(hub, socket))
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(server): State<Server>,
+) -> Response {
+    match websocket::admit(server.clients, &headers) {
+        Ok(()) => ws
+            .on_upgrade(move |socket| websocket::serve(server.hub, socket))
+            .into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
 }
 
 #[cfg(test)]

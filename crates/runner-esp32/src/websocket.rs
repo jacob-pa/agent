@@ -1,14 +1,20 @@
 use alloc::string::String;
 use alloc::vec;
+use alloc::vec::Vec;
+use core::convert::Infallible;
 use core::future::pending;
 
 use embassy_net::Stack;
 use futures_util::{Sink, Stream};
+use picoserve::extract::FromRequestParts;
 use picoserve::futures::Either;
 use picoserve::io::{Read, Write};
+use picoserve::request::RequestParts;
+use picoserve::response::StatusCode;
 use picoserve::response::ws::{Message, SocketRx, SocketTx, WebSocketCallback, WebSocketUpgrade};
 use picoserve::routing::get;
 use picoserve::{Router, Server};
+use runner::clients::ClientsConfig;
 use runner::connection::Frame;
 use runner::hub::Hub;
 
@@ -18,10 +24,18 @@ const TCP_BUFFER: usize = 2048;
 const MESSAGE_BUFFER: usize = 8192;
 
 #[embassy_executor::task(pool_size = SERVER_TASKS)]
-pub async fn serve_clients(task: usize, stack: Stack<'static>, hub: &'static Hub, port: u16) {
+pub async fn serve_clients(
+    task: usize,
+    stack: Stack<'static>,
+    hub: &'static Hub,
+    clients: &'static ClientsConfig,
+    port: u16,
+) {
     let router = Router::new().route(
         "/ws",
-        get(async move |upgrade: WebSocketUpgrade| upgrade.on_upgrade(Client(hub))),
+        get(async move |origin: Origin, upgrade: WebSocketUpgrade| {
+            admit(clients, &origin).map(|()| upgrade.on_upgrade(Client(hub)))
+        }),
     );
     let config = picoserve::Config::const_default().keep_connection_alive();
     let mut http = [0; HTTP_BUFFER];
@@ -29,6 +43,28 @@ pub async fn serve_clients(task: usize, stack: Stack<'static>, hub: &'static Hub
     Server::new(&router, &config, &mut http)
         .listen_and_serve(task, stack, port, &mut rx, &mut tx)
         .await;
+}
+
+fn admit(clients: &ClientsConfig, origin: &Origin) -> Result<(), StatusCode> {
+    if clients.admits(origin.0.as_deref()) {
+        return Ok(());
+    }
+    log::warn!("refused a page from an origin not in [clients].allowed_origins");
+    Err(StatusCode::FORBIDDEN)
+}
+
+struct Origin(Option<Vec<u8>>);
+
+impl<'r, State> FromRequestParts<'r, State> for Origin {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        _state: &'r State,
+        request_parts: &RequestParts<'r>,
+    ) -> Result<Self, Self::Rejection> {
+        let origin = request_parts.headers().get("Origin");
+        Ok(Self(origin.map(|value| value.as_raw().to_vec())))
+    }
 }
 
 struct Client(&'static Hub);

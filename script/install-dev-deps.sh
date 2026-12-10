@@ -26,8 +26,8 @@ install_rustup() {
 
 install_rust_components() {
     rustup toolchain install stable --profile minimal
-    rustup component add rustfmt clippy
-    rustup target add "$WASM_TARGET" "$ESP32_TARGET" "$PI_ZERO_2_W_TARGET"
+    rustup component add --toolchain stable rustfmt clippy
+    rustup target add --toolchain stable "$WASM_TARGET" "$ESP32_TARGET" "$PI_ZERO_2_W_TARGET"
 }
 
 install_trunk() {

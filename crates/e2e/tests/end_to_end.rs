@@ -69,6 +69,25 @@ async fn a_sent_message_is_answered_and_then_the_runner_stops() {
     assert!(session.contains(turn.answer));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_runner_admits_only_its_own_page_among_browser_origins() {
+    let anthropic = FakeAnthropic::start(vec![]).await.unwrap();
+    let system = System::start(anthropic.url()).await.unwrap();
+
+    assert!(
+        !system
+            .runner_admits_origin("https://evil.example")
+            .await
+            .unwrap()
+    );
+    assert!(
+        system
+            .runner_admits_origin(&system.web_origin())
+            .await
+            .unwrap()
+    );
+}
+
 fn scripted_replies() -> Vec<Reply> {
     TURNS
         .iter()
