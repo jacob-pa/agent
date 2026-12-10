@@ -62,7 +62,7 @@ Each provider module exports a `Profile`: its default API base, where its creden
 A conversation can then continue after the provider changes. Fields only one provider understands (thinking signatures, citations, Gemini thought signatures) are kept on the block as `extra`, tagged with that provider, and sent back only to it. Blocks with no neutral meaning are kept whole as `Opaque`. Thinking from another provider is shown but not sent, because the APIs only accept thinking they signed. Gemini gets its documented placeholder signature on tool calls it didn't make. Sessions in the old Anthropic-shaped format aren't migrated.
 
 **Retries, SSE parsing and credential refresh are shared (`runner/src/transport/`); each provider only supplies a URL, headers and a `StreamDecoder`.**
-The retry rules and bounds on network input then apply to every provider alike.
+The retry rules and bounds on network input then apply to every provider alike. A provider is a unit struct implementing `Api` (path, headers, auth header, body, decoder), and one generic `ApiModel<A: Api>` implements `Model` for all of them, so calling a model is written once.
 
 **Anthropic's server-side fallback is resolved inside its adapter.**
 Thinking before a fallback is kept unsigned, and redacted thinking and tool calls from the declining model are dropped as the reply is read. The agent loop needs no provider-specific rules.
@@ -82,7 +82,7 @@ This keeps tokio, reqwest and axum out of the core, and makes every piece replac
 On the ESP32, the TCP and TLS buffers are borrowed from the request's stack frame, so a `'static` byte stream can't be returned. Pushing chunks works on both platforms.
 
 **State is shared as `&'static` (leaked once at startup), not `Arc`.**
-The ESP32-C3 (`riscv32imc`) has no atomic compare-and-swap, so `Arc` isn't available. The `Hub` lives as long as the process, so leaking it costs nothing.
+The ESP32-C3 (`riscv32imc`) has no atomic compare-and-swap, so `Arc` isn't available. The `Hub` lives as long as the process, so leaking it costs nothing. Both runners leak through `runner::leak` and build the hub and agent with `Hub::start` and `Agent::from_config`, so their `main`s hold only platform wiring.
 
 **Locks and signals come from `embassy-sync`, backed by `critical-section`.**
 It works without `std` or atomics, and on both tokio and embassy executors.

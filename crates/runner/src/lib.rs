@@ -21,6 +21,12 @@ pub mod transport;
 
 pub use maybe_send::{MaybeSend, MaybeSync};
 
+// Shared state lives as long as the process (or, on a device, until it resets), and `Arc` needs
+// atomics the ESP32-C3 lacks, so it is leaked once at startup and never freed.
+pub fn leak<T>(value: T) -> &'static T {
+    alloc::boxed::Box::leak(alloc::boxed::Box::new(value))
+}
+
 // Single-threaded embedded executors hold types that are not Send, such as network stacks, so
 // the platform traits only demand Send and Sync when the `send` feature asks for them.
 #[cfg(feature = "send")]

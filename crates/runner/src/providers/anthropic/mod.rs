@@ -2,7 +2,6 @@ mod accumulator;
 mod content;
 mod request;
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -10,12 +9,12 @@ use alloc::vec::Vec;
 
 use serde_json::Value;
 
+use super::api_model::{Api, ApiModel};
 use super::{CredentialSources, Profile};
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
-use crate::model::{EventSink, Model, Response, StopReason};
+use crate::model::{Response, StopReason};
 use crate::platform::credentials::Credential;
-use crate::transport::{ApiRequest, Transport};
 use accumulator::{Accumulator, ApiMessage};
 
 pub const PROFILE: Profile = Profile {
@@ -26,65 +25,38 @@ pub const PROFILE: Profile = Profile {
         bearer_token_variable: Some("ANTHROPIC_AUTH_TOKEN"),
     },
     ca_certificate_variable: "ANTHROPIC_CA_CERT",
-    build_model: |config, transport| Box::new(Anthropic::new(transport, config)),
+    build_model: ApiModel::<Anthropic>::boxed,
 };
 
 const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
-pub struct Anthropic {
-    transport: Transport,
-    config: AgentConfig,
-}
+pub struct Anthropic;
 
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-impl Model for Anthropic {
-    async fn stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSpec],
-        events: &dyn EventSink,
-    ) -> anyhow::Result<Response> {
-        let request = self.request(messages, tools);
-        self.transport.stream::<Accumulator>(&request, events).await
-    }
-}
+impl Api for Anthropic {
+    type Decoder = Accumulator;
 
-impl Anthropic {
-    pub fn new(transport: Transport, config: AgentConfig) -> Self {
-        Self { transport, config }
+    fn path(_config: &AgentConfig) -> String {
+        "/v1/messages".into()
     }
 
-    fn request(&self, messages: &[Message], tools: &[ToolSpec]) -> ApiRequest {
-        ApiRequest {
-            url: self.url(),
-            headers: self.headers(),
-            auth_header,
-            body: request::body(&self.config, messages, tools),
-        }
-    }
-
-    fn url(&self) -> String {
-        format!(
-            "{}/v1/messages",
-            self.config.api_base().trim_end_matches('/')
-        )
-    }
-
-    fn headers(&self) -> Vec<(String, String)> {
+    fn headers(config: &AgentConfig) -> Vec<(String, String)> {
         let mut headers = vec![("anthropic-version".into(), API_VERSION.into())];
-        if self.config.fallbacks {
+        if config.fallbacks {
             headers.push(("anthropic-beta".into(), FALLBACK_BETA.into()));
         }
         headers
     }
-}
 
-fn auth_header(credential: Credential) -> (String, String) {
-    match credential {
-        Credential::ApiKey(key) => ("x-api-key".into(), key),
-        Credential::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
+    fn auth_header(credential: Credential) -> (String, String) {
+        match credential {
+            Credential::ApiKey(key) => ("x-api-key".into(), key),
+            Credential::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
+        }
+    }
+
+    fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+        request::body(config, messages, tools)
     }
 }
 
@@ -122,6 +94,7 @@ mod tests {
     use super::*;
     use crate::config::test_agent_config;
     use crate::conversation::Content;
+    use crate::model::Model;
     use crate::model::StreamEvent;
     use crate::transport::testing::{RecordingSink, ScriptedHttp, streaming, transport};
 
@@ -135,11 +108,13 @@ mod tests {
         "data: {\"type\":\"message_stop\"}\n\n",
     );
 
-    fn anthropic(http: &ScriptedHttp, config: AgentConfig) -> Anthropic {
-        Anthropic::new(transport(http), config)
+    fn anthropic(http: &ScriptedHttp, config: AgentConfig) -> ApiModel<Anthropic> {
+        ApiModel::new(transport(http), config)
     }
 
-    async fn stream_with(model: &Anthropic) -> (anyhow::Result<Response>, Vec<StreamEvent>) {
+    async fn stream_with(
+        model: &ApiModel<Anthropic>,
+    ) -> (anyhow::Result<Response>, Vec<StreamEvent>) {
         let sink = RecordingSink::default();
         let result = model.stream(&[Message::user_text("hi")], &[], &sink).await;
         (result, sink.events())
@@ -217,21 +192,9 @@ mod tests {
     }
 
     #[test]
-    fn url_trims_trailing_slash() {
-        let config = AgentConfig {
-            api_base: Some("http://h//".into()),
-            ..test_agent_config()
-        };
-        assert_eq!(
-            anthropic(&ScriptedHttp::default(), config).url(),
-            "http://h/v1/messages"
-        );
-    }
-
-    #[test]
     fn api_key_header() {
         assert_eq!(
-            auth_header(Credential::ApiKey("k".into())),
+            Anthropic::auth_header(Credential::ApiKey("k".into())),
             ("x-api-key".into(), "k".into())
         );
     }
@@ -239,7 +202,7 @@ mod tests {
     #[test]
     fn bearer_header() {
         assert_eq!(
-            auth_header(Credential::Bearer("t".into())),
+            Anthropic::auth_header(Credential::Bearer("t".into())),
             ("authorization".into(), "Bearer t".into())
         );
     }

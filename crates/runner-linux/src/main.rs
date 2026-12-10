@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use runner::agent::Agent;
 use runner::clients::ClientsConfig;
-use runner::hub::{EVENT_BACKLOG, Events, Hub};
+use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
 use runner::tools::{Tool, Toolbox};
 use runner::transport::Transport;
@@ -73,22 +73,16 @@ async fn run_until_detached(
     auth: Auth,
     listener: TcpListener,
 ) -> anyhow::Result<()> {
-    let events = leak(Events::new(EVENT_BACKLOG));
-    let hub = leak(Hub::new(load_session(config).await?, events));
+    let hub = Hub::start(load_session(config).await?, EVENT_BACKLOG);
     let agent = build_agent(hub, auth, config)?;
     let server = Server {
         hub,
-        clients: leak(config.clients.clone()),
+        clients: runner::leak(config.clients.clone()),
     };
     tokio::select! {
         served = serve(server, listener) => served,
         stopped = tokio::spawn(async move { agent.run().await }) => agent_stopped(stopped),
     }
-}
-
-// The hub lives as long as the process, as it will on embedded targets, so it is never freed.
-fn leak<T>(value: T) -> &'static T {
-    Box::leak(Box::new(value))
 }
 
 async fn load_session(config: &Config) -> anyhow::Result<Session> {
@@ -104,13 +98,12 @@ fn build_agent(hub: &'static Hub, auth: Auth, config: &Config) -> anyhow::Result
         Box::new(auth),
         Box::new(TokioTimer),
     );
-    let model = runner::providers::build_model(config.agent.clone(), transport);
-    let max_steps = config.agent.max_steps_per_turn;
-    Ok(Agent::new(
+    let tools = build_tools(&config.runner)?;
+    Ok(Agent::from_config(
         hub,
-        model,
-        build_tools(&config.runner)?,
-        max_steps,
+        config.agent.clone(),
+        transport,
+        tools,
     ))
 }
 

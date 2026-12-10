@@ -18,13 +18,7 @@ pub const EVENT_BACKLOG: usize = 4096;
 
 type RawMutex = CriticalSectionRawMutex;
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    Server(ServerMsg),
-    ClientReplaced,
-}
-
-pub type Events = Broadcast<Event>;
+type Events = Broadcast<ServerMsg>;
 
 pub struct Hub {
     shared: Mutex<RawMutex, HubState>,
@@ -32,11 +26,12 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(session: Session, events: &'static Events) -> Self {
-        Self {
+    pub fn start(session: Session, backlog: usize) -> &'static Self {
+        let events = crate::leak(Events::new(backlog));
+        crate::leak(Self {
             shared: Mutex::new(HubState::new(session, events)),
             wake_agent: Signal::new(),
-        }
+        })
     }
 
     pub async fn lock(&self) -> MutexGuard<'_, RawMutex, HubState> {
@@ -74,7 +69,7 @@ impl EventSink for Hub {
 
 pub struct Connected {
     pub history: ServerMsg,
-    pub events: Receiver<'static, Event>,
+    pub events: Receiver<'static, ServerMsg>,
     pub client_id: u64,
 }
 
@@ -105,7 +100,7 @@ impl HubState {
 
     pub fn connect_client(&mut self) -> Connected {
         let client_id = self.server.connect();
-        self.events.send(Event::ClientReplaced);
+        self.events.send(ServerMsg::Replaced);
         Connected {
             history: self.history(),
             events: self.events.subscribe(),
@@ -182,24 +177,20 @@ impl HubState {
     }
 
     fn emit(&self, message: ServerMsg) {
-        self.events.send(Event::Server(message));
+        self.events.send(message);
     }
 }
 
 #[cfg(test)]
 pub fn test_hub(messages: Vec<Message>) -> (&'static Hub, crate::platform::store::StoreSpy) {
     let (session, store) = crate::session::test_session(messages);
-    let events = Box::leak(Box::new(Events::new(EVENT_BACKLOG)));
-    (Box::leak(Box::new(Hub::new(session, events))), store)
+    (Hub::start(session, EVENT_BACKLOG), store)
 }
 
 #[cfg(test)]
-pub fn drain(events: &mut Receiver<'static, Event>) -> Vec<ServerMsg> {
+pub fn drain(events: &mut Receiver<'static, ServerMsg>) -> Vec<ServerMsg> {
     std::iter::from_fn(|| events.try_recv())
-        .filter_map(|event| match event {
-            Ok(Event::Server(message)) => Some(message),
-            _ => None,
-        })
+        .filter_map(Result::ok)
         .collect()
 }
 
@@ -216,7 +207,7 @@ mod tests {
         store.append.returns.set_fn(|_| Ok(()));
     }
 
-    async fn busy_hub() -> (&'static Hub, StoreSpy, Receiver<'static, Event>) {
+    async fn busy_hub() -> (&'static Hub, StoreSpy, Receiver<'static, ServerMsg>) {
         let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
         hub.submit("go").await.unwrap();
@@ -481,7 +472,7 @@ mod tests {
         let mut first = hub.lock().await.connect_client();
         assert_eq!(first.events.try_recv(), None);
         let _second = hub.lock().await.connect_client();
-        assert_eq!(first.events.try_recv(), Some(Ok(Event::ClientReplaced)));
+        assert_eq!(first.events.try_recv(), Some(Ok(ServerMsg::Replaced)));
     }
 
     #[tokio::test]

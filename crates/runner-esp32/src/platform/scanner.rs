@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use anyhow::anyhow;
+use embassy_time::{Duration, with_timeout};
 use esp_radio::wifi::WifiController;
 use esp_radio::wifi::ap::AccessPointInfo;
 use esp_radio::wifi::scan::ScanConfig;
@@ -12,6 +13,8 @@ use runner_esp32::tools::scan::{AccessPoint, AccessPoints};
 use crate::platform::requests::Requests;
 
 const MAX_SCANNED: usize = 32;
+// A scan of every channel takes a few seconds; the Wi-Fi task only answers while connected.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub type ScanAnswer = Result<Vec<AccessPoint>, String>;
 
@@ -28,7 +31,10 @@ impl RadioScanner {
 #[async_trait::async_trait(?Send)]
 impl AccessPoints for RadioScanner {
     async fn scan(&self) -> anyhow::Result<Vec<AccessPoint>> {
-        self.requests.ask().await.map_err(|error| anyhow!(error))
+        with_timeout(SCAN_TIMEOUT, self.requests.ask())
+            .await
+            .map_err(|_| anyhow!("the Wi-Fi task did not answer; is Wi-Fi connected?"))?
+            .map_err(|error| anyhow!(error))
     }
 }
 

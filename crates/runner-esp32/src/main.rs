@@ -19,7 +19,8 @@ use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use runner::agent::Agent;
 use runner::clients::ClientsConfig;
-use runner::hub::{Events, Hub};
+use runner::hub::Hub;
+use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::session::Session;
 use runner::tools::Toolbox;
@@ -92,8 +93,7 @@ fn init_heap() {
 
 async fn start_hub() -> anyhow::Result<&'static Hub> {
     let session = Session::load(Box::new(MemoryStore::default())).await?;
-    let events = leak(Events::new(EVENT_BACKLOG));
-    Ok(leak(Hub::new(session, events)))
+    Ok(Hub::start(session, EVENT_BACKLOG))
 }
 
 fn serve_clients(
@@ -117,14 +117,12 @@ fn build_agent(
     tools: Toolbox,
 ) -> Agent {
     let http = EspHttp::new(stack, leak(TcpState::new()), secrets.ca_certificate);
-    let max_steps = config.agent.max_steps_per_turn;
     let transport = Transport::new(
         Box::new(http),
         Box::new(ApiKey(secrets.api_key)),
         Box::new(EmbassyTimer),
     );
-    let model = runner::providers::build_model(config.agent, transport);
-    Agent::new(hub, model, tools, max_steps)
+    Agent::from_config(hub, config.agent, transport, tools)
 }
 
 fn device_tools(
@@ -139,11 +137,6 @@ fn device_tools(
         Box::new(SniffTool::new(sniffer)),
         Box::new(StatusTool::new(chip)),
     ])
-}
-
-// Everything the firmware builds lives until the chip resets, so it is never freed.
-fn leak<T>(value: T) -> &'static T {
-    Box::leak(Box::new(value))
 }
 
 // A panic has already been printed with its backtrace; restarting gets the device serving again.

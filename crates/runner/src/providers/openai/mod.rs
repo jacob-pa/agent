@@ -1,17 +1,17 @@
 mod accumulator;
 mod request;
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use serde_json::Value;
+
+use super::api_model::{Api, ApiModel};
 use super::{CredentialSources, Profile};
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
-use crate::model::{EventSink, Model, Response};
 use crate::platform::credentials::Credential;
-use crate::transport::{ApiRequest, Transport};
 use accumulator::Accumulator;
 
 pub const PROFILE: Profile = Profile {
@@ -22,51 +22,32 @@ pub const PROFILE: Profile = Profile {
         bearer_token_variable: None,
     },
     ca_certificate_variable: "OPENAI_CA_CERT",
-    build_model: |config, transport| Box::new(OpenAi::new(transport, config)),
+    build_model: ApiModel::<OpenAi>::boxed,
 };
 
 // Speaks the Chat Completions API, which OpenAI and most compatible servers (vLLM, Ollama,
 // OpenRouter, LiteLLM) all offer.
-pub struct OpenAi {
-    transport: Transport,
-    config: AgentConfig,
-}
+pub struct OpenAi;
 
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-impl Model for OpenAi {
-    async fn stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSpec],
-        events: &dyn EventSink,
-    ) -> anyhow::Result<Response> {
-        let request = ApiRequest {
-            url: self.url(),
-            headers: Vec::new(),
-            auth_header,
-            body: request::body(&self.config, messages, tools),
-        };
-        self.transport.stream::<Accumulator>(&request, events).await
-    }
-}
+impl Api for OpenAi {
+    type Decoder = Accumulator;
 
-impl OpenAi {
-    pub fn new(transport: Transport, config: AgentConfig) -> Self {
-        Self { transport, config }
+    fn path(_config: &AgentConfig) -> String {
+        "/chat/completions".into()
     }
 
-    fn url(&self) -> String {
-        format!(
-            "{}/chat/completions",
-            self.config.api_base().trim_end_matches('/')
-        )
+    fn headers(_config: &AgentConfig) -> Vec<(String, String)> {
+        Vec::new()
     }
-}
 
-fn auth_header(credential: Credential) -> (String, String) {
-    let (Credential::ApiKey(secret) | Credential::Bearer(secret)) = credential;
-    ("authorization".into(), format!("Bearer {secret}"))
+    fn auth_header(credential: Credential) -> (String, String) {
+        let (Credential::ApiKey(secret) | Credential::Bearer(secret)) = credential;
+        ("authorization".into(), format!("Bearer {secret}"))
+    }
+
+    fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+        request::body(config, messages, tools)
+    }
 }
 
 #[cfg(test)]
@@ -77,8 +58,8 @@ mod tests {
     use super::*;
     use crate::config::test_agent_config;
     use crate::conversation::Content;
-    use crate::model::StopReason;
     use crate::model::StreamEvent;
+    use crate::model::{Model, StopReason};
     use crate::providers::Provider;
     use crate::transport::testing::{RecordingSink, ScriptedHttp, sse, streaming, transport};
 
@@ -102,7 +83,7 @@ mod tests {
     #[tokio::test]
     async fn streams_a_reply_from_chat_completions() {
         let http = ScriptedHttp::replying([streaming(&hello_stream())]);
-        let model = OpenAi::new(transport(&http), config());
+        let model = ApiModel::<OpenAi>::new(transport(&http), config());
         let sink = RecordingSink::default();
         let response = model
             .stream(&[Message::user_text("hi")], &[], &sink)
@@ -116,7 +97,7 @@ mod tests {
     #[tokio::test]
     async fn posts_to_chat_completions_with_a_bearer_key() {
         let http = ScriptedHttp::replying([streaming(&hello_stream())]);
-        let model = OpenAi::new(transport(&http), config());
+        let model = ApiModel::<OpenAi>::new(transport(&http), config());
         model
             .stream(&[Message::user_text("hi")], &[], &RecordingSink::default())
             .await
@@ -136,7 +117,7 @@ mod tests {
     #[test]
     fn bearer_token_is_sent_the_same_way() {
         assert_eq!(
-            auth_header(Credential::Bearer("t".into())),
+            OpenAi::auth_header(Credential::Bearer("t".into())),
             ("authorization".into(), "Bearer t".into())
         );
     }

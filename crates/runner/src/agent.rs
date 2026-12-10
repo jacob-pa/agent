@@ -2,13 +2,16 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 use anyhow::anyhow;
 
+use crate::config::AgentConfig;
 use crate::conversation::{Content, Message, ToolCall, ToolResult};
 use crate::hub::{Hub, Work};
 use crate::model::{Model, Response, StopReason};
 use crate::tools::Toolbox;
+use crate::transport::Transport;
 
 pub struct Agent {
     hub: &'static Hub,
@@ -17,18 +20,7 @@ pub struct Agent {
     max_steps: u32,
 }
 
-#[derive(Debug, PartialEq)]
-enum Step {
-    Continue,
-    Stop,
-}
-
-#[derive(Debug, PartialEq)]
-enum Action {
-    RunTools(Vec<ToolCall>),
-    ResumePausedTurn,
-    Stop,
-}
+type Step = ControlFlow<()>;
 
 impl Agent {
     pub fn new(hub: &'static Hub, model: Box<dyn Model>, tools: Toolbox, max_steps: u32) -> Self {
@@ -38,6 +30,17 @@ impl Agent {
             tools,
             max_steps,
         }
+    }
+
+    pub fn from_config(
+        hub: &'static Hub,
+        config: AgentConfig,
+        transport: Transport,
+        tools: Toolbox,
+    ) -> Self {
+        let max_steps = config.max_steps_per_turn;
+        let model = crate::providers::build_model(config, transport);
+        Self::new(hub, model, tools, max_steps)
     }
 
     pub async fn run(&self) {
@@ -59,7 +62,7 @@ impl Agent {
 
     async fn run_steps(&self) -> anyhow::Result<()> {
         for _ in 0..self.max_steps {
-            if self.step().await? == Step::Stop {
+            if self.step().await?.is_break() {
                 return Ok(());
             }
         }
@@ -78,7 +81,7 @@ impl Agent {
         let response = self.call_model().await?;
         if let Some(StopReason::Refusal { category }) = &response.stop_reason {
             self.announce_discarded_refusal(category.as_deref()).await;
-            return Ok(Step::Stop);
+            return Ok(ControlFlow::Break(()));
         }
         self.handle_response(response).await
     }
@@ -90,16 +93,18 @@ impl Agent {
     }
 
     async fn handle_response(&self, response: Response) -> anyhow::Result<Step> {
-        let action = next_action(&response);
+        let calls = calls_to_run(&response);
         self.hub
             .lock()
             .await
-            .commit_assistant_output(content_to_keep(response.content, &action))
+            .commit_assistant_output(content_to_keep(response.content, &calls))
             .await?;
-        Ok(match action {
-            Action::RunTools(calls) => self.run_tools(&calls).await?,
-            Action::ResumePausedTurn => Step::Continue,
-            Action::Stop => Step::Stop,
+        if !calls.is_empty() {
+            return self.run_tools(&calls).await;
+        }
+        Ok(match response.stop_reason {
+            Some(StopReason::PauseTurn) => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(()),
         })
     }
 
@@ -109,7 +114,7 @@ impl Agent {
             results.push(Content::ToolResult(self.tool_result(call).await));
         }
         self.hub.lock().await.commit(Message::user(results)).await?;
-        Ok(Step::Continue)
+        Ok(ControlFlow::Continue(()))
     }
 
     async fn tool_result(&self, call: &ToolCall) -> ToolResult {
@@ -142,19 +147,10 @@ impl Agent {
     }
 }
 
-fn next_action(response: &Response) -> Action {
+fn calls_to_run(response: &Response) -> Vec<ToolCall> {
     match response.stop_reason {
-        Some(StopReason::ToolUse) => run_tools_or_stop(tool_calls(&response.content)),
-        Some(StopReason::PauseTurn) => Action::ResumePausedTurn,
-        _ => Action::Stop,
-    }
-}
-
-fn run_tools_or_stop(calls: Vec<ToolCall>) -> Action {
-    if calls.is_empty() {
-        Action::Stop
-    } else {
-        Action::RunTools(calls)
+        Some(StopReason::ToolUse) => tool_calls(&response.content),
+        _ => Vec::new(),
     }
 }
 
@@ -169,10 +165,11 @@ fn tool_calls(content: &[Content]) -> Vec<ToolCall> {
 }
 
 // A tool call that is never run would leave the session without its result, which APIs reject.
-fn content_to_keep(content: Vec<Content>, action: &Action) -> Vec<Content> {
-    match action {
-        Action::RunTools(_) => content,
-        Action::ResumePausedTurn | Action::Stop => without_tool_calls(content),
+fn content_to_keep(content: Vec<Content>, calls: &[ToolCall]) -> Vec<Content> {
+    if calls.is_empty() {
+        without_tool_calls(content)
+    } else {
+        content
     }
 }
 
@@ -190,18 +187,25 @@ mod tests {
 
     use super::*;
     use crate::broadcast::Receiver;
+    use crate::config::test_agent_config;
     use crate::conversation::{ToolSpec, parse_tool_input};
-    use crate::hub::{Event, drain, test_hub};
+    use crate::hub::{drain, test_hub};
     use crate::model::{EventSink, ModelSpy, StreamEvent};
     use crate::platform::store::StoreSpy;
     use crate::tools::{Tool, ToolSpy};
+    use crate::transport::testing::{ScriptedHttp, streaming, transport};
+
+    const PAUSE_TURN_STREAM: &str = concat!(
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
 
     struct Harness {
         agent: Agent,
         model: ModelSpy,
         tools: ToolSpy,
         store: StoreSpy,
-        events: Receiver<'static, Event>,
+        events: Receiver<'static, ServerMsg>,
     }
 
     fn echo_spec() -> ToolSpec {
@@ -644,18 +648,40 @@ mod tests {
         assert_eq!(drain(&mut harness.events), []);
     }
 
-    #[test]
-    fn tool_use_without_tool_calls_stops() {
-        let response = Response {
-            stop_reason: Some(StopReason::ToolUse),
-            ..Response::default()
-        };
-        assert_eq!(next_action(&response), Action::Stop);
+    #[tokio::test]
+    async fn tool_use_without_tool_calls_stops() {
+        let harness = harness().await;
+        harness
+            .model
+            .stream
+            .returns
+            .set([reply(StopReason::ToolUse, vec![text("hi")])]);
+        harness.agent.run_turn().await;
+        assert_eq!(harness.model.stream.arguments.len(), 1);
     }
 
-    #[test]
-    fn missing_stop_reason_stops() {
-        assert_eq!(next_action(&Response::default()), Action::Stop);
+    #[tokio::test]
+    async fn missing_stop_reason_stops() {
+        let harness = harness().await;
+        harness.model.stream.returns.set([Ok(Response::default())]);
+        harness.agent.run_turn().await;
+        assert_eq!(harness.model.stream.arguments.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn from_config_calls_the_configured_model_and_step_limit() {
+        let (hub, store) = test_hub(vec![Message::user_text("hi")]);
+        store.append.returns.set_fn(|_| Ok(()));
+        let http = ScriptedHttp::replying([streaming(PAUSE_TURN_STREAM)]);
+        let config = AgentConfig {
+            max_steps_per_turn: 1,
+            ..test_agent_config()
+        };
+        let agent = Agent::from_config(hub, config, transport(&http), Toolbox::default());
+        agent.run_turn().await;
+        let requests = http.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].url, "https://api.test/v1/messages");
     }
 
     #[test]
@@ -664,7 +690,7 @@ mod tests {
             stop_reason: Some(StopReason::Other("safety".into())),
             content: vec![tool_call("t", json!({}))],
         };
-        assert_eq!(next_action(&response), Action::Stop);
+        assert!(calls_to_run(&response).is_empty());
     }
 
     #[test]
@@ -678,8 +704,8 @@ mod tests {
             ],
         };
         assert_eq!(
-            next_action(&response),
-            Action::RunTools(vec![call("a", json!({})), call("b", json!({}))])
+            calls_to_run(&response),
+            [call("a", json!({})), call("b", json!({}))]
         );
     }
 }

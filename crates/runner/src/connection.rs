@@ -9,7 +9,7 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use ui_protocol::{ClientMsgRef, ServerMsg};
 
 use crate::broadcast::{Lagged, Receiver};
-use crate::hub::{Connected, Event, Hub};
+use crate::hub::{Connected, Hub};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
@@ -74,10 +74,10 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
         }
     }
 
-    async fn on_event(&mut self, event: Result<Event, Lagged>) -> anyhow::Result<Flow> {
+    async fn on_event(&mut self, event: Result<ServerMsg, Lagged>) -> anyhow::Result<Flow> {
         match event {
-            Ok(Event::Server(message)) => self.send(message).await.map(|()| Flow::Continue),
-            Ok(Event::ClientReplaced) => self.on_replaced().await,
+            Ok(ServerMsg::Replaced) => self.on_replaced().await,
+            Ok(message) => self.send(message).await.map(|()| Flow::Continue),
             Err(Lagged) => {
                 log::warn!("client fell behind; resending history");
                 Ok(Flow::Resync)
@@ -92,7 +92,7 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
 
     async fn resync(
         &mut self,
-        events: &mut Receiver<'static, Event>,
+        events: &mut Receiver<'static, ServerMsg>,
         client_id: u64,
     ) -> anyhow::Result<Flow> {
         let resynced = self.hub.lock().await.resync(client_id);

@@ -1,17 +1,17 @@
 mod accumulator;
 mod request;
 
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use serde_json::Value;
+
+use super::api_model::{Api, ApiModel};
 use super::{CredentialSources, Profile};
 use crate::config::AgentConfig;
 use crate::conversation::{Message, ToolSpec};
-use crate::model::{EventSink, Model, Response};
 use crate::platform::credentials::Credential;
-use crate::transport::{ApiRequest, Transport};
 use accumulator::Accumulator;
 
 pub const PROFILE: Profile = Profile {
@@ -22,51 +22,31 @@ pub const PROFILE: Profile = Profile {
         bearer_token_variable: None,
     },
     ca_certificate_variable: "GEMINI_CA_CERT",
-    build_model: |config, transport| Box::new(Gemini::new(transport, config)),
+    build_model: ApiModel::<Gemini>::boxed,
 };
 
-pub struct Gemini {
-    transport: Transport,
-    config: AgentConfig,
-}
+pub struct Gemini;
 
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-impl Model for Gemini {
-    async fn stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSpec],
-        events: &dyn EventSink,
-    ) -> anyhow::Result<Response> {
-        let request = ApiRequest {
-            url: self.url(),
-            headers: Vec::new(),
-            auth_header,
-            body: request::body(&self.config, messages, tools),
-        };
-        self.transport.stream::<Accumulator>(&request, events).await
-    }
-}
+impl Api for Gemini {
+    type Decoder = Accumulator;
 
-impl Gemini {
-    pub fn new(transport: Transport, config: AgentConfig) -> Self {
-        Self { transport, config }
+    fn path(config: &AgentConfig) -> String {
+        format!("/models/{}:streamGenerateContent?alt=sse", config.model)
     }
 
-    fn url(&self) -> String {
-        format!(
-            "{}/models/{}:streamGenerateContent?alt=sse",
-            self.config.api_base().trim_end_matches('/'),
-            self.config.model
-        )
+    fn headers(_config: &AgentConfig) -> Vec<(String, String)> {
+        Vec::new()
     }
-}
 
-fn auth_header(credential: Credential) -> (String, String) {
-    match credential {
-        Credential::ApiKey(key) => ("x-goog-api-key".into(), key),
-        Credential::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
+    fn auth_header(credential: Credential) -> (String, String) {
+        match credential {
+            Credential::ApiKey(key) => ("x-goog-api-key".into(), key),
+            Credential::Bearer(token) => ("authorization".into(), format!("Bearer {token}")),
+        }
+    }
+
+    fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+        request::body(config, messages, tools)
     }
 }
 
@@ -78,8 +58,8 @@ mod tests {
     use super::*;
     use crate::config::test_agent_config;
     use crate::conversation::Content;
-    use crate::model::StopReason;
     use crate::model::StreamEvent;
+    use crate::model::{Model, StopReason};
     use crate::providers::Provider;
     use crate::transport::testing::{RecordingSink, ScriptedHttp, sse, streaming, transport};
 
@@ -102,7 +82,7 @@ mod tests {
     #[tokio::test]
     async fn streams_a_reply_until_the_server_closes_it() {
         let http = ScriptedHttp::replying([streaming(&hello_stream())]);
-        let model = Gemini::new(transport(&http), config());
+        let model = ApiModel::<Gemini>::new(transport(&http), config());
         let sink = RecordingSink::default();
         let response = model
             .stream(&[Message::user_text("hi")], &[], &sink)
@@ -116,7 +96,7 @@ mod tests {
     #[tokio::test]
     async fn posts_to_stream_generate_content_with_an_api_key_header() {
         let http = ScriptedHttp::replying([streaming(&hello_stream())]);
-        let model = Gemini::new(transport(&http), config());
+        let model = ApiModel::<Gemini>::new(transport(&http), config());
         model
             .stream(&[Message::user_text("hi")], &[], &RecordingSink::default())
             .await
@@ -136,7 +116,7 @@ mod tests {
     #[test]
     fn bearer_token_uses_the_authorization_header() {
         assert_eq!(
-            auth_header(Credential::Bearer("t".into())),
+            Gemini::auth_header(Credential::Bearer("t".into())),
             ("authorization".into(), "Bearer t".into())
         );
     }
