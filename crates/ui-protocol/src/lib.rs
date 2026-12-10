@@ -6,6 +6,7 @@ pub mod client;
 mod decode;
 mod encode;
 pub mod page_config;
+pub mod server;
 mod wire;
 
 use alloc::string::String;
@@ -73,6 +74,14 @@ impl From<ClientMsgRef<'_>> for ClientMsg {
     }
 }
 
+// Consecutive assistant messages (a reply, then the reply after its tool results) read as one entry.
+pub fn push_entry(entries: &mut Vec<Entry>, role: Role, blocks: Vec<Block>) {
+    match entries.last_mut() {
+        Some(last) if last.role == role && role == Role::Assistant => last.blocks.extend(blocks),
+        _ => entries.push(Entry { role, blocks }),
+    }
+}
+
 impl Block {
     pub fn text(text: impl Into<String>) -> Self {
         Self {
@@ -118,6 +127,44 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Role>(r#""user""#).unwrap(),
             Role::User
+        );
+    }
+
+    fn entry(role: Role, text: &str) -> Entry {
+        Entry {
+            role,
+            blocks: vec![Block::text(text)],
+        }
+    }
+
+    #[test]
+    fn consecutive_assistant_blocks_join_one_entry() {
+        let mut entries = vec![entry(Role::Assistant, "a")];
+        push_entry(&mut entries, Role::Assistant, vec![Block::text("b")]);
+        assert_eq!(
+            entries,
+            [Entry {
+                role: Role::Assistant,
+                blocks: vec![Block::text("a"), Block::text("b")]
+            }]
+        );
+    }
+
+    #[test]
+    fn consecutive_user_messages_stay_apart() {
+        let mut entries = vec![entry(Role::User, "a")];
+        push_entry(&mut entries, Role::User, vec![Block::text("b")]);
+        assert_eq!(entries, [entry(Role::User, "a"), entry(Role::User, "b")]);
+    }
+
+    #[test]
+    fn a_new_role_starts_a_new_entry() {
+        let mut entries = vec![];
+        push_entry(&mut entries, Role::User, vec![Block::text("q")]);
+        push_entry(&mut entries, Role::Assistant, vec![Block::text("a")]);
+        assert_eq!(
+            entries,
+            [entry(Role::User, "q"), entry(Role::Assistant, "a")]
         );
     }
 

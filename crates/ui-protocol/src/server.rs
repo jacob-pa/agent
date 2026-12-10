@@ -1,0 +1,296 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::{Display, Formatter};
+
+use crate::{Block, BlockKind, Entry, Role, ServerMsg};
+
+#[derive(Debug, Default)]
+pub struct Server {
+    streaming: Option<Vec<Block>>,
+    detached: bool,
+    current_client: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Busy,
+    Detached,
+}
+
+impl Server {
+    pub fn is_busy(&self) -> bool {
+        self.streaming.is_some()
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.detached
+    }
+
+    pub fn connect(&mut self) -> u64 {
+        self.current_client += 1;
+        self.current_client
+    }
+
+    pub fn is_current(&self, client: u64) -> bool {
+        client == self.current_client
+    }
+
+    // Checking is apart from starting so the runner can save the message in between, and start no turn it failed to save.
+    pub fn check_submit<'a>(&self, text: &'a str) -> Result<Option<&'a str>, Refusal> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if self.detached {
+            return Err(Refusal::Detached);
+        }
+        if self.is_busy() {
+            return Err(Refusal::Busy);
+        }
+        Ok(Some(text))
+    }
+
+    pub fn start_turn(&mut self, text: &str) -> ServerMsg {
+        self.streaming = Some(Vec::new());
+        ServerMsg::TurnStarted { text: text.into() }
+    }
+
+    pub fn block_started(&mut self, kind: BlockKind) -> ServerMsg {
+        if let Some(blocks) = &mut self.streaming {
+            blocks.push(Block::empty(kind));
+        }
+        ServerMsg::BlockStart { kind }
+    }
+
+    pub fn delta(&mut self, text: String) -> ServerMsg {
+        if let Some(block) = self.streaming.as_mut().and_then(|blocks| blocks.last_mut()) {
+            block.text.push_str(&text);
+        }
+        ServerMsg::Delta { text }
+    }
+
+    pub fn output_saved(&mut self) {
+        if let Some(blocks) = &mut self.streaming {
+            blocks.clear();
+        }
+    }
+
+    pub fn finish_turn(&mut self, stop_reason: Option<String>) -> ServerMsg {
+        self.streaming = None;
+        ServerMsg::TurnDone { stop_reason }
+    }
+
+    pub fn detach(&mut self) {
+        self.detached = true;
+    }
+
+    pub fn history(&self, mut saved: Vec<Entry>) -> ServerMsg {
+        if let Some(blocks) = self.streaming.as_ref().filter(|blocks| !blocks.is_empty()) {
+            crate::push_entry(&mut saved, Role::Assistant, blocks.clone());
+        }
+        ServerMsg::History {
+            entries: saved,
+            busy: self.is_busy(),
+        }
+    }
+}
+
+impl Display for Refusal {
+    fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "The agent is still working on the previous message.",
+            Self::Detached => "The runner is finishing its last turn and will then stop.",
+        })
+    }
+}
+
+impl core::error::Error for Refusal {}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+    use alloc::vec;
+
+    use super::*;
+
+    fn busy() -> Server {
+        let mut server = Server::default();
+        server.start_turn("go");
+        server
+    }
+
+    fn entry(role: Role, blocks: Vec<Block>) -> Entry {
+        Entry { role, blocks }
+    }
+
+    fn history(server: &Server, saved: Vec<Entry>) -> (Vec<Entry>, bool) {
+        let ServerMsg::History { entries, busy } = server.history(saved) else {
+            unreachable!("history always answers with History")
+        };
+        (entries, busy)
+    }
+
+    #[test]
+    fn starts_idle_and_attached() {
+        let server = Server::default();
+        assert!(!server.is_busy());
+        assert!(!server.is_detached());
+    }
+
+    #[test]
+    fn submissions_are_trimmed() {
+        assert_eq!(Server::default().check_submit("  hi \n"), Ok(Some("hi")));
+    }
+
+    #[test]
+    fn blank_submissions_are_ignored() {
+        assert_eq!(Server::default().check_submit(" \n"), Ok(None));
+        assert_eq!(busy().check_submit(" "), Ok(None));
+    }
+
+    #[test]
+    fn submissions_while_busy_are_refused() {
+        assert_eq!(busy().check_submit("again"), Err(Refusal::Busy));
+    }
+
+    #[test]
+    fn submissions_once_detached_are_refused() {
+        let mut server = busy();
+        server.detach();
+        assert!(server.is_detached());
+        assert_eq!(server.check_submit("late"), Err(Refusal::Detached));
+    }
+
+    #[test]
+    fn a_turn_runs_from_start_to_done() {
+        let mut server = Server::default();
+        let started = server.start_turn("hi");
+        assert_eq!(started, ServerMsg::TurnStarted { text: "hi".into() });
+        assert!(server.is_busy());
+        let done = server.finish_turn(Some("end_turn".into()));
+        assert_eq!(
+            done,
+            ServerMsg::TurnDone {
+                stop_reason: Some("end_turn".into())
+            }
+        );
+        assert!(!server.is_busy());
+    }
+
+    #[test]
+    fn streamed_output_is_announced() {
+        let mut server = busy();
+        assert_eq!(
+            server.block_started(BlockKind::Thinking),
+            ServerMsg::BlockStart {
+                kind: BlockKind::Thinking
+            }
+        );
+        assert_eq!(
+            server.delta("hm".into()),
+            ServerMsg::Delta { text: "hm".into() }
+        );
+    }
+
+    #[test]
+    fn history_of_an_idle_server_is_what_was_saved() {
+        let saved = vec![entry(Role::User, vec![Block::text("q")])];
+        assert_eq!(history(&Server::default(), saved.clone()), (saved, false));
+    }
+
+    #[test]
+    fn history_mid_turn_includes_the_streamed_output() {
+        let mut server = busy();
+        server.block_started(BlockKind::Thinking);
+        server.delta("hm".into());
+        server.block_started(BlockKind::Text);
+        server.delta("Hel".into());
+        server.delta("lo".into());
+        let (entries, busy) = history(&server, vec![entry(Role::User, vec![Block::text("go")])]);
+        assert!(busy);
+        let streamed = vec![
+            Block {
+                kind: BlockKind::Thinking,
+                text: "hm".into(),
+            },
+            Block::text("Hello"),
+        ];
+        assert_eq!(entries[1], entry(Role::Assistant, streamed));
+    }
+
+    #[test]
+    fn history_mid_turn_without_output_adds_no_entry() {
+        let saved = vec![entry(Role::User, vec![Block::text("go")])];
+        assert_eq!(history(&busy(), saved.clone()), (saved, true));
+    }
+
+    #[test]
+    fn saved_output_leaves_the_streamed_blocks() {
+        let mut server = busy();
+        server.block_started(BlockKind::Text);
+        server.delta("a".into());
+        server.output_saved();
+        assert!(server.is_busy());
+        let saved = vec![entry(Role::Assistant, vec![Block::text("a")])];
+        assert_eq!(history(&server, saved.clone()), (saved, true));
+    }
+
+    #[test]
+    fn output_streamed_after_a_save_joins_the_saved_reply() {
+        let mut server = busy();
+        server.output_saved();
+        server.block_started(BlockKind::Text);
+        server.delta("b".into());
+        let saved = vec![entry(Role::Assistant, vec![Block::text("a")])];
+        let (entries, _) = history(&server, saved);
+        assert_eq!(
+            entries,
+            [entry(
+                Role::Assistant,
+                vec![Block::text("a"), Block::text("b")]
+            )]
+        );
+    }
+
+    #[test]
+    fn output_outside_a_turn_is_announced_but_not_kept() {
+        let mut server = Server::default();
+        server.block_started(BlockKind::Text);
+        server.delta("x".into());
+        server.output_saved();
+        assert!(!server.is_busy());
+        assert_eq!(history(&server, vec![]), (vec![], false));
+    }
+
+    #[test]
+    fn a_delta_before_any_block_is_announced_but_not_kept() {
+        let mut server = busy();
+        assert_eq!(
+            server.delta("x".into()),
+            ServerMsg::Delta { text: "x".into() }
+        );
+        assert_eq!(history(&server, vec![]), (vec![], true));
+    }
+
+    #[test]
+    fn each_client_replaces_the_last() {
+        let mut server = Server::default();
+        let first = server.connect();
+        assert!(server.is_current(first));
+        let second = server.connect();
+        assert!(!server.is_current(first));
+        assert!(server.is_current(second));
+    }
+
+    #[test]
+    fn refusals_explain_themselves() {
+        assert_eq!(
+            Refusal::Busy.to_string(),
+            "The agent is still working on the previous message."
+        );
+        assert_eq!(
+            Refusal::Detached.to_string(),
+            "The runner is finishing its last turn and will then stop."
+        );
+    }
+}

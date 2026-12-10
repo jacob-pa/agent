@@ -6,7 +6,10 @@
 The runner holds the conversation and runs the agent loop; the chat client and web page only render what it sends. A client can reconnect or be replaced without losing anything, and the runner can live on a device without a screen.
 
 **The agent loop and the clients meet only at the `Hub` (`runner/src/hub.rs`).**
-It owns the session and the turn being streamed, wakes the agent when a message arrives, and broadcasts every change to the clients.
+It owns the session, wakes the agent when a message arrives, and broadcasts every change to the clients. The protocol's rules on the runner's side sit in a sans-io state machine, `ui_protocol::server::Server`, that the hub holds: whether a turn is running or the runner is detached, which client is current, which messages are refused, the blocks streamed so far (so a client joining mid-turn gets them in its `History`), and which `ServerMsg` each step produces. The hub adds only locking, saving and broadcasting. Checking a message and starting its turn are separate calls, so the hub can save the message in between and start no turn it failed to save. Per-connection relaying (`runner/src/connection.rs`) stays async and is shared by both runners, which only adapt their sockets to it.
+
+**The client and server state machines are tested together (`ui-protocol/tests/client_and_server.rs`).**
+A simulated world runs one `Server`, its saved session and several `Client`s, with messages in flight both ways, through a thousand seeded random walks of connects, reconnects, submissions, streaming, saves, lagging clients, refusals and detaching. After every step, each settled client must show exactly the server's `History` and agree with it on whether a turn is running, and every delta must land in a block of its own kind. The walk asserts how many settled checks it made, so it cannot quietly stop testing. Each machine's own unit tests still cover its branches; this catches the two drifting apart.
 
 **One client at a time; a new client replaces the old one.**
 A single-session agent has no need for several writers, and this stops two windows from talking over each other.

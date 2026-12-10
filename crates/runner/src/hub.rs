@@ -1,9 +1,8 @@
-use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 
 use crate::broadcast::{Broadcast, Receiver};
 use crate::conversation::{Content, Message};
@@ -12,7 +11,8 @@ use crate::session::Session;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
-use ui_protocol::{Block, Role, ServerMsg};
+use ui_protocol::ServerMsg;
+use ui_protocol::server::Server;
 
 pub const EVENT_BACKLOG: usize = 4096;
 
@@ -51,7 +51,7 @@ impl Hub {
     }
 
     pub async fn detach(&self) {
-        self.lock().await.detached = true;
+        self.lock().await.server.detach();
         self.wake_agent.signal(());
     }
 
@@ -96,9 +96,7 @@ pub enum TurnRequest {
 
 pub struct HubState {
     session: Session,
-    streaming: Option<Vec<Block>>,
-    current_client: u64,
-    detached: bool,
+    server: Server,
     events: &'static Events,
 }
 
@@ -106,9 +104,7 @@ impl HubState {
     fn new(session: Session, events: &'static Events) -> Self {
         Self {
             session,
-            streaming: None,
-            current_client: 0,
-            detached: false,
+            server: Server::default(),
             events,
         }
     }
@@ -118,12 +114,12 @@ impl HubState {
     }
 
     pub fn connect_client(&mut self) -> Connected {
-        self.current_client += 1;
+        let client_id = self.server.connect();
         self.events.send(Event::ClientReplaced);
         Connected {
             history: self.history(),
             events: self.events.subscribe(),
-            client_id: self.current_client,
+            client_id,
         }
     }
 
@@ -131,46 +127,36 @@ impl HubState {
         &self,
         client_id: u64,
     ) -> Result<(ServerMsg, Receiver<'static, Event>), Replaced> {
-        if client_id != self.current_client {
+        if !self.server.is_current(client_id) {
             return Err(Replaced);
         }
         Ok((self.history(), self.events.subscribe()))
     }
 
     pub async fn begin_turn(&mut self, text: &str) -> anyhow::Result<TurnRequest> {
-        let text = text.trim();
-        if text.is_empty() {
+        let Some(text) = self.server.check_submit(text)? else {
             return Ok(TurnRequest::IgnoredBlank);
-        }
-        if self.detached {
-            bail!("The runner is finishing its last turn and will then stop.");
-        }
-        if self.is_busy() {
-            bail!("The agent is still working on the previous message.");
-        }
+        };
         self.session
             .push_or_undo(Message::user_text(text))
             .await
             .context("saving session")?;
-        self.streaming = Some(Vec::new());
-        self.emit(ServerMsg::TurnStarted {
-            text: text.to_owned(),
-        });
+        let started = self.server.start_turn(text);
+        self.emit(started);
         Ok(TurnRequest::Started)
     }
 
     pub fn apply_stream_event(&mut self, event: StreamEvent) {
-        let blocks = self.streaming.get_or_insert_with(Vec::new);
         let message = match event {
-            StreamEvent::BlockStart(kind) => start_block(blocks, kind),
-            StreamEvent::Delta(text) => append_delta(blocks, text),
+            StreamEvent::BlockStart(kind) => self.server.block_started(kind),
+            StreamEvent::Delta(text) => self.server.delta(text),
             StreamEvent::Notice(text) => ServerMsg::Notice { text },
         };
         self.emit(message);
     }
 
     pub async fn commit_assistant_output(&mut self, content: Vec<Content>) -> anyhow::Result<()> {
-        self.streaming = Some(Vec::new());
+        self.server.output_saved();
         if content.is_empty() {
             return Ok(());
         }
@@ -182,10 +168,10 @@ impl HubState {
     }
 
     pub fn finish_turn(&mut self, stop_reason: Option<StopReason>) {
-        self.streaming = None;
-        self.emit(ServerMsg::TurnDone {
-            stop_reason: stop_reason.as_ref().map(StopReason::name),
-        });
+        let done = self
+            .server
+            .finish_turn(stop_reason.as_ref().map(StopReason::name));
+        self.emit(done);
     }
 
     pub fn report_error(&self, message: String) {
@@ -198,45 +184,22 @@ impl HubState {
 
     // Only the agent asks, and only between turns, so a busy hub means a turn is waiting to run.
     fn pending_work(&self) -> Option<Work> {
-        if self.is_busy() {
+        if self.server.is_busy() {
             Some(Work::Turn)
-        } else if self.detached {
+        } else if self.server.is_detached() {
             Some(Work::Stop)
         } else {
             None
         }
     }
 
-    fn is_busy(&self) -> bool {
-        self.streaming.is_some()
-    }
-
     fn history(&self) -> ServerMsg {
-        let mut entries = self.session.entries();
-        if let Some(blocks) = self.streaming.as_ref().filter(|blocks| !blocks.is_empty()) {
-            crate::transcript::push_entry(&mut entries, Role::Assistant, blocks.clone());
-        }
-        ServerMsg::History {
-            entries,
-            busy: self.is_busy(),
-        }
+        self.server.history(self.session.entries())
     }
 
     fn emit(&self, message: ServerMsg) {
         self.events.send(Event::Server(message));
     }
-}
-
-fn start_block(blocks: &mut Vec<Block>, kind: ui_protocol::BlockKind) -> ServerMsg {
-    blocks.push(Block::empty(kind));
-    ServerMsg::BlockStart { kind }
-}
-
-fn append_delta(blocks: &mut [Block], text: String) -> ServerMsg {
-    if let Some(block) = blocks.last_mut() {
-        block.text.push_str(&text);
-    }
-    ServerMsg::Delta { text }
 }
 
 #[cfg(test)]
@@ -260,7 +223,7 @@ pub fn drain(events: &mut Receiver<'static, Event>) -> Vec<ServerMsg> {
 mod tests {
     use std::time::Duration;
 
-    use ui_protocol::{BlockKind, Entry};
+    use ui_protocol::{Block, BlockKind, Entry, Role};
 
     use super::*;
     use crate::platform::store::StoreSpy;

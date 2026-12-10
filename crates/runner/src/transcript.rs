@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use ui_protocol::{Block, BlockKind, Entry, Role};
+use ui_protocol::{Block, BlockKind, Entry};
 
 use crate::conversation::{Content, Message};
 
@@ -9,17 +9,10 @@ pub fn entries(messages: &[Message]) -> Vec<Entry> {
     for message in messages {
         let blocks = visible_blocks(&message.content);
         if !blocks.is_empty() {
-            push_entry(&mut entries, message.role, blocks);
+            ui_protocol::push_entry(&mut entries, message.role, blocks);
         }
     }
     entries
-}
-
-pub fn push_entry(entries: &mut Vec<Entry>, role: Role, blocks: Vec<Block>) {
-    match entries.last_mut() {
-        Some(last) if last.role == role && role == Role::Assistant => last.blocks.extend(blocks),
-        _ => entries.push(Entry { role, blocks }),
-    }
 }
 
 fn visible_blocks(content: &[Content]) -> Vec<Block> {
@@ -43,6 +36,7 @@ mod tests {
     use alloc::vec;
 
     use serde_json::json;
+    use ui_protocol::Role;
 
     use super::*;
     use crate::conversation::{ToolCall, ToolResult};
@@ -159,25 +153,5 @@ mod tests {
             entries.iter().map(|e| e.role).collect::<Vec<_>>(),
             [Role::User, Role::Assistant]
         );
-    }
-
-    #[test]
-    fn push_entry_starts_new_entry_for_new_role() {
-        let mut entries = vec![Entry {
-            role: Role::User,
-            blocks: vec![],
-        }];
-        push_entry(&mut entries, Role::Assistant, vec![Block::text("a")]);
-        assert_eq!(entries.len(), 2);
-    }
-
-    #[test]
-    fn push_entry_extends_same_role() {
-        let mut entries = vec![Entry {
-            role: Role::Assistant,
-            blocks: vec![Block::text("a")],
-        }];
-        push_entry(&mut entries, Role::Assistant, vec![Block::text("b")]);
-        assert_eq!(entries[0].blocks.len(), 2);
     }
 }
