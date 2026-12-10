@@ -35,6 +35,10 @@ impl Server {
         !self.queue.is_empty()
     }
 
+    pub fn has_user_message_queued(&self) -> bool {
+        self.queue.iter().any(Incoming::is_from_user)
+    }
+
     pub fn is_detached(&self) -> bool {
         self.detached
     }
@@ -189,6 +193,15 @@ mod tests {
             ServerMsg::Queued(reply.clone())
         );
         assert_eq!(server.take_queued().unwrap().0, reply);
+    }
+
+    #[test]
+    fn only_a_message_from_the_user_counts_as_a_user_message_queued() {
+        let mut server = Server::default();
+        server.queue(Incoming::from_peer("helper", "done"));
+        assert!(!server.has_user_message_queued());
+        server.queue(Incoming::user("stop"));
+        assert!(server.has_user_message_queued());
     }
 
     #[test]

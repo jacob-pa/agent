@@ -122,6 +122,10 @@ impl Incoming {
             from: from.into(),
         }
     }
+
+    pub fn is_from_user(&self) -> bool {
+        self.from.is_empty()
+    }
 }
 
 impl Block {

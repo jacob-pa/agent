@@ -1,3 +1,5 @@
+pub mod wait_for_agents;
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;

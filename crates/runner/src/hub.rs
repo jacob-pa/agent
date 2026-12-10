@@ -86,6 +86,16 @@ impl Hub {
         self.wake_agent.signal(());
     }
 
+    // Ends early when the user sends a message, so a waiting agent can be steered rather than left to its peers' deadlines.
+    pub async fn wait_for_answers(&self, peers: &[String]) -> Waited {
+        loop {
+            if let Some(waited) = self.lock().await.waited(peers) {
+                return waited;
+            }
+            self.wake_agent.wait().await;
+        }
+    }
+
     pub async fn next_work(&self) -> Work {
         loop {
             if let Some(work) = self.lock().await.pending_work() {
@@ -108,6 +118,12 @@ pub struct Connected {
     pub history: ServerMsg,
     pub events: Receiver<'static, ServerMsg>,
     pub client_id: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Waited {
+    Answered,
+    Interrupted { outstanding: Vec<String> },
 }
 
 #[derive(Debug, PartialEq)]
@@ -192,6 +208,22 @@ impl HubState {
         self.delegations.is_asked(peer)
     }
 
+    pub fn outstanding_among(&self, peers: &[String]) -> Vec<String> {
+        let asked = peers.iter().filter(|peer| self.is_delegated(peer));
+        asked.cloned().collect()
+    }
+
+    fn waited(&self, peers: &[String]) -> Option<Waited> {
+        let outstanding = self.outstanding_among(peers);
+        if outstanding.is_empty() {
+            Some(Waited::Answered)
+        } else if self.server.has_user_message_queued() {
+            Some(Waited::Interrupted { outstanding })
+        } else {
+            None
+        }
+    }
+
     async fn reset(&mut self) -> anyhow::Result<()> {
         self.server.check_reset()?;
         self.session.clear().await.context("clearing session")?;
@@ -273,7 +305,7 @@ impl HubState {
 }
 
 fn message_for(incoming: Incoming) -> Message {
-    if incoming.from.is_empty() {
+    if incoming.is_from_user() {
         Message::user_text(incoming.text)
     } else {
         Message::from_peer(incoming.from, incoming.text)
@@ -521,6 +553,55 @@ mod tests {
         );
         let inserted = ServerMsg::Inserted(Incoming::from_peer("helper", text));
         assert_eq!(drain(&mut events), [reply(text), inserted]);
+    }
+
+    fn names(peers: &[&str]) -> Vec<String> {
+        peers.iter().map(|&peer| peer.into()).collect()
+    }
+
+    async fn wait_soon(hub: &'static Hub, peers: &[&str]) -> Option<Waited> {
+        let peers = names(peers);
+        tokio::time::timeout(Duration::from_millis(10), hub.wait_for_answers(&peers))
+            .await
+            .ok()
+    }
+
+    #[tokio::test]
+    async fn only_peers_still_asked_are_outstanding() {
+        let (hub, _) = delegated_hub().await;
+        let outstanding = hub
+            .lock()
+            .await
+            .outstanding_among(&names(&["other", "helper"]));
+        assert_eq!(outstanding, ["helper"]);
+    }
+
+    #[tokio::test]
+    async fn waiting_for_peers_not_asked_ends_at_once() {
+        let (hub, _) = delegated_hub().await;
+        assert_eq!(wait_soon(hub, &["other"]).await, Some(Waited::Answered));
+    }
+
+    #[tokio::test]
+    async fn waiting_ends_when_the_peer_answers_and_not_before() {
+        let (hub, _) = delegated_hub().await;
+        assert_eq!(wait_soon(hub, &["helper"]).await, None);
+        let peers = names(&["helper"]);
+        let waiting = tokio::spawn(async move { hub.wait_for_answers(&peers).await });
+        tokio::task::yield_now().await;
+        hub.peer_expired("helper").await;
+        assert_eq!(waiting.await.unwrap(), Waited::Answered);
+    }
+
+    #[tokio::test]
+    async fn a_message_from_the_user_interrupts_the_wait() {
+        let (hub, _) = delegated_hub().await;
+        hub.submit("go").await.unwrap();
+        hub.submit("stop").await.unwrap();
+        let interrupted = Waited::Interrupted {
+            outstanding: names(&["helper"]),
+        };
+        assert_eq!(wait_soon(hub, &["helper"]).await, Some(interrupted));
     }
 
     #[tokio::test]
