@@ -1,5 +1,5 @@
 use futures_util::{Sink, SinkExt, Stream};
-use protocol::{ClientMsg, ServerMsg};
+use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn send_and_detach<S, I>(mut outbox: S, inbox: &mut I, text: &str) -> anyhow::Result<()>
 where

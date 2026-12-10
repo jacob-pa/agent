@@ -2,7 +2,7 @@ use std::io::Write;
 
 use anyhow::{Context, bail};
 use futures_util::{Sink, Stream};
-use protocol::{BlockKind, ClientMsg, ServerMsg};
+use ui_protocol::{BlockKind, ClientMsg, ServerMsg};
 
 pub struct Output<R, N> {
     pub reply: R,

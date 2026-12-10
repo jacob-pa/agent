@@ -1,6 +1,6 @@
 use anyhow::{Context, bail};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use protocol::{ClientMsg, ServerMsg};
+use ui_protocol::{ClientMsg, ServerMsg};
 
 pub fn non_blank(text: &str) -> anyhow::Result<&str> {
     let text = text.trim();
@@ -60,7 +60,7 @@ where
 
 #[cfg(test)]
 pub mod fixtures {
-    use protocol::ServerMsg;
+    use ui_protocol::ServerMsg;
 
     pub type Inbox = futures_util::stream::Iter<std::vec::IntoIter<anyhow::Result<ServerMsg>>>;
 

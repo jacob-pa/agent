@@ -1,6 +1,6 @@
 use alloc::vec::Vec;
 
-use protocol::{Block, BlockKind, Entry, Role};
+use ui_protocol::{Block, BlockKind, Entry, Role};
 
 use crate::conversation::{Content, Message};
 

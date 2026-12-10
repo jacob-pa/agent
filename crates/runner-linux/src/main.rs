@@ -191,8 +191,8 @@ mod tests {
     use platform::credentials::EnvironmentSpy;
 
     use crate::log_capture::Logs;
-    use protocol::{ClientMsg, ServerMsg};
     use tokio_tungstenite::tungstenite::Message;
+    use ui_protocol::{ClientMsg, ServerMsg};
 
     const CONFIG: &str = r#"
         [agent]

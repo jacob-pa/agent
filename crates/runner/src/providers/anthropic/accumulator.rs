@@ -4,8 +4,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use anyhow::{Context, bail, ensure};
-use protocol::BlockKind;
 use serde_json::{Map, Value, json};
+use ui_protocol::BlockKind;
 
 use crate::conversation::parse_tool_input;
 use crate::model::{Response, StreamEvent};

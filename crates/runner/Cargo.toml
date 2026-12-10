@@ -15,9 +15,9 @@ embassy-futures = "0.1.2"
 embassy-sync = "0.9.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 log = "0.4.35"
-protocol = { version = "0.1.0", path = "../protocol" }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
+ui-protocol = { version = "0.1.0", path = "../ui-protocol" }
 
 [dev-dependencies]
 autospy = "1.6.1"

@@ -10,4 +10,4 @@
     clippy::module_inception
 )]
 
-include!(concat!(env!("OUT_DIR"), "/protocol.mod.rs"));
+include!(concat!(env!("OUT_DIR"), "/ui_protocol.mod.rs"));

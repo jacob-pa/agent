@@ -1486,19 +1486,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "protocol"
-version = "0.1.0"
-dependencies = [
- "buffa",
- "buffa-build",
- "bytes",
- "once_cell",
- "protox",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "protox"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1752,10 +1739,10 @@ dependencies = [
  "futures-sink",
  "futures-util",
  "log",
- "protocol",
  "serde",
  "serde_json",
  "tokio",
+ "ui-protocol",
 ]
 
 [[package]]
@@ -1768,7 +1755,6 @@ dependencies = [
  "axum",
  "critical-section",
  "futures-util",
- "protocol",
  "reqwest",
  "runner",
  "serde",
@@ -1779,6 +1765,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "ui-protocol",
 ]
 
 [[package]]
@@ -2531,10 +2518,10 @@ dependencies = [
  "anyhow",
  "autospy",
  "futures-util",
- "protocol",
  "serde",
  "serde_json",
  "tokio",
+ "ui-protocol",
 ]
 
 [[package]]
@@ -2545,7 +2532,6 @@ dependencies = [
  "axum",
  "clap",
  "futures-util",
- "protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -2557,6 +2543,20 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ui",
+ "ui-protocol",
+]
+
+[[package]]
+name = "ui-protocol"
+version = "0.1.0"
+dependencies = [
+ "buffa",
+ "buffa-build",
+ "bytes",
+ "once_cell",
+ "protox",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2564,8 +2564,8 @@ name = "ui-web"
 version = "0.1.0"
 dependencies = [
  "js-sys",
- "protocol",
  "ui",
+ "ui-protocol",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

@@ -313,7 +313,7 @@ mod tests {
     }
 
     const CARGO_MESSAGES: &str = concat!(
-        r#"{"reason":"compiler-artifact","target":{"name":"protocol","kind":["lib"]},"executable":null}"#,
+        r#"{"reason":"compiler-artifact","target":{"name":"ui_protocol","kind":["lib"]},"executable":null}"#,
         "\n",
         r#"{"reason":"compiler-artifact","target":{"name":"runner","kind":["bin"]},"executable":"/t/runner"}"#,
         "\n",
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn missing_executable_is_an_error() {
         assert!(built_executable(CARGO_MESSAGES, "ui").is_err());
-        assert!(built_executable(CARGO_MESSAGES, "protocol").is_err());
+        assert!(built_executable(CARGO_MESSAGES, "ui_protocol").is_err());
     }
 
     #[test]

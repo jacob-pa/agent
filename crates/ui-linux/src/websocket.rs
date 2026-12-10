@@ -2,8 +2,8 @@ use std::future::ready;
 
 use anyhow::Context;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use protocol::{ClientMsg, ServerMsg};
 use tokio_tungstenite::tungstenite::Message;
+use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn connect(
     runner_url: &str,

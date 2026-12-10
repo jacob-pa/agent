@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package protocol;
+package ui_protocol;
 
 message ClientMsg {
   oneof kind {

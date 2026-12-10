@@ -1,11 +1,10 @@
 use std::path::{Path, PathBuf};
 
-const PROTO_DIR: &str = "proto";
-const PROTO_FILE: &str = "protocol.proto";
+const SCHEMA: &str = "messages.proto";
 
 fn main() {
-    println!("cargo::rerun-if-changed={PROTO_DIR}/{PROTO_FILE}");
-    let descriptors = out_dir().join("protocol.bin");
+    println!("cargo::rerun-if-changed={SCHEMA}");
+    let descriptors = out_dir().join("messages.bin");
     std::fs::write(&descriptors, compile_descriptors()).expect("writing the descriptor set");
     generate_bindings(&descriptors);
 }
@@ -15,9 +14,9 @@ fn out_dir() -> PathBuf {
 }
 
 fn compile_descriptors() -> Vec<u8> {
-    protox::Compiler::new([PROTO_DIR])
+    protox::Compiler::new(["."])
         .and_then(|mut compiler| {
-            compiler.include_imports(true).open_file(PROTO_FILE)?;
+            compiler.include_imports(true).open_file(SCHEMA)?;
             Ok(compiler.encode_file_descriptor_set())
         })
         .expect("compiling the protocol schema")
@@ -26,7 +25,7 @@ fn compile_descriptors() -> Vec<u8> {
 fn generate_bindings(descriptors: &Path) {
     buffa_build::Config::new()
         .descriptor_set(descriptors)
-        .files(&[PROTO_FILE])
+        .files(&[SCHEMA])
         .unbox_oneof()
         .preserve_unknown_fields(false)
         .compile()

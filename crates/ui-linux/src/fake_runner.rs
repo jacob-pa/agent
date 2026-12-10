@@ -1,9 +1,9 @@
 use futures_util::{SinkExt, StreamExt};
-use protocol::{ClientMsg, ClientMsgRef, ServerMsg};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use ui_protocol::{ClientMsg, ClientMsgRef, ServerMsg};
 
 pub type Answer = fn(&ClientMsg) -> Vec<ServerMsg>;
 
@@ -44,7 +44,7 @@ pub fn echo(message: &ClientMsg) -> Vec<ServerMsg> {
     vec![
         ServerMsg::TurnStarted { text: text.clone() },
         ServerMsg::BlockStart {
-            kind: protocol::BlockKind::Text,
+            kind: ui_protocol::BlockKind::Text,
         },
         ServerMsg::Delta {
             text: format!("echo: {text}"),

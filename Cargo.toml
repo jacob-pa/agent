@@ -1,5 +1,5 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/runner", "crates/runner-linux", "crates/ui", "crates/ui-linux", "crates/ui-web", "crates/e2e"]
+members = ["crates/ui-protocol", "crates/runner", "crates/runner-linux", "crates/ui", "crates/ui-linux", "crates/ui-web", "crates/e2e"]
 # `cargo build` / `cargo run` at the root skip the wasm client; trunk builds it.
-default-members = ["crates/protocol", "crates/runner", "crates/runner-linux", "crates/ui", "crates/ui-linux", "crates/e2e"]
+default-members = ["crates/ui-protocol", "crates/runner", "crates/runner-linux", "crates/ui", "crates/ui-linux", "crates/e2e"]

@@ -1,4 +1,4 @@
-use protocol::{Block, ClientMsg, DecodeError, Entry, Role, ServerMsg};
+use ui_protocol::{Block, ClientMsg, DecodeError, Entry, Role, ServerMsg};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NoteKind {
@@ -19,7 +19,7 @@ impl NoteKind {
 pub trait View {
     fn clear(&mut self);
     fn render_entry(&mut self, entry: &Entry);
-    fn begin_assistant_block(&mut self, kind: protocol::BlockKind);
+    fn begin_assistant_block(&mut self, kind: ui_protocol::BlockKind);
     fn append_to_current_block(&mut self, text: &str);
     fn end_current_entry(&mut self);
     fn resume_last_entry(&mut self);
@@ -138,7 +138,7 @@ pub fn is_submit_key(key: &str, shift: bool, composing: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use protocol::BlockKind;
+    use ui_protocol::BlockKind;
 
     use super::*;
 

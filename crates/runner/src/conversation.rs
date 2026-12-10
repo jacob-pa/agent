@@ -2,9 +2,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-pub use protocol::Role;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+pub use ui_protocol::Role;
 
 use crate::providers::Provider;
 

@@ -6,7 +6,7 @@ use core::pin::pin;
 use anyhow::anyhow;
 use embassy_futures::select::{Either, select};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use protocol::{ClientMsgRef, ServerMsg};
+use ui_protocol::{ClientMsgRef, ServerMsg};
 
 use crate::broadcast::{Lagged, Receiver};
 use crate::hub::{Connected, Event, Hub};
@@ -164,7 +164,7 @@ fn parse_client_message(bytes: &[u8]) -> Incoming<'_> {
 mod tests {
     use std::convert::Infallible;
 
-    use protocol::ClientMsg;
+    use ui_protocol::ClientMsg;
 
     use super::*;
     use crate::hub::{EVENT_BACKLOG, test_hub};

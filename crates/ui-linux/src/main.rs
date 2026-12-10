@@ -133,7 +133,7 @@ mod tests {
         assert!(Cli::try_parse_from(["ui-linux"]).is_err());
     }
 
-    use protocol::ClientMsg;
+    use ui_protocol::ClientMsg;
 
     use crate::fake_runner::{FakeRunner, Script, echo, idle_history};
 

@@ -5,7 +5,7 @@ ESP32_TARGET=riscv32imc-unknown-none-elf
 WASM_TARGET=wasm32-unknown-unknown
 PI_ZERO_2_W_TARGET=aarch64-unknown-linux-musl
 ESP32_FIRMWARE=crates/runner-esp32
-ESP32_CRATES=(-p protocol -p runner)
+ESP32_CRATES=(-p ui-protocol -p runner)
 # The C3 has no atomic compare-and-swap. In the firmware esp-hal makes portable-atomic assume a
 # single core; the crates linted on their own need to be told the same.
 ESP32_LINT_FLAGS="--cfg portable_atomic_unsafe_assume_single_core"

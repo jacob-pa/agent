@@ -187,8 +187,8 @@ fn without_tool_calls(content: Vec<Content>) -> Vec<Content> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{BlockKind, ServerMsg};
     use serde_json::{Value, json};
+    use ui_protocol::{BlockKind, ServerMsg};
 
     use super::*;
     use crate::broadcast::Receiver;

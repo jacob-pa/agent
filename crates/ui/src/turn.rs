@@ -1,4 +1,4 @@
-use protocol::ServerMsg;
+use ui_protocol::ServerMsg;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TurnState {

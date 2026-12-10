@@ -2,7 +2,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use anyhow::Context;
-use protocol::Entry;
+use ui_protocol::Entry;
 
 use crate::conversation::Message;
 use crate::platform::store::Store;
@@ -79,7 +79,7 @@ pub fn test_session(messages: Vec<Message>) -> (Session, crate::platform::store:
 
 #[cfg(test)]
 mod tests {
-    use protocol::{Block, Role};
+    use ui_protocol::{Block, Role};
 
     use super::*;
     use crate::platform::store::{MemoryStore, StoreSpy};

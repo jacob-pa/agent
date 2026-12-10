@@ -1,4 +1,4 @@
-use protocol::{Block, BlockKind, Entry, Role, ServerMsg};
+use ui_protocol::{Block, BlockKind, Entry, Role, ServerMsg};
 
 const DIM_ITALIC: &str = "\x1b[2;3m";
 const DIM: &str = "\x1b[2m";

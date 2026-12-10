@@ -6,10 +6,10 @@ use std::io::{IsTerminal, Write};
 
 use anyhow::Context;
 use futures_util::{Sink, Stream, StreamExt};
-use protocol::{ClientMsg, ServerMsg};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
 use ui::terminal::Renderer;
 use ui::turn::TurnState;
+use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn run(runner_url: &str) -> anyhow::Result<()> {
     let (mut outbox, mut inbox) = crate::websocket::connect(runner_url).await?;

@@ -116,8 +116,8 @@ fn refusal_category(details: Option<&Value>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::BlockKind;
     use serde_json::json;
+    use ui_protocol::BlockKind;
 
     use super::*;
     use crate::config::test_agent_config;

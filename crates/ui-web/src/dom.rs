@@ -1,4 +1,4 @@
-use protocol::{BlockKind, Entry, Role};
+use ui_protocol::{BlockKind, Entry, Role};
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 

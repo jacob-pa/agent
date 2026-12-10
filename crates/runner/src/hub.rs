@@ -12,7 +12,7 @@ use crate::session::Session;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
-use protocol::{Block, Role, ServerMsg};
+use ui_protocol::{Block, Role, ServerMsg};
 
 pub const EVENT_BACKLOG: usize = 4096;
 
@@ -227,7 +227,7 @@ impl HubState {
     }
 }
 
-fn start_block(blocks: &mut Vec<Block>, kind: protocol::BlockKind) -> ServerMsg {
+fn start_block(blocks: &mut Vec<Block>, kind: ui_protocol::BlockKind) -> ServerMsg {
     blocks.push(Block::empty(kind));
     ServerMsg::BlockStart { kind }
 }
@@ -260,7 +260,7 @@ pub fn drain(events: &mut Receiver<'static, Event>) -> Vec<ServerMsg> {
 mod tests {
     use std::time::Duration;
 
-    use protocol::{BlockKind, Entry};
+    use ui_protocol::{BlockKind, Entry};
 
     use super::*;
     use crate::platform::store::StoreSpy;
