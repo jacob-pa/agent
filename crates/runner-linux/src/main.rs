@@ -289,6 +289,43 @@ mod tests {
         assert_eq!(config_path(args), PathBuf::from("package/agent.toml"));
     }
 
+    #[test]
+    fn logging_cannot_be_started_twice() {
+        Logs::capture();
+        let error = init_tracing().unwrap_err();
+        assert!(error.to_string().starts_with("starting logging: "));
+    }
+
+    async fn free_address() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().to_string()
+    }
+
+    async fn connect_once_listening(
+        url: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        loop {
+            if let Ok((client, _)) = tokio_tungstenite::connect_async(url).await {
+                return client;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn run_serves_on_the_configured_address_until_the_client_detaches() {
+        let folder = tempfile::tempdir().unwrap();
+        let address = free_address().await;
+        let path = write_config(folder.path(), &address);
+        let running = tokio::spawn(async move { run(&path, &api_key_env()).await });
+        let mut client = connect_once_listening(&format!("ws://{address}/ws")).await;
+        next_server_message(&mut client).await;
+        let detach = serde_json::to_string(&ClientMsg::Detach).unwrap();
+        client.send(Message::text(detach)).await.unwrap();
+        running.await.unwrap().unwrap();
+    }
+
     #[tokio::test]
     async fn missing_config_is_an_error() {
         let error = run(Path::new("/no/such.toml"), &api_key_env())

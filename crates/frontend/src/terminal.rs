@@ -306,6 +306,31 @@ mod tests {
     }
 
     #[test]
+    fn busy_history_ending_with_an_empty_reply_waits_for_its_first_block() {
+        let history = ServerMsg::History {
+            entries: vec![
+                Entry {
+                    role: Role::User,
+                    blocks: vec![Block::text("hi")],
+                },
+                Entry {
+                    role: Role::Assistant,
+                    blocks: vec![],
+                },
+            ],
+            busy: true,
+        };
+        let mut r = plain();
+        assert_eq!(r.render(&history), "> hi\n");
+        assert_eq!(
+            r.render(&ServerMsg::BlockStart {
+                kind: BlockKind::Text
+            }),
+            "\n"
+        );
+    }
+
+    #[test]
     fn user_entry_with_several_blocks_is_one_prompt_line() {
         let history = ServerMsg::History {
             entries: vec![Entry {

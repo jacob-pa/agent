@@ -134,6 +134,14 @@ mod tests {
     use super::*;
     use crate::config::test_agent_config;
 
+    #[test]
+    fn extra_fields_are_only_merged_into_objects() {
+        assert_eq!(
+            with_extra(json!("text"), signed(GEMINI).as_ref()),
+            json!("text")
+        );
+    }
+
     fn signed(provider: Provider) -> Option<ProviderFields> {
         Some(ProviderFields {
             provider,

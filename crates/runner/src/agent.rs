@@ -195,12 +195,14 @@ mod tests {
     use crate::conversation::{ToolSpec, parse_tool_input};
     use crate::hub::{Event, drain, test_hub};
     use crate::model::{EventSink, ModelSpy, StreamEvent};
+    use crate::platform::store::StoreSpy;
     use crate::tools::{Tool, ToolSpy};
 
     struct Harness {
         agent: Agent,
         model: ModelSpy,
         tools: ToolSpy,
+        store: StoreSpy,
         events: Receiver<'static, Event>,
     }
 
@@ -223,6 +225,7 @@ mod tests {
             agent,
             model,
             tools,
+            store,
             events,
         }
     }
@@ -487,6 +490,54 @@ mod tests {
         harness.agent.run_turn().await;
         let events = drain(&mut harness.events);
         assert!(matches!(&events[0], ServerMsg::Notice { text } if text.contains("unspecified")));
+    }
+
+    fn saving_fails_from(harness: &Harness, first_failing_save: usize) {
+        let saves = std::sync::atomic::AtomicUsize::new(0);
+        harness.store.append.returns.set_fn(move |_| {
+            match saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < first_failing_save {
+                true => Ok(()),
+                false => Err(anyhow!("disk full")),
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn reply_that_cannot_be_saved_ends_the_turn_with_an_error() {
+        let mut harness = harness().await;
+        saving_fails_from(&harness, 0);
+        harness
+            .model
+            .stream
+            .returns
+            .set([reply(StopReason::EndTurn, vec![text("hello")])]);
+        assert_eq!(harness.agent.run_turn().await, None);
+        assert_eq!(
+            drain(&mut harness.events),
+            [ServerMsg::Error {
+                message: "saving session: disk full".into()
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_results_that_cannot_be_saved_end_the_turn_with_an_error() {
+        let mut harness = harness().await;
+        saving_fails_from(&harness, 1);
+        harness
+            .model
+            .stream
+            .returns
+            .set([reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))])]);
+        harness.tools.run.returns.set([Ok("out".into())]);
+        assert_eq!(harness.agent.run_turn().await, None);
+        assert_eq!(harness.model.stream.arguments.len(), 1);
+        assert_eq!(
+            drain(&mut harness.events),
+            [ServerMsg::Error {
+                message: "saving session: disk full".into()
+            }]
+        );
     }
 
     #[tokio::test]

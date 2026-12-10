@@ -187,6 +187,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn extra_fields_are_only_merged_into_objects() {
+        let extra = ProviderFields {
+            provider: ANTHROPIC,
+            fields: json!({"signature": "sig"}).as_object().unwrap().clone(),
+        };
+        assert_eq!(with_extra(json!("text"), Some(&extra)), json!("text"));
+    }
+
     fn call(id: &str) -> ToolCall {
         ToolCall {
             id: id.into(),

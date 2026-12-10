@@ -162,6 +162,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_and_turn_starts_during_the_reply_print_nothing() {
+        let asked = ask_with(vec![
+            turn_started(),
+            block_start(BlockKind::Text),
+            delta("Hel"),
+            history(),
+            turn_started(),
+            delta("lo"),
+            turn_done(),
+        ])
+        .await;
+        asked.result.unwrap();
+        assert_eq!(asked.reply, "Hello\n");
+    }
+
+    #[tokio::test]
     async fn sends_only_the_message() {
         let asked = ask_with(vec![turn_started(), turn_done()]).await;
         assert_eq!(asked.sent, [ClientMsg::UserMessage { text: "hi".into() }]);

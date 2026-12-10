@@ -78,7 +78,12 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let config = config.clone();
         tokio::spawn(async move { serve_on(listener, &config).await });
-        let mut http = tokio::net::TcpStream::connect(&address).await.unwrap();
+        let response = get_from(&address, path).await;
+        (address, response)
+    }
+
+    async fn get_from(address: &str, path: &str) -> String {
+        let mut http = connect_once_listening(address).await;
         let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
         tokio::io::AsyncWriteExt::write_all(&mut http, request.as_bytes())
             .await
@@ -87,7 +92,35 @@ mod tests {
         tokio::io::AsyncReadExt::read_to_string(&mut http, &mut response)
             .await
             .unwrap();
-        (address, response)
+        response
+    }
+
+    async fn connect_once_listening(address: &str) -> tokio::net::TcpStream {
+        loop {
+            if let Ok(http) = tokio::net::TcpStream::connect(address).await {
+                return http;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn free_address() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn serve_listens_on_the_configured_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = FrontendConfig {
+            listen: free_address().await,
+            ..config(dir.path())
+        };
+        let address = config.listen.clone();
+        tokio::spawn(async move { serve(&config).await });
+        let response = get_from(&address, "/config.json").await;
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.ends_with(r#"{"runner_url":"ws://runner:1/ws"}"#));
     }
 
     #[tokio::test]
