@@ -1,5 +1,5 @@
 use super::journal::{LogEnd, LogRequest};
-use crate::tools::lines::{Page, text_of};
+use crate::tools::lines::Page;
 
 pub fn render(request: &LogRequest, page: &Page) -> String {
     if page.lines.is_empty() {
@@ -8,23 +8,13 @@ pub fn render(request: &LogRequest, page: &Page) -> String {
             request.service
         );
     }
-    let lines = in_time_order(request.from, marked_lines(page));
+    let lines = in_time_order(request.from, page.texts());
     let body = lines.join("\n") + "\n";
     match (page.more, request.from) {
         (false, _) => body,
         (true, LogEnd::Start) => body + "(later entries are not shown)\n",
         (true, LogEnd::End) => "(earlier entries are not shown)\n".to_owned() + &body,
     }
-}
-
-fn marked_lines(page: &Page) -> Vec<String> {
-    let mut lines: Vec<String> = page.lines.iter().map(|line| text_of(line)).collect();
-    if page.cut_short
-        && let Some(last) = lines.last_mut()
-    {
-        last.push_str(" … (line cut short)");
-    }
-    lines
 }
 
 // The journal is read newest first from the end; continuation lines of a

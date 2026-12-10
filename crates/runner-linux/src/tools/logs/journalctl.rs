@@ -1,19 +1,19 @@
-use std::io::{BufReader, ErrorKind, Read};
-use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::io::{BufReader, Read};
+use std::process::{Child, ChildStderr, Stdio};
 use std::thread::JoinHandle;
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::Context;
 
 use super::journal::{Journal, LogEnd, LogRequest};
 use super::render::render;
 use crate::tools::lines::{Page, collect_lines};
+use crate::tools::program::Program;
 use crate::tools::unit_name::check_service_name;
 
 const MAX_ERROR_BYTES: u64 = 4096;
 
 pub struct Journalctl {
-    program: String,
-    leading_arguments: Vec<String>,
+    program: Program,
 }
 
 impl Journal for Journalctl {
@@ -23,7 +23,9 @@ impl Journal for Journalctl {
         let errors = collect_errors(running.0.stderr.take());
         let page = read_page(&mut running.0, request.limit)?;
         if !page.more {
-            check_exit(running.0.wait()?, errors)?;
+            let status = running.0.wait()?;
+            let errors = errors.join().unwrap_or_default();
+            self.program.check_exit(status, &errors)?;
         }
         Ok(render(&request, &page))
     }
@@ -32,20 +34,18 @@ impl Journal for Journalctl {
 impl Journalctl {
     pub fn new() -> Self {
         Self {
-            program: "journalctl".into(),
-            leading_arguments: Vec::new(),
+            program: Program::new("journalctl"),
         }
     }
 
     fn spawn(&self, request: &LogRequest) -> anyhow::Result<Child> {
-        Command::new(&self.program)
-            .args(&self.leading_arguments)
+        self.program
+            .command()
             .args(arguments(request))
-            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(describe_spawn_failure)
+            .map_err(|error| self.program.spawn_failure(error))
     }
 }
 
@@ -72,13 +72,6 @@ fn arguments(request: &LogRequest) -> Vec<String> {
     arguments
 }
 
-fn describe_spawn_failure(error: std::io::Error) -> anyhow::Error {
-    match error.kind() {
-        ErrorKind::NotFound => anyhow!("journalctl is not available on this system"),
-        _ => anyhow!("cannot run journalctl: {error}"),
-    }
-}
-
 // Read on its own thread so a chatty stderr cannot fill its pipe and stall journalctl.
 fn collect_errors(stderr: Option<ChildStderr>) -> JoinHandle<String> {
     std::thread::spawn(move || {
@@ -100,17 +93,6 @@ fn read_page(child: &mut Child, limit: usize) -> anyhow::Result<Page> {
     collect_lines(&mut BufReader::new(stdout), limit).context("reading the logs")
 }
 
-fn check_exit(status: ExitStatus, errors: JoinHandle<String>) -> anyhow::Result<()> {
-    if status.success() {
-        return Ok(());
-    }
-    let errors = errors.join().unwrap_or_default();
-    match errors.is_empty() {
-        true => bail!("journalctl failed: {status}"),
-        false => bail!("journalctl failed: {errors}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -127,8 +109,7 @@ mod tests {
 
     fn fake(script: &str) -> Journalctl {
         Journalctl {
-            program: "sh".into(),
-            leading_arguments: vec!["-c".into(), script.into(), "journalctl".into()],
+            program: Program::script("journalctl", script),
         }
     }
 
@@ -194,18 +175,9 @@ mod tests {
     }
 
     #[test]
-    fn silent_failures_report_the_exit_status() {
-        let error = fake("exit 3")
-            .read(request("web", LogEnd::End, 5))
-            .unwrap_err();
-        assert_eq!(error.to_string(), "journalctl failed: exit status: 3");
-    }
-
-    #[test]
     fn a_missing_journalctl_is_reported() {
         let journal = Journalctl {
-            program: "/nonexistent/journalctl".into(),
-            leading_arguments: Vec::new(),
+            program: Program::at("journalctl", "/nonexistent/journalctl"),
         };
         let error = journal.read(request("web", LogEnd::End, 5)).unwrap_err();
         assert_eq!(
@@ -224,11 +196,5 @@ mod tests {
             error.to_string(),
             "the service name may only hold letters, digits and : - _ . @ \\"
         );
-    }
-
-    #[test]
-    fn other_spawn_failures_are_described() {
-        let error = describe_spawn_failure(std::io::Error::other("boom"));
-        assert_eq!(error.to_string(), "cannot run journalctl: boom");
     }
 }

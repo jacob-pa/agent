@@ -16,6 +16,18 @@ pub struct Page {
     pub more: bool,
 }
 
+impl Page {
+    pub fn texts(&self) -> Vec<String> {
+        let mut texts: Vec<String> = self.lines.iter().map(|line| text_of(line)).collect();
+        if self.cut_short
+            && let Some(last) = texts.last_mut()
+        {
+            last.push_str(" … (line cut short)");
+        }
+        texts
+    }
+}
+
 pub fn read_window(mut reader: impl BufRead, window: LineWindow) -> anyhow::Result<String> {
     let skipped = skip_lines(&mut reader, window.offset - 1)?;
     let page = collect_lines(&mut reader, window.limit)?;
@@ -67,12 +79,8 @@ fn nothing_at(offset: usize, line_count: usize) -> String {
 
 fn render(offset: usize, page: &Page) -> String {
     let mut output = String::new();
-    for (number, line) in (offset..).zip(&page.lines) {
-        output += &format!("{number:>6}\t{}\n", text_of(line));
-    }
-    if page.cut_short {
-        output.pop();
-        output += " … (line cut short)\n";
+    for (number, text) in (offset..).zip(page.texts()) {
+        output += &format!("{number:>6}\t{text}\n");
     }
     if page.more {
         let next = offset + page.lines.len();
@@ -81,7 +89,7 @@ fn render(offset: usize, page: &Page) -> String {
     output
 }
 
-pub fn text_of(line: &[u8]) -> String {
+fn text_of(line: &[u8]) -> String {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     String::from_utf8_lossy(line).into_owned()
