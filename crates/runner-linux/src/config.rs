@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
 use serde::Deserialize;
 
@@ -8,6 +9,8 @@ use serde::Deserialize;
 pub struct Config {
     pub agent: AgentConfig,
     pub runner: RunnerConfig,
+    #[serde(default)]
+    pub clients: ClientsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -154,6 +157,26 @@ mod tests {
             "fallbacks = true\nmax_steps_per_turn = 7",
         );
         assert_eq!(Config::parse(&text).unwrap().agent.max_steps_per_turn, 7);
+    }
+
+    #[test]
+    fn no_browser_origin_is_allowed_without_a_clients_section() {
+        assert!(
+            Config::parse(VALID)
+                .unwrap()
+                .clients
+                .allowed_origins
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn allowed_origins_are_read() {
+        let text = format!("{VALID}\n[clients]\nallowed_origins = [\"http://a:1\"]");
+        assert_eq!(
+            Config::parse(&text).unwrap().clients.allowed_origins,
+            ["http://a:1"]
+        );
     }
 
     #[test]

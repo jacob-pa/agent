@@ -25,7 +25,7 @@ pub struct Browser {
 
 impl Browser {
     pub async fn launch() -> anyhow::Result<Self> {
-        let profile = tempfile::tempdir()?;
+        let profile = profile_dir()?;
         let port = free_port()?;
         let process = spawn_firefox(&profile, port)?;
         wait_for_port(port).await?;
@@ -98,6 +98,14 @@ impl Browser {
             }
         }
     }
+}
+
+// Ubuntu ships Firefox as a snap, which sees a private /tmp of its own and so cannot open a
+// profile made there; the target folder is visible to it.
+fn profile_dir() -> anyhow::Result<TempDir> {
+    let parent = crate::system::workspace_root().join("target/e2e-firefox");
+    std::fs::create_dir_all(&parent)?;
+    Ok(tempfile::tempdir_in(parent)?)
 }
 
 fn spawn_firefox(profile: &TempDir, port: u16) -> anyhow::Result<Child> {

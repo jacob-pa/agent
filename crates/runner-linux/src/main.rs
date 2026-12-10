@@ -12,9 +12,11 @@ use anyhow::anyhow;
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::response::IntoResponse;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use runner::agent::Agent;
+use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Events, Hub};
 use runner::session::Session;
 use runner::tools::{Tool, Toolbox};
@@ -75,8 +77,12 @@ async fn run_until_detached(
     let events = leak(Events::new(EVENT_BACKLOG));
     let hub = leak(Hub::new(load_session(config).await?, events));
     let agent = build_agent(hub, auth, config)?;
+    let server = Server {
+        hub,
+        clients: leak(config.clients.clone()),
+    };
     tokio::select! {
-        served = serve(hub, listener) => served,
+        served = serve(server, listener) => served,
         stopped = tokio::spawn(async move { agent.run().await }) => agent_stopped(stopped),
     }
 }
@@ -149,15 +155,32 @@ fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn serve(hub: &'static Hub, listener: TcpListener) -> anyhow::Result<()> {
-    let router = Router::new().route("/ws", get(ws_handler)).with_state(hub);
+#[derive(Clone, Copy)]
+struct Server {
+    hub: &'static Hub,
+    clients: &'static ClientsConfig,
+}
+
+async fn serve(server: Server, listener: TcpListener) -> anyhow::Result<()> {
+    let router = Router::new()
+        .route("/ws", get(ws_handler))
+        .with_state(server);
     tracing::info!("runner listening on ws://{}/ws", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(hub): State<&'static Hub>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| websocket::serve(hub, socket))
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(server): State<Server>,
+) -> Response {
+    match websocket::admit(server.clients, &headers) {
+        Ok(()) => ws
+            .on_upgrade(move |socket| websocket::serve(server.hub, socket))
+            .into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
 }
 
 #[cfg(test)]
@@ -331,6 +354,32 @@ mod tests {
         config.runner.read_folder = Some("/no/such/folder".into());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         assert!(run_until_detached(&config, auth(), listener).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn page_from_an_unlisted_origin_is_refused() {
+        let logs = Logs::capture();
+        let folder = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let config = config_in(folder.path());
+        tokio::spawn(async move { run_until_detached(&config, auth(), listener).await });
+        let mut request =
+            tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url)
+                .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", "http://evil.example".parse().unwrap());
+        let Err(tokio_tungstenite::tungstenite::Error::Http(response)) =
+            tokio_tungstenite::connect_async(request).await
+        else {
+            panic!("the page was let in");
+        };
+        assert_eq!(response.status(), 403);
+        assert!(
+            logs.text()
+                .contains("refused a page from an origin not in [clients].allowed_origins")
+        );
     }
 
     #[tokio::test]

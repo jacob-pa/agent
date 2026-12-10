@@ -1,15 +1,15 @@
-mod chat;
 mod dom;
+mod runner_address;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use frontend::page::Chat;
 use protocol::ServerMsg;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, HtmlTextAreaElement, KeyboardEvent, MessageEvent, WebSocket};
 
-use chat::Chat;
 use dom::DomView;
 
 const RECONNECT_DELAY_MS: i32 = 1000;
@@ -17,6 +17,7 @@ const RECONNECT_DELAY_MS: i32 = 1000;
 struct Page {
     chat: Chat<DomView>,
     input: HtmlTextAreaElement,
+    runner_url: String,
     socket: Option<WebSocket>,
 }
 
@@ -34,8 +35,26 @@ fn start() -> Result<(), JsValue> {
         .ok_or_else(|| JsValue::from("the page has no document"))?;
     let page = Rc::new(RefCell::new(build_page(&document)?));
     install_key_handler(&page)?;
-    connect(&page);
+    wasm_bindgen_futures::spawn_local(find_runner_and_connect(page.clone()));
     page.borrow().input.focus()
+}
+
+async fn find_runner_and_connect(page: SharedPage) {
+    match runner_address::runner_url().await {
+        Ok(url) => {
+            page.borrow_mut().runner_url = url;
+            connect(&page);
+        }
+        Err(error) => {
+            report("finding the runner", &error);
+            let message = format!("Cannot find the runner: {}", describe(&error));
+            page.borrow_mut().chat.failed(&message);
+        }
+    }
+}
+
+fn describe(error: &JsValue) -> String {
+    error.as_string().unwrap_or_else(|| format!("{error:?}"))
 }
 
 fn report(context: &str, error: &JsValue) {
@@ -59,6 +78,7 @@ fn build_page(document: &Document) -> Result<Page, JsValue> {
     Ok(Page {
         chat: Chat::new(view),
         input,
+        runner_url: String::new(),
         socket: None,
     })
 }
@@ -66,7 +86,7 @@ fn build_page(document: &Document) -> Result<Page, JsValue> {
 fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {
     let handler_page = page.clone();
     let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
-        if chat::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
+        if frontend::page::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
             event.prevent_default();
             submit(&handler_page.borrow());
         }
@@ -102,9 +122,7 @@ fn connect(page: &SharedPage) {
 }
 
 fn open_socket(page: &SharedPage) -> Result<(), JsValue> {
-    let location = window()?.location();
-    let url = chat::socket_url(&location.protocol().unwrap_or_default(), &location.host()?);
-    let socket = WebSocket::new(&url)?;
+    let socket = WebSocket::new(&page.borrow().runner_url)?;
     on_open(&socket, page);
     on_message(&socket, page);
     on_close(&socket, page);

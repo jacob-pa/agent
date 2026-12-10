@@ -2,7 +2,7 @@ use protocol::{BlockKind, Entry, Role};
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::chat::{NoteKind, View};
+use frontend::page::{NoteKind, View};
 
 pub struct DomView {
     document: Document,

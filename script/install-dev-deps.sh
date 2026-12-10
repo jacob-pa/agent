@@ -27,12 +27,11 @@ install_rustup() {
 
 install_rust_components() {
     rustup toolchain install stable --profile minimal
-    rustup component add rustfmt clippy
-    rustup target add "$WASM_TARGET" "$ESP32_TARGET" "$PI_ZERO_2_W_TARGET"
+    rustup component add --toolchain stable rustfmt clippy llvm-tools-preview
+    rustup target add --toolchain stable "$WASM_TARGET" "$ESP32_TARGET" "$PI_ZERO_2_W_TARGET"
 }
 
 install_coverage_tools() {
-    rustup component add llvm-tools-preview --toolchain stable
     if ! command -v cargo-llvm-cov >/dev/null; then
         cargo install --locked cargo-llvm-cov
     fi

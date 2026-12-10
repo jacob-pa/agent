@@ -26,7 +26,7 @@ impl FrontendConfig {
         Ok(toml::from_str::<Config>(text)?.frontend)
     }
 
-    pub fn has_frontend(&self) -> bool {
+    pub fn has_page(&self) -> bool {
         self.static_dir.join("index.html").exists()
     }
 }
@@ -92,15 +92,15 @@ mod tests {
     }
 
     #[test]
-    fn has_frontend_when_index_exists() {
+    fn has_page_when_index_exists() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("index.html"), "").unwrap();
-        assert!(config_with_static_dir(dir.path()).has_frontend());
+        assert!(config_with_static_dir(dir.path()).has_page());
     }
 
     #[test]
-    fn no_frontend_without_index() {
+    fn no_page_without_index() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(!config_with_static_dir(dir.path()).has_frontend());
+        assert!(!config_with_static_dir(dir.path()).has_page());
     }
 }

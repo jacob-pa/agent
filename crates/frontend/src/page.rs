@@ -71,6 +71,11 @@ impl<V: View> Chat<V> {
         self.view.set_status(RECONNECTING);
     }
 
+    pub fn failed(&mut self, error: &str) {
+        self.view.add_note(NoteKind::Error, error);
+        self.view.set_status(error);
+    }
+
     pub fn handle(&mut self, message: ServerMsg) {
         match message {
             ServerMsg::History { entries, busy } => self.show_history(&entries, busy),
@@ -128,15 +133,6 @@ impl<V: View> Chat<V> {
 
 pub fn is_submit_key(key: &str, shift: bool, composing: bool) -> bool {
     key == "Enter" && !shift && !composing
-}
-
-pub fn socket_url(page_protocol: &str, host: &str) -> String {
-    let scheme = if page_protocol == "https:" {
-        "wss"
-    } else {
-        "ws"
-    };
-    format!("{scheme}://{host}/ws")
 }
 
 #[cfg(test)]
@@ -346,15 +342,15 @@ mod tests {
     }
 
     #[test]
-    fn socket_url_over_http() {
-        assert_eq!(socket_url("http:", "h:1"), "ws://h:1/ws");
+    fn failure_is_noted_and_shown() {
+        let (mut chat, view) = chat();
+        chat.failed("no config");
+        assert_eq!(
+            view.add_note.arguments,
+            [(NoteKind::Error, "no config".to_owned())]
+        );
+        assert_eq!(view.set_status.arguments, ["no config"]);
     }
-
-    #[test]
-    fn socket_url_over_https() {
-        assert_eq!(socket_url("https:", "h"), "wss://h/ws");
-    }
-
     #[test]
     fn note_class_names() {
         assert_eq!(NoteKind::Notice.class_name(), "note notice");
