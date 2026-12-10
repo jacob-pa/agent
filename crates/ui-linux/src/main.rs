@@ -65,18 +65,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
 async fn ask(runner_url: &str, message: &str) -> anyhow::Result<()> {
     let text = ui::request::non_blank(message)?;
-    let (mut outbox, mut inbox) = websocket::connect(runner_url).await?;
+    let mut client = websocket::connect(runner_url).await?;
     let mut output = Output {
         reply: std::io::stdout(),
         notes: std::io::stderr(),
     };
-    ui::ask::ask(&mut outbox, &mut inbox, text, &mut output).await
+    ui::ask::ask(&mut client, text, &mut output).await
 }
 
 async fn send(runner_url: &str, message: &str) -> anyhow::Result<()> {
     let text = ui::request::non_blank(message)?;
-    let (outbox, mut inbox) = websocket::connect(runner_url).await?;
-    ui::send::send_and_detach(outbox, &mut inbox, text).await
+    let client = websocket::connect(runner_url).await?;
+    ui::send::send_and_detach(client, text).await
 }
 
 #[cfg(test)]

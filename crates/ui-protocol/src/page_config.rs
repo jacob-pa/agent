@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 use serde::{Deserialize, Serialize};
 
 pub const FILE_NAME: &str = "config.json";
@@ -6,12 +8,6 @@ pub const RUNNER_URL_PARAMETER: &str = "runner";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PageConfig {
     pub runner_url: String,
-}
-
-impl PageConfig {
-    pub fn parse(json: &str) -> anyhow::Result<Self> {
-        Ok(serde_json::from_str(json)?)
-    }
 }
 
 #[cfg(test)]
@@ -25,11 +21,11 @@ mod tests {
         };
         let json = serde_json::to_string(&config).unwrap();
         assert_eq!(json, r#"{"runner_url":"ws://h:1/ws"}"#);
-        assert_eq!(PageConfig::parse(&json).unwrap(), config);
+        assert_eq!(serde_json::from_str::<PageConfig>(&json).unwrap(), config);
     }
 
     #[test]
     fn missing_runner_url_is_an_error() {
-        assert!(PageConfig::parse("{}").is_err());
+        assert!(serde_json::from_str::<PageConfig>("{}").is_err());
     }
 }

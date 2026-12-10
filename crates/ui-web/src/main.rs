@@ -1,23 +1,23 @@
-mod dom;
-mod runner_address;
+mod browser;
+mod page;
+mod page_client;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use ui::page::Chat;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{BinaryType, Document, HtmlTextAreaElement, KeyboardEvent, MessageEvent, WebSocket};
 
-use dom::DomView;
+use browser::dom::DomView;
+use page::Chat;
 
 const RECONNECT_DELAY_MS: i32 = 1000;
 
 struct Page {
-    chat: Chat<DomView>,
+    chat: Chat<DomView, WebSocket>,
     input: HtmlTextAreaElement,
     runner_url: String,
-    socket: Option<WebSocket>,
 }
 
 type SharedPage = Rc<RefCell<Page>>;
@@ -39,7 +39,7 @@ fn start() -> Result<(), JsValue> {
 }
 
 async fn find_runner_and_connect(page: SharedPage) {
-    match runner_address::runner_url().await {
+    match browser::runner_address::runner_url().await {
         Ok(url) => {
             page.borrow_mut().runner_url = url;
             connect(&page);
@@ -78,16 +78,15 @@ fn build_page(document: &Document) -> Result<Page, JsValue> {
         chat: Chat::new(view),
         input,
         runner_url: String::new(),
-        socket: None,
     })
 }
 
 fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {
     let handler_page = page.clone();
     let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
-        if ui::page::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
+        if page::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
             event.prevent_default();
-            submit(&handler_page.borrow());
+            submit(&mut handler_page.borrow_mut());
         }
     });
     let input = &page.borrow().input;
@@ -96,18 +95,9 @@ fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {
     Ok(())
 }
 
-fn submit(page: &Page) {
-    let Some(socket) = &page.socket else { return };
-    let open = socket.ready_state() == WebSocket::OPEN;
-    if let Some(message) = page.chat.submission(open, page.input.value()) {
-        send(page, socket, &message);
-    }
-}
-
-fn send(page: &Page, socket: &WebSocket, message: &[u8]) {
-    match socket.send_with_u8_array(message) {
-        Ok(()) => page.input.set_value(""),
-        Err(error) => report("sending the message", &error),
+fn submit(page: &mut Page) {
+    if page.chat.submit(&page.input.value()) {
+        page.input.set_value("");
     }
 }
 
@@ -121,10 +111,10 @@ fn connect(page: &SharedPage) {
 fn open_socket(page: &SharedPage) -> Result<(), JsValue> {
     let socket = WebSocket::new(&page.borrow().runner_url)?;
     socket.set_binary_type(BinaryType::Arraybuffer);
+    let connection = page.borrow_mut().chat.connect(socket.clone());
     on_open(&socket, page);
     on_message(&socket, page);
-    on_close(&socket, page);
-    page.borrow_mut().socket = Some(socket);
+    on_close(&socket, page, connection);
     Ok(())
 }
 
@@ -150,21 +140,16 @@ fn on_message(socket: &WebSocket, page: &SharedPage) {
     callback.forget();
 }
 
-fn on_close(socket: &WebSocket, page: &SharedPage) {
+fn on_close(socket: &WebSocket, page: &SharedPage, connection: u32) {
     let page = page.clone();
-    let closed = socket.clone();
     let callback = Closure::<dyn FnMut()>::new(move || {
-        if should_reconnect(&page.borrow(), &closed) {
-            page.borrow_mut().chat.disconnected();
+        let reconnect = page.borrow_mut().chat.closed(connection);
+        if reconnect {
             schedule_reconnect(&page);
         }
     });
     socket.set_onclose(Some(callback.as_ref().unchecked_ref()));
     callback.forget();
-}
-
-fn should_reconnect(page: &Page, closed: &WebSocket) -> bool {
-    page.socket.as_ref() == Some(closed) && page.chat.should_reconnect()
 }
 
 fn schedule_reconnect(page: &SharedPage) {

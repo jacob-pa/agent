@@ -3,19 +3,22 @@ use std::future::ready;
 use anyhow::Context;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
+use ui::async_client::AsyncClient;
 use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn connect(
     runner_url: &str,
-) -> anyhow::Result<(
-    impl Sink<ClientMsg, Error = anyhow::Error> + Unpin,
-    impl Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
-)> {
+) -> anyhow::Result<
+    AsyncClient<
+        impl Sink<ClientMsg, Error = anyhow::Error> + Unpin,
+        impl Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
+    >,
+> {
     let (socket, _) = tokio_tungstenite::connect_async(runner_url)
         .await
         .with_context(|| format!("connecting to the runner at {runner_url}"))?;
     let (frames_out, frames_in) = socket.split();
-    Ok((outbox(frames_out), inbox(frames_in)))
+    Ok(AsyncClient::new(outbox(frames_out), inbox(frames_in)))
 }
 
 fn outbox<S>(frames: S) -> impl Sink<ClientMsg, Error = anyhow::Error> + Unpin
@@ -23,7 +26,9 @@ where
     S: Sink<Message> + Unpin,
     anyhow::Error: From<S::Error>,
 {
-    frames.with(|message: ClientMsg| ready(Ok(Message::binary(message.encode()))))
+    frames
+        .sink_map_err(|error| anyhow::Error::from(error).context("sending to the runner"))
+        .with(|message: ClientMsg| ready(Ok(Message::binary(message.encode()))))
 }
 
 fn inbox<F, E>(frames: F) -> impl Stream<Item = anyhow::Result<ServerMsg>> + Unpin
@@ -53,6 +58,16 @@ fn decode<E: Into<anyhow::Error>>(frame: Result<Message, E>) -> Option<anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_send_says_what_it_was_doing() {
+        let broken = futures_util::sink::unfold((), |(), _: Message| {
+            ready(Err::<(), _>(anyhow::anyhow!("broken pipe")))
+        });
+        let mut outbox = outbox(broken);
+        let error = outbox.send(ClientMsg::Detach).await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "sending to the runner: broken pipe");
+    }
 
     async fn received(frames: Vec<anyhow::Result<Message>>) -> Vec<anyhow::Result<ServerMsg>> {
         inbox(futures_util::stream::iter(frames)).collect().await

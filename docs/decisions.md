@@ -23,8 +23,17 @@ Generated messages wrap each oneof in an `Option` and each enum in an open `Enum
 **The runner reads a client message as a borrowed view.**
 `ClientMsgRef` points into the received frame, so a user's text is not copied before the hub takes it, which matters on the C3's small heap. The C3 still copies each frame out of picoserve's read buffer once, because the frame stream must yield owned items to stay cancel-safe inside `select`. The client side decodes into owned types, since it keeps what it receives.
 
-**Client logic lives in a portable library (`ui`); each platform adds only its transport and I/O.**
-`ui` builds for Linux and wasm and holds request handling, ask, send, turn tracking, the terminal renderer and the page's chat logic. It speaks to the runner through a `Sink<ClientMsg>` and a `Stream<anyhow::Result<ServerMsg>>` rather than a socket type, so the tokio-tungstenite client in `ui-linux` and tests share it, and the logic is tested once. It targets `std` + wasm only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
+**A client's protocol state lives in a sans-io state machine, `ui_protocol::client::Client`.**
+It takes each `ServerMsg` and returns an `Event`, and `submit` returns the `ClientMsg` to send or says why not. It knows whether the client is connecting, idle, waiting for its request to be accepted, watching a turn, or replaced, so every client agrees on when it may send, and an `Error` answering our own request arrives as `Refused` rather than a mid-turn error. Each `Delta` carries the kind of block it belongs to, so a reader that wants only the reply text needs no state of its own, even across a resync. Doing no I/O, it sits in `no_std` `ui-protocol`, where a device or another agent acting as a client can reuse it, and is tested without sockets. A client submits only after the runner's history arrives, so a busy agent is refused before anything is sent.
+
+**Each kind of client wraps `Client` in a thin I/O layer of the same shape: `ui::async_client::AsyncClient` for futures transports, `PageClient` in `ui-web` for the browser.**
+Both own the transport and the state machine and offer `submit`, a way to receive the next event, and a way to notice a disconnect. `AsyncClient` also has `request` (wait for the history, submit, wait for acceptance) and `detach`. It is generic over the transport's error type, which must absorb its `Failure`s, so `anyhow` callers need no glue, and its `next_event` is cancel-safe, so the terminal chat can `select!` on it against stdin. The page's WebSocket delivers frames through callbacks rather than a stream, so `PageClient` is called from them and sends through a `Socket` trait that the browser bindings implement for `WebSocket`. The state machine stays in `ui-protocol`, which keeps no I/O dependencies.
+
+**Client logic for Linux lives in a library (`ui`); `ui-linux` adds only its transport and I/O.**
+`ui` holds `AsyncClient`, ask, send and the terminal renderer. They take an `AsyncClient` over any `Sink`/`Stream`, so the tokio-tungstenite client in `ui-linux` and tests share them, and the logic is tested once. It targets `std` only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
+
+**The page is self-contained in `ui-web` and does not depend on `ui`.**
+Its chat logic (`page.rs`) and client (`page_client.rs`) are plain Rust, unit tested natively; only `main.rs` and `src/browser/` touch `web_sys`. What the page shares with `ui-linux` is a contract between the two, like the messages, so it lives in `ui-protocol`: the `config.json` format (`page_config`) that `ui-linux web` serves and the page reads.
 
 **The browser page (`ui-web`) talks to the runner directly; `ui-linux web` only serves files.**
 The runner may be on another device, and a relay added a hop and a process the conversation depended on. The page reads the runner's address from `?runner=` if present, otherwise from `config.json` served next to it (filled from `[ui].runner_url`). Keeping the address in `agent.toml` avoids putting it in every bookmark, and the override lets one page reach another runner, or be hosted without `ui-linux`.
@@ -36,7 +45,7 @@ CORS does not apply to WebSockets, so any website in the browser could otherwise
 `ui-linux send` sends a message, waits only for the runner to accept it, and then sends `detach`. From then on the runner refuses new messages. The agent runs every turn already started, tool calls included, and then `Agent::run` returns, so the process exits (the ESP32 restarts). The client waits for the turn to start rather than sending `detach` at once, so a refused message is reported to the user instead of silently stopping the runner.
 
 **Asking and sending are separate subcommands.**
-`ui-linux ask` waits for the reply and prints it, and leaves the runner running. `ui-linux send` leaves as soon as the message is accepted and stops the runner. They differ in output, exit condition and what happens to the runner, so a flag on one command would have options that only apply in one mode. Both share the connect-send-wait-for-acceptance steps in `crates/ui/src/request.rs`.
+`ui-linux ask` waits for the reply and prints it, and leaves the runner running. `ui-linux send` leaves as soon as the message is accepted and stops the runner. They differ in output, exit condition and what happens to the runner, so a flag on one command would have options that only apply in one mode. Both share the wait-for-history, send and wait-for-acceptance steps in `AsyncClient::request`.
 
 ## Model providers
 
@@ -168,8 +177,8 @@ So the chat client and web page are tested as a user would use them, without net
 **`script/check.sh` fails when unit tests cover less than 99% of lines or regions.**
 Coverage is measured with `cargo llvm-cov`. Regions count each branch, so the gate catches untested `match` arms and error paths that line coverage misses. The bar is 99% rather than 100% because some regions can't be reached usefully: each `tracing` macro's "logging is off" branch, `?` on calls that can't fail, a binary's `main`, and the `panic!` in a test's `let ... else`.
 
-**Coverage leaves out the e2e crate and the web page's browser bindings (`crates/ui-web`).**
-The e2e crate is test code. `ui-web` only wraps `web_sys` calls that run inside a browser, so native unit tests can't reach them. The end-to-end test drives it in headless Firefox. The page's logic sits in `crates/ui/src/page.rs`, which is covered.
+**Coverage leaves out the e2e crate and the web page's browser bindings (`crates/ui-web/src/main.rs` and `src/browser/`).**
+The e2e crate is test code. The bindings only wrap `web_sys` calls that run inside a browser, so native unit tests can't reach them. The end-to-end test drives them in headless Firefox. The page's logic sits beside them in `page.rs` and `page_client.rs`, which are covered.
 
 **Log output is asserted in tests through a capturing logger installed once per test binary.**
 A per-test scoped `tracing` subscriber misses events when tests run in parallel, because callsite interest is cached globally. So one global subscriber (or `log` logger in `runner`) writes into a thread-local buffer, and each test reads its own thread's lines.

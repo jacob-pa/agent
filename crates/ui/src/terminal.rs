@@ -1,4 +1,5 @@
-use ui_protocol::{Block, BlockKind, Entry, Role, ServerMsg};
+use ui_protocol::client::Event;
+use ui_protocol::{Block, BlockKind, Entry, Role};
 
 const DIM_ITALIC: &str = "\x1b[2;3m";
 const DIM: &str = "\x1b[2m";
@@ -28,10 +29,10 @@ impl Renderer {
         if self.color { code } else { "" }
     }
 
-    pub fn render(&mut self, msg: &ServerMsg) -> String {
-        match msg {
-            ServerMsg::History { entries, busy } => self.history(entries, *busy),
-            ServerMsg::TurnStarted { text } => {
+    pub fn render(&mut self, event: &Event) -> String {
+        match event {
+            Event::Synced { entries, busy } => self.history(entries, *busy),
+            Event::TurnStarted { text } => {
                 self.blocks_in_message = 0;
                 if self.interactive {
                     String::new()
@@ -39,7 +40,7 @@ impl Renderer {
                     format!("{}\n", self.user_line(text))
                 }
             }
-            ServerMsg::BlockStart { kind } => {
+            Event::BlockStarted { kind } => {
                 let separator = if self.blocks_in_message == 0 {
                     "\n"
                 } else {
@@ -52,14 +53,14 @@ impl Renderer {
                     style = self.block_style(*kind)
                 )
             }
-            ServerMsg::Delta { text } => text.clone(),
-            ServerMsg::TurnDone { .. } => {
+            Event::Delta { text, .. } => text.clone(),
+            Event::TurnDone { .. } => {
                 self.blocks_in_message = 0;
                 format!("{}\n\n{}", self.style(RESET), self.prompt())
             }
-            ServerMsg::Notice { text } => self.note(DIM, text),
-            ServerMsg::Error { message } => self.note(RED, message),
-            ServerMsg::Replaced => self.note(DIM, REPLACED),
+            Event::Notice { text } => self.note(DIM, text),
+            Event::Error { message } | Event::Refused { message } => self.note(RED, message),
+            Event::Replaced => self.note(DIM, REPLACED),
         }
     }
 
@@ -159,23 +160,32 @@ mod tests {
         }
     }
 
-    fn render_all(renderer: &mut Renderer, msgs: &[ServerMsg]) -> String {
-        msgs.iter().map(|m| renderer.render(m)).collect()
+    fn render_all(renderer: &mut Renderer, events: &[Event]) -> String {
+        events.iter().map(|e| renderer.render(e)).collect()
     }
 
-    fn sample_turn() -> Vec<ServerMsg> {
+    fn sample_turn() -> Vec<Event> {
         vec![
-            ServerMsg::TurnStarted { text: "hi".into() },
-            ServerMsg::BlockStart {
+            Event::TurnStarted { text: "hi".into() },
+            Event::BlockStarted {
                 kind: BlockKind::Thinking,
             },
-            ServerMsg::Delta { text: "hmm".into() },
-            ServerMsg::BlockStart {
+            Event::Delta {
+                kind: BlockKind::Thinking,
+                text: "hmm".into(),
+            },
+            Event::BlockStarted {
                 kind: BlockKind::Text,
             },
-            ServerMsg::Delta { text: "Hel".into() },
-            ServerMsg::Delta { text: "lo".into() },
-            ServerMsg::TurnDone {
+            Event::Delta {
+                kind: BlockKind::Text,
+                text: "Hel".into(),
+            },
+            Event::Delta {
+                kind: BlockKind::Text,
+                text: "lo".into(),
+            },
+            Event::TurnDone {
                 stop_reason: Some("end_turn".into()),
             },
         ]
@@ -214,16 +224,16 @@ mod tests {
 
     #[test]
     fn empty_history_shows_prompt() {
-        let msg = ServerMsg::History {
+        let event = Event::Synced {
             entries: vec![],
             busy: false,
         };
-        assert_eq!(plain().render(&msg), "> ");
+        assert_eq!(plain().render(&event), "> ");
     }
 
     #[test]
     fn history_renders_entries() {
-        let msg = ServerMsg::History {
+        let event = Event::Synced {
             entries: vec![
                 Entry {
                     role: Role::User,
@@ -236,7 +246,7 @@ mod tests {
             ],
             busy: false,
         };
-        assert_eq!(plain().render(&msg), "> hi\n\nhello\n\n> ");
+        assert_eq!(plain().render(&event), "> hi\n\nhello\n\n> ");
     }
 
     #[test]
@@ -245,7 +255,7 @@ mod tests {
             color: true,
             ..plain()
         };
-        let history = ServerMsg::History {
+        let history = Event::Synced {
             entries: vec![Entry {
                 role: Role::Assistant,
                 blocks: vec![Block {
@@ -259,7 +269,8 @@ mod tests {
             &mut r,
             &[
                 history,
-                ServerMsg::Delta {
+                Event::Delta {
+                    kind: BlockKind::Thinking,
                     text: "nking".into(),
                 },
             ],
@@ -267,7 +278,7 @@ mod tests {
         assert_eq!(out, format!("\n{DIM_ITALIC}thinking"));
         // A following block is separated from the replayed one.
         assert!(
-            r.render(&ServerMsg::BlockStart {
+            r.render(&Event::BlockStarted {
                 kind: BlockKind::Text
             })
             .contains("\n\n")
@@ -276,7 +287,7 @@ mod tests {
 
     #[test]
     fn busy_history_without_color_keeps_trailing_newlines() {
-        let history = ServerMsg::History {
+        let history = Event::Synced {
             entries: vec![Entry {
                 role: Role::Assistant,
                 blocks: vec![Block::text("one"), Block::text("two\n\n")],
@@ -288,7 +299,7 @@ mod tests {
 
     #[test]
     fn busy_history_ending_with_user_waits_without_prompt() {
-        let history = ServerMsg::History {
+        let history = Event::Synced {
             entries: vec![Entry {
                 role: Role::User,
                 blocks: vec![Block::text("hi")],
@@ -298,7 +309,7 @@ mod tests {
         let mut r = plain();
         assert_eq!(r.render(&history), "> hi\n");
         assert_eq!(
-            r.render(&ServerMsg::BlockStart {
+            r.render(&Event::BlockStarted {
                 kind: BlockKind::Text
             }),
             "\n"
@@ -307,7 +318,7 @@ mod tests {
 
     #[test]
     fn busy_history_ending_with_an_empty_reply_waits_for_its_first_block() {
-        let history = ServerMsg::History {
+        let history = Event::Synced {
             entries: vec![
                 Entry {
                     role: Role::User,
@@ -323,7 +334,7 @@ mod tests {
         let mut r = plain();
         assert_eq!(r.render(&history), "> hi\n");
         assert_eq!(
-            r.render(&ServerMsg::BlockStart {
+            r.render(&Event::BlockStarted {
                 kind: BlockKind::Text
             }),
             "\n"
@@ -332,7 +343,7 @@ mod tests {
 
     #[test]
     fn user_entry_with_several_blocks_is_one_prompt_line() {
-        let history = ServerMsg::History {
+        let history = Event::Synced {
             entries: vec![Entry {
                 role: Role::User,
                 blocks: vec![Block::text("a"), Block::text("b")],
@@ -345,7 +356,7 @@ mod tests {
     #[test]
     fn replaced_is_a_note() {
         assert_eq!(
-            plain().render(&ServerMsg::Replaced),
+            plain().render(&Event::Replaced),
             format!("\n[{REPLACED}]\n")
         );
     }
@@ -353,14 +364,26 @@ mod tests {
     #[test]
     fn notices_and_errors_are_bracketed() {
         assert_eq!(
-            plain().render(&ServerMsg::Notice { text: "n".into() }),
+            plain().render(&Event::Notice { text: "n".into() }),
             "\n[n]\n"
         );
         assert_eq!(
-            plain().render(&ServerMsg::Error {
+            plain().render(&Event::Error {
                 message: "e".into()
             }),
             "\n[e]\n"
         );
+    }
+
+    #[test]
+    fn refusals_are_red_notes() {
+        let mut r = Renderer {
+            color: true,
+            ..plain()
+        };
+        let refused = Event::Refused {
+            message: "busy".into(),
+        };
+        assert_eq!(r.render(&refused), format!("{RESET}\n{RED}[busy]{RESET}\n"));
     }
 }

@@ -11,7 +11,7 @@ ESP32_CRATES=(-p ui-protocol -p runner)
 ESP32_LINT_FLAGS="--cfg portable_atomic_unsafe_assume_single_core"
 MIN_COVERAGE=99
 # The e2e crate is test code, and the web page's browser bindings run only in a browser.
-COVERAGE_IGNORED='crates/(e2e|ui-web)/'
+COVERAGE_IGNORED='crates/(e2e/|ui-web/src/(main\.rs|browser/))'
 
 main() {
     cd "$(dirname "$0")/.."
@@ -46,8 +46,8 @@ lint_native() {
 }
 
 lint_wasm() {
-    step "Linting the page and the ui library for wasm"
-    cargo clippy -p ui-web -p ui --target "$WASM_TARGET" -- -D warnings
+    step "Linting the page for wasm"
+    cargo clippy -p ui-web --target "$WASM_TARGET" -- -D warnings
 }
 
 lint_esp32() {

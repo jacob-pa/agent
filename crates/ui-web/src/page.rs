@@ -1,4 +1,7 @@
-use ui_protocol::{Block, ClientMsg, DecodeError, Entry, Role, ServerMsg};
+use ui_protocol::client::{Event, Phase};
+use ui_protocol::{Block, DecodeError, Entry, Role};
+
+use crate::page_client::{PageClient, Socket};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NoteKind {
@@ -32,39 +35,47 @@ pub const WORKING: &str = "Working…";
 pub const RECONNECTING: &str = "Disconnected, reconnecting…";
 pub const REPLACED: &str = "This session was opened in another window. Reload to continue here.";
 
-pub struct Chat<V: View> {
+pub struct Chat<V, S> {
     view: V,
-    busy: bool,
-    replaced: bool,
+    client: PageClient<S>,
 }
 
-impl<V: View> Chat<V> {
+impl<V: View, S: Socket> Chat<V, S> {
     pub fn new(view: V) -> Self {
         Self {
             view,
-            busy: false,
-            replaced: false,
+            client: PageClient::default(),
         }
     }
 
-    // Reconnecting after being replaced would take the session back, and the two windows would trade it forever.
-    pub fn should_reconnect(&self) -> bool {
-        !self.replaced
-    }
-
-    pub fn submission(&self, socket_open: bool, text: String) -> Option<Vec<u8>> {
-        if self.busy || !socket_open || text.trim().is_empty() {
-            return None;
-        }
-        Some(ClientMsg::UserMessage { text }.encode())
+    pub fn connect(&mut self, socket: S) -> u32 {
+        self.client.connect(socket)
     }
 
     pub fn connected(&mut self) {
         self.view.set_status("");
     }
 
-    pub fn disconnected(&mut self) {
+    // Reconnecting after being replaced would take the session back, and the two windows would trade it forever.
+    pub fn closed(&mut self, connection: u32) -> bool {
+        let replaced = self.client.state().phase() == Phase::Replaced;
+        if replaced || !self.client.is_current(connection) {
+            return false;
+        }
+        self.client.disconnected();
         self.view.set_status(RECONNECTING);
+        true
+    }
+
+    pub fn submit(&mut self, text: &str) -> bool {
+        match self.client.submit(text) {
+            Ok(sent) => sent.is_ok(),
+            Err(error) => {
+                let note = format!("Sending the message failed: {error}");
+                self.view.add_note(NoteKind::Error, &note);
+                false
+            }
+        }
     }
 
     pub fn failed(&mut self, error: &str) {
@@ -73,22 +84,25 @@ impl<V: View> Chat<V> {
     }
 
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), DecodeError> {
-        self.handle(ServerMsg::decode(bytes)?);
+        let event = self.client.receive(bytes)?;
+        self.show(event);
+        self.view.scroll_to_bottom();
         Ok(())
     }
 
-    pub fn handle(&mut self, message: ServerMsg) {
-        match message {
-            ServerMsg::History { entries, busy } => self.show_history(&entries, busy),
-            ServerMsg::TurnStarted { text } => self.start_turn(text),
-            ServerMsg::BlockStart { kind } => self.view.begin_assistant_block(kind),
-            ServerMsg::Delta { text } => self.view.append_to_current_block(&text),
-            ServerMsg::TurnDone { .. } => self.finish_turn(),
-            ServerMsg::Notice { text } => self.view.add_note(NoteKind::Notice, &text),
-            ServerMsg::Error { message } => self.view.add_note(NoteKind::Error, &message),
-            ServerMsg::Replaced => self.give_way(),
+    fn show(&mut self, event: Event) {
+        match event {
+            Event::Synced { entries, busy } => self.show_history(&entries, busy),
+            Event::TurnStarted { text } => self.start_turn(text),
+            Event::BlockStarted { kind } => self.view.begin_assistant_block(kind),
+            Event::Delta { text, .. } => self.view.append_to_current_block(&text),
+            Event::TurnDone { .. } => self.finish_turn(),
+            Event::Notice { text } => self.view.add_note(NoteKind::Notice, &text),
+            Event::Error { message } | Event::Refused { message } => {
+                self.view.add_note(NoteKind::Error, &message)
+            }
+            Event::Replaced => self.give_way(),
         }
-        self.view.scroll_to_bottom();
     }
 
     fn show_history(&mut self, entries: &[Entry], busy: bool) {
@@ -121,13 +135,11 @@ impl<V: View> Chat<V> {
     }
 
     fn give_way(&mut self) {
-        self.replaced = true;
         self.view.add_note(NoteKind::Notice, REPLACED);
         self.view.set_status(REPLACED);
     }
 
     fn set_busy(&mut self, busy: bool) {
-        self.busy = busy;
         self.view.set_status(if busy { WORKING } else { "" });
     }
 }
@@ -138,9 +150,25 @@ pub fn is_submit_key(key: &str, shift: bool, composing: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use ui_protocol::BlockKind;
+    use ui_protocol::{BlockKind, ClientMsg, ServerMsg};
 
     use super::*;
+    use crate::page_client::SocketSpy;
+
+    type TestChat = Chat<ViewSpy, SocketSpy>;
+
+    impl TestChat {
+        fn handle(&mut self, message: ServerMsg) {
+            self.receive(&message.encode()).unwrap();
+        }
+    }
+
+    fn socket(open: bool) -> SocketSpy {
+        let socket = SocketSpy::default();
+        socket.is_open.returns.set_fn(move |_| open);
+        socket.send.returns.set_fn(|_| Ok(()));
+        socket
+    }
 
     fn spy() -> ViewSpy {
         let view = ViewSpy::default();
@@ -156,9 +184,11 @@ mod tests {
         view
     }
 
-    fn chat() -> (Chat<ViewSpy>, ViewSpy) {
+    fn chat() -> (TestChat, ViewSpy) {
         let view = spy();
-        (Chat::new(view.clone()), view)
+        let mut chat = Chat::new(view.clone());
+        chat.connect(socket(true));
+        (chat, view)
     }
 
     fn entry(role: Role, text: &str) -> Entry {
@@ -260,11 +290,28 @@ mod tests {
     }
 
     #[test]
-    fn reconnects_until_replaced() {
-        let (mut chat, _) = chat();
-        assert!(chat.should_reconnect());
+    fn closing_the_current_connection_reconnects() {
+        let mut chat = Chat::new(spy());
+        let connection = chat.connect(socket(true));
+        assert!(chat.closed(connection));
+    }
+
+    #[test]
+    fn closing_an_old_connection_is_ignored() {
+        let (mut chat, view) = synced_chat();
+        let old = chat.connect(socket(true));
+        chat.connect(socket(true));
+        assert!(!chat.closed(old));
+        assert_eq!(view.set_status.arguments, [""]);
+        assert!(chat.submit("hi"));
+    }
+
+    #[test]
+    fn a_replaced_chat_does_not_reconnect() {
+        let mut chat = Chat::new(spy());
+        let connection = chat.connect(socket(true));
         chat.handle(ServerMsg::Replaced);
-        assert!(!chat.should_reconnect());
+        assert!(!chat.closed(connection));
     }
 
     #[test]
@@ -286,32 +333,101 @@ mod tests {
         assert_eq!(view.scroll_to_bottom.arguments.len(), 2);
     }
 
+    fn synced_chat() -> (TestChat, ViewSpy) {
+        let (mut chat, view) = chat();
+        chat.handle(history(vec![], false));
+        (chat, view)
+    }
+
+    fn synced_on(socket: &SocketSpy) -> TestChat {
+        let mut chat = Chat::new(spy());
+        chat.connect(socket.clone());
+        chat.handle(history(vec![], false));
+        chat
+    }
+
     #[test]
-    fn submission_serializes_user_message() {
-        let (chat, _) = chat();
-        assert_eq!(
-            chat.submission(true, "hi".into()).unwrap(),
-            ClientMsg::UserMessage { text: "hi".into() }.encode()
-        );
+    fn submit_sends_the_trimmed_user_message() {
+        let socket = socket(true);
+        let mut chat = synced_on(&socket);
+        assert!(chat.submit(" hi\n"));
+        let sent = ClientMsg::UserMessage { text: "hi".into() }.encode();
+        assert_eq!(socket.send.arguments, [sent]);
     }
 
     #[test]
     fn no_submission_while_busy() {
-        let (mut chat, _) = chat();
+        let (mut chat, _) = synced_chat();
         chat.handle(ServerMsg::TurnStarted { text: "a".into() });
-        assert_eq!(chat.submission(true, "b".into()), None);
+        assert!(!chat.submit("b"));
     }
 
     #[test]
-    fn no_submission_when_socket_closed() {
-        let (chat, _) = chat();
-        assert_eq!(chat.submission(false, "hi".into()), None);
+    fn no_second_submission_before_the_runner_answers() {
+        let (mut chat, _) = synced_chat();
+        assert!(chat.submit("a"));
+        assert!(!chat.submit("b"));
+    }
+
+    #[test]
+    fn a_refusal_is_noted_and_allows_another_try() {
+        let (mut chat, view) = synced_chat();
+        chat.submit("a");
+        chat.handle(ServerMsg::Error {
+            message: "disk full".into(),
+        });
+        assert_eq!(
+            view.add_note.arguments,
+            [(NoteKind::Error, "disk full".to_owned())]
+        );
+        assert!(chat.submit("a"));
+    }
+
+    #[test]
+    fn no_submission_when_the_socket_is_not_open() {
+        let socket = socket(false);
+        let mut chat = synced_on(&socket);
+        assert!(!chat.submit("hi"));
+        assert!(socket.send.arguments.is_empty());
+    }
+
+    #[test]
+    fn no_submission_before_the_history_arrives() {
+        let (mut chat, _) = chat();
+        assert!(!chat.submit("hi"));
+    }
+
+    #[test]
+    fn no_submission_after_disconnecting() {
+        let mut chat = Chat::new(spy());
+        let connection = chat.connect(socket(true));
+        chat.handle(history(vec![], false));
+        chat.closed(connection);
+        assert!(!chat.submit("hi"));
     }
 
     #[test]
     fn no_submission_for_blank_text() {
-        let (chat, _) = chat();
-        assert_eq!(chat.submission(true, " \n ".into()), None);
+        let (mut chat, _) = synced_chat();
+        assert!(!chat.submit(" \n "));
+    }
+
+    #[test]
+    fn a_failed_send_is_noted() {
+        let socket = socket(true);
+        socket.send.returns.set_fn(|_| Err("closing".into()));
+        let mut chat = Chat::new(spy());
+        let view = chat.view.clone();
+        chat.connect(socket);
+        chat.handle(history(vec![], false));
+        assert!(!chat.submit("hi"));
+        assert_eq!(
+            view.add_note.arguments,
+            [(
+                NoteKind::Error,
+                "Sending the message failed: closing".to_owned()
+            )]
+        );
     }
 
     #[test]
@@ -334,8 +450,10 @@ mod tests {
 
     #[test]
     fn connection_status() {
-        let (mut chat, view) = chat();
-        chat.disconnected();
+        let mut chat = Chat::new(spy());
+        let view = chat.view.clone();
+        let connection = chat.connect(socket(true));
+        chat.closed(connection);
         chat.connected();
         assert_eq!(view.set_status.arguments, [RECONNECTING, ""]);
     }

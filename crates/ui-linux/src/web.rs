@@ -2,7 +2,7 @@ use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 use tower_http::services::ServeDir;
-use ui::page_config::PageConfig;
+use ui_protocol::page_config::PageConfig;
 
 use crate::config::UiConfig;
 
@@ -33,7 +33,7 @@ fn router(config: &UiConfig) -> Router {
     };
     Router::new()
         .route(
-            &format!("/{}", ui::page_config::FILE_NAME),
+            &format!("/{}", ui_protocol::page_config::FILE_NAME),
             get(serve_page_config),
         )
         .fallback_service(ServeDir::new(&config.static_dir))
@@ -148,7 +148,9 @@ mod tests {
         let (status, body) = get_body(&config(dir.path()), "/config.json").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
-            PageConfig::parse(&body).unwrap().runner_url,
+            serde_json::from_str::<PageConfig>(&body)
+                .unwrap()
+                .runner_url,
             "ws://runner:1/ws"
         );
     }

@@ -2,7 +2,7 @@ use ui_protocol::{BlockKind, Entry, Role};
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use ui::page::{NoteKind, View};
+use crate::page::{NoteKind, View};
 
 pub struct DomView {
     document: Document,

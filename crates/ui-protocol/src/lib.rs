@@ -2,8 +2,10 @@
 
 extern crate alloc;
 
+pub mod client;
 mod decode;
 mod encode;
+pub mod page_config;
 mod wire;
 
 use alloc::string::String;

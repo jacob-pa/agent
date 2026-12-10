@@ -1,7 +1,9 @@
 use std::io::Write;
 
+use crate::async_client::AsyncClient;
 use anyhow::{Context, bail};
 use futures_util::{Sink, Stream};
+use ui_protocol::client::{Event, Refusal};
 use ui_protocol::{BlockKind, ClientMsg, ServerMsg};
 
 pub struct Output<R, N> {
@@ -10,31 +12,33 @@ pub struct Output<R, N> {
 }
 
 pub async fn ask<S, I, R, N>(
-    outbox: &mut S,
-    inbox: &mut I,
+    client: &mut AsyncClient<S, I>,
     text: &str,
     output: &mut Output<R, N>,
 ) -> anyhow::Result<()>
 where
-    S: Sink<ClientMsg> + Unpin,
-    S::Error: Into<anyhow::Error>,
+    S: Sink<ClientMsg, Error = anyhow::Error> + Unpin,
     I: Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
     R: Write,
     N: Write,
 {
-    crate::request::send_and_wait_until_accepted(outbox, inbox, text).await?;
-    print_reply(inbox, output).await
+    client.request(text).await?;
+    print_reply(client, output).await
 }
 
-async fn print_reply<I, R, N>(inbox: &mut I, output: &mut Output<R, N>) -> anyhow::Result<()>
+async fn print_reply<S, I, R, N>(
+    client: &mut AsyncClient<S, I>,
+    output: &mut Output<R, N>,
+) -> anyhow::Result<()>
 where
+    S: Sink<ClientMsg, Error = anyhow::Error> + Unpin,
     I: Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
     R: Write,
     N: Write,
 {
     let mut reply = Reply::default();
-    while let Some(message) = crate::request::next_message(inbox).await? {
-        let step = reply.step(message)?;
+    while let Some(event) = client.next_event().await? {
+        let step = reply.step(event)?;
         write(output, &step).context("writing the reply")?;
         if step == Step::Done {
             return Ok(());
@@ -65,31 +69,29 @@ enum Step {
 
 #[derive(Default)]
 struct Reply {
-    in_text_block: bool,
     wrote_text: bool,
 }
 
 impl Reply {
-    fn step(&mut self, message: ServerMsg) -> anyhow::Result<Step> {
-        Ok(match message {
-            ServerMsg::BlockStart { kind } => self.block_start(kind),
-            ServerMsg::Delta { text } => self.delta(text),
-            ServerMsg::TurnDone { .. } => Step::Done,
-            ServerMsg::Notice { text } => Step::Note(text),
-            ServerMsg::Error { message } => Step::Note(message),
-            ServerMsg::Replaced => bail!("another client took over the session"),
-            ServerMsg::History { .. } | ServerMsg::TurnStarted { .. } => Step::Reply(String::new()),
+    fn step(&mut self, event: Event) -> anyhow::Result<Step> {
+        Ok(match event {
+            Event::BlockStarted { kind } => self.block_started(kind),
+            Event::Delta { kind, text } => self.delta(kind, text),
+            Event::TurnDone { .. } => Step::Done,
+            Event::Notice { text } => Step::Note(text),
+            Event::Error { message } | Event::Refused { message } => Step::Note(message),
+            Event::Replaced => bail!(Refusal::Replaced),
+            Event::Synced { .. } | Event::TurnStarted { .. } => Step::Reply(String::new()),
         })
     }
 
-    fn block_start(&mut self, kind: BlockKind) -> Step {
-        self.in_text_block = kind == BlockKind::Text;
-        let separator = self.in_text_block && self.wrote_text;
+    fn block_started(&self, kind: BlockKind) -> Step {
+        let separator = kind == BlockKind::Text && self.wrote_text;
         Step::Reply(if separator { "\n\n" } else { "" }.into())
     }
 
-    fn delta(&mut self, text: String) -> Step {
-        if !self.in_text_block {
+    fn delta(&mut self, kind: BlockKind, text: String) -> Step {
+        if kind != BlockKind::Text {
             return Step::Reply(String::new());
         }
         self.wrote_text = true;
@@ -102,7 +104,7 @@ mod tests {
     use futures_util::StreamExt;
 
     use super::*;
-    use crate::request::fixtures::{error, history, inbox, turn_started};
+    use crate::request::fixtures::{client, error, history, outbox, turn_started};
 
     fn block_start(kind: BlockKind) -> ServerMsg {
         ServerMsg::BlockStart { kind }
@@ -135,7 +137,8 @@ mod tests {
     async fn ask_with(replies: Vec<ServerMsg>) -> Asked {
         let mut sent = Vec::new();
         let mut output = buffers();
-        let result = ask(&mut sent, &mut inbox(replies), "hi", &mut output).await;
+        let replies = [vec![history()], replies].concat();
+        let result = ask(&mut client(&mut sent, replies), "hi", &mut output).await;
         Asked {
             result,
             sent,
@@ -147,7 +150,6 @@ mod tests {
     #[tokio::test]
     async fn prints_the_reply_text_without_thinking() {
         let asked = ask_with(vec![
-            history(),
             turn_started(),
             block_start(BlockKind::Thinking),
             delta("hmm"),
@@ -178,6 +180,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn thinking_resumed_after_a_resync_stays_hidden() {
+        let streaming = ServerMsg::History {
+            entries: vec![ui_protocol::Entry {
+                role: ui_protocol::Role::Assistant,
+                blocks: vec![ui_protocol::Block::empty(BlockKind::Thinking)],
+            }],
+            busy: true,
+        };
+        let asked = ask_with(vec![
+            turn_started(),
+            block_start(BlockKind::Thinking),
+            streaming,
+            delta("hmm"),
+            turn_done(),
+        ])
+        .await;
+        assert_eq!(asked.reply, "\n");
+    }
+
+    #[tokio::test]
     async fn sends_only_the_message() {
         let asked = ask_with(vec![turn_started(), turn_done()]).await;
         assert_eq!(asked.sent, [ClientMsg::UserMessage { text: "hi".into() }]);
@@ -201,11 +223,12 @@ mod tests {
 
     #[tokio::test]
     async fn stops_reading_once_the_turn_is_done() {
-        let mut replies = futures_util::stream::iter([Ok(turn_started()), Ok(turn_done())])
-            .chain(futures_util::stream::pending());
-        ask(&mut Vec::new(), &mut replies, "hi", &mut buffers())
-            .await
-            .unwrap();
+        let replies =
+            futures_util::stream::iter([Ok(history()), Ok(turn_started()), Ok(turn_done())])
+                .chain(futures_util::stream::pending());
+        let mut sent = Vec::new();
+        let mut client = AsyncClient::new(outbox(&mut sent), replies);
+        ask(&mut client, "hi", &mut buffers()).await.unwrap();
     }
 
     #[tokio::test]
@@ -226,7 +249,7 @@ mod tests {
 
     #[tokio::test]
     async fn refusal_is_reported() {
-        let asked = ask_with(vec![history(), error("busy")]).await;
+        let asked = ask_with(vec![error("busy")]).await;
         assert!(asked.result.unwrap_err().to_string().contains("busy"));
         assert_eq!(asked.reply, "");
     }

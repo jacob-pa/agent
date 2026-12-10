@@ -5,31 +5,29 @@
 use std::io::{IsTerminal, Write};
 
 use anyhow::Context;
-use futures_util::{Sink, Stream, StreamExt};
+use futures_util::{Sink, Stream};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
+use ui::async_client::AsyncClient;
 use ui::terminal::Renderer;
-use ui::turn::TurnState;
+use ui_protocol::client::{Client, Event, Phase, Refusal};
 use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn run(runner_url: &str) -> anyhow::Result<()> {
-    let (mut outbox, mut inbox) = crate::websocket::connect(runner_url).await?;
+    let mut client = crate::websocket::connect(runner_url).await?;
     let interactive = std::io::stdin().is_terminal();
     let mut chat = Chat {
         renderer: Renderer::new(std::io::stdout().is_terminal(), interactive),
         interactive,
         out: std::io::stdout(),
-        connected: false,
-        turn: TurnState::Idle,
         stdin_open: true,
     };
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    talk(&mut chat, &mut outbox, &mut inbox, &mut lines).await
+    talk(&mut chat, &mut client, &mut lines).await
 }
 
 async fn talk<O, I, R, W>(
     chat: &mut Chat<W>,
-    outbox: &mut O,
-    inbox: &mut I,
+    client: &mut AsyncClient<O, I>,
     lines: &mut Lines<R>,
 ) -> anyhow::Result<()>
 where
@@ -40,20 +38,38 @@ where
 {
     loop {
         tokio::select! {
-            message = inbox.next() => match message.transpose()? {
-                Some(message) => chat.receive(&message)?,
+            event = client.next_event() => match event? {
+                Some(event) => chat.show(&event)?,
                 None => return chat.disconnected(),
             },
             // Piped input is only read between turns, so lines queue up in the pipe.
-            line = lines.next_line(), if chat.wants_input() => {
-                if let Some(text) = chat.typed(line.context("reading stdin")?)? {
-                    ui::request::send(outbox, ClientMsg::UserMessage { text }).await?;
-                }
+            line = lines.next_line(), if chat.wants_input(client.state()) => {
+                typed(chat, client, line.context("reading stdin")?).await?;
             }
         }
-        if chat.is_finished() {
+        if chat.is_finished(client.state()) {
             return Ok(());
         }
+    }
+}
+
+async fn typed<O, I, W>(
+    chat: &mut Chat<W>,
+    client: &mut AsyncClient<O, I>,
+    line: Option<String>,
+) -> anyhow::Result<()>
+where
+    O: Sink<ClientMsg, Error = anyhow::Error> + Unpin,
+    I: Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
+    W: Write,
+{
+    let Some(text) = line else {
+        chat.stdin_open = false;
+        return Ok(());
+    };
+    match client.submit(&text).await? {
+        Ok(()) => Ok(()),
+        Err(refusal) => chat.refused(refusal),
     }
 }
 
@@ -61,38 +77,29 @@ struct Chat<W> {
     renderer: Renderer,
     interactive: bool,
     out: W,
-    connected: bool,
-    turn: TurnState,
     stdin_open: bool,
 }
 
 impl<W: Write> Chat<W> {
-    fn receive(&mut self, message: &ServerMsg) -> anyhow::Result<()> {
-        self.connected |= matches!(message, ServerMsg::History { .. });
-        self.turn = self.turn.after(message);
-        let text = self.renderer.render(message);
+    fn show(&mut self, event: &Event) -> anyhow::Result<()> {
+        let text = self.renderer.render(event);
         self.print(&text)
     }
 
-    fn wants_input(&self) -> bool {
-        self.connected && self.stdin_open && (self.interactive || !self.turn.is_busy())
+    fn wants_input(&self, client: &Client) -> bool {
+        let connected = client.phase() != Phase::Connecting;
+        connected && self.stdin_open && (self.interactive || !client.is_busy())
     }
 
-    fn typed(&mut self, line: Option<String>) -> anyhow::Result<Option<String>> {
-        match line {
-            None => self.stdin_open = false,
-            Some(line) if line.trim().is_empty() => {}
-            Some(_) if self.turn.is_busy() => self.print(&self.renderer.busy())?,
-            Some(text) => {
-                self.turn = TurnState::Requested;
-                return Ok(Some(text));
-            }
+    fn refused(&mut self, refusal: Refusal) -> anyhow::Result<()> {
+        if refusal != Refusal::Busy {
+            return Ok(());
         }
-        Ok(None)
+        self.print(&self.renderer.busy())
     }
 
-    fn is_finished(&self) -> bool {
-        !self.stdin_open && !self.turn.is_busy()
+    fn is_finished(&self, client: &Client) -> bool {
+        !self.stdin_open && !client.is_busy()
     }
 
     fn disconnected(&mut self) -> anyhow::Result<()> {
@@ -115,8 +122,6 @@ mod tests {
             renderer: Renderer::new(false, interactive),
             interactive,
             out: Vec::new(),
-            connected: false,
-            turn: TurnState::Idle,
             stdin_open: true,
         }
     }
@@ -135,9 +140,9 @@ mod tests {
     use crate::fake_runner::{FakeRunner, Script, echo, idle_history};
 
     async fn talk_through(runner: &FakeRunner, input: impl AsyncBufRead + Unpin) -> String {
-        let (mut outbox, mut inbox) = crate::websocket::connect(&runner.url).await.unwrap();
+        let mut client = crate::websocket::connect(&runner.url).await.unwrap();
         let mut piped = chat(false);
-        talk(&mut piped, &mut outbox, &mut inbox, &mut input.lines())
+        talk(&mut piped, &mut client, &mut input.lines())
             .await
             .unwrap();
         printed(&piped).to_owned()
@@ -172,13 +177,12 @@ mod tests {
     #[tokio::test]
     async fn malformed_message_from_the_runner_is_an_error() {
         let (_typing, input) = tokio::io::duplex(1);
-        let mut inbox = futures_util::stream::iter([Err(anyhow::anyhow!("bad message"))]);
-        let mut outbox =
+        let inbox = futures_util::stream::iter([Err(anyhow::anyhow!("bad message"))]);
+        let outbox =
             futures_util::SinkExt::sink_map_err(futures_util::sink::drain(), anyhow::Error::from);
         let result = talk(
             &mut chat(false),
-            &mut outbox,
-            &mut inbox,
+            &mut AsyncClient::new(outbox, inbox),
             &mut BufReader::new(input).lines(),
         )
         .await;
@@ -204,65 +208,107 @@ mod tests {
         );
     }
 
-    #[test]
-    fn waits_for_history_before_reading_input() {
-        let mut chat = chat(true);
-        assert!(!chat.wants_input());
-        chat.receive(&history()).unwrap();
-        assert!(chat.wants_input());
+    fn synced() -> Client {
+        let mut client = Client::default();
+        client.receive(history());
+        client
+    }
+
+    fn running() -> Client {
+        let mut client = synced();
+        client.submit("hi").unwrap();
+        client.receive(ServerMsg::TurnStarted { text: "hi".into() });
+        client
     }
 
     #[test]
-    fn received_messages_are_rendered() {
+    fn waits_for_history_before_reading_input() {
+        let chat = chat(true);
+        assert!(!chat.wants_input(&Client::default()));
+        assert!(chat.wants_input(&synced()));
+    }
+
+    #[test]
+    fn events_are_rendered() {
         let mut chat = chat(true);
-        chat.receive(&history()).unwrap();
+        let synced = Event::Synced {
+            entries: vec![],
+            busy: false,
+        };
+        chat.show(&synced).unwrap();
         assert_eq!(printed(&chat), "> ");
     }
 
     #[test]
-    fn typed_line_is_sent_and_awaits_the_turn() {
+    fn a_line_refused_while_busy_says_so() {
         let mut chat = chat(true);
-        assert_eq!(chat.typed(Some("hi".into())).unwrap(), Some("hi".into()));
-        assert_eq!(chat.turn, TurnState::Requested);
-    }
-
-    #[test]
-    fn blank_line_is_not_sent() {
-        assert_eq!(chat(true).typed(Some("  ".into())).unwrap(), None);
-    }
-
-    #[test]
-    fn line_typed_while_busy_is_refused() {
-        let mut chat = chat(true);
-        chat.turn = TurnState::Running;
-        assert_eq!(chat.typed(Some("hi".into())).unwrap(), None);
+        chat.refused(Refusal::Busy).unwrap();
         assert!(printed(&chat).contains("still working"));
     }
 
     #[test]
+    fn other_refusals_print_nothing() {
+        let mut chat = chat(true);
+        chat.refused(Refusal::Blank).unwrap();
+        chat.refused(Refusal::Replaced).unwrap();
+        assert_eq!(printed(&chat), "");
+    }
+
+    #[test]
     fn piped_input_waits_for_the_turn() {
-        let mut chat = chat(false);
-        chat.receive(&history()).unwrap();
-        chat.turn = TurnState::Running;
-        assert!(!chat.wants_input());
+        assert!(!chat(false).wants_input(&running()));
     }
 
     #[test]
     fn interactive_input_is_read_while_busy() {
+        assert!(chat(true).wants_input(&running()));
+    }
+
+    #[test]
+    fn no_input_is_read_once_stdin_ends() {
         let mut chat = chat(true);
-        chat.receive(&history()).unwrap();
-        chat.turn = TurnState::Running;
-        assert!(chat.wants_input());
+        chat.stdin_open = false;
+        assert!(!chat.wants_input(&synced()));
     }
 
     #[test]
     fn finishes_once_input_ends_and_the_turn_is_done() {
         let mut chat = chat(false);
-        chat.turn = TurnState::Running;
-        chat.typed(None).unwrap();
-        assert!(!chat.is_finished());
-        chat.turn = TurnState::Idle;
-        assert!(chat.is_finished());
+        chat.stdin_open = false;
+        assert!(!chat.is_finished(&running()));
+        assert!(chat.is_finished(&synced()));
+    }
+
+    #[tokio::test]
+    async fn a_line_typed_while_busy_is_not_sent() {
+        let mut sent = Vec::new();
+        let mut client = AsyncClient::new(
+            futures_util::SinkExt::sink_map_err(&mut sent, anyhow::Error::from),
+            futures_util::stream::iter([
+                Ok(history()),
+                Ok(ServerMsg::TurnStarted { text: "a".into() }),
+            ]),
+        );
+        client.next_event().await.unwrap();
+        client.next_event().await.unwrap();
+        let mut chat = chat(true);
+        typed(&mut chat, &mut client, Some("b".into()))
+            .await
+            .unwrap();
+        assert!(printed(&chat).contains("still working"));
+        drop(client);
+        assert!(sent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn input_ending_closes_stdin() {
+        let mut client = AsyncClient::new(
+            futures_util::SinkExt::sink_map_err(futures_util::sink::drain(), anyhow::Error::from),
+            futures_util::stream::empty(),
+        );
+        let mut chat = chat(false);
+        typed(&mut chat, &mut client, None).await.unwrap();
+        assert!(!chat.stdin_open);
     }
 
     #[test]
