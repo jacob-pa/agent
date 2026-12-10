@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use runner::platform::http::{
-    BodySink, Http, HttpFailure, HttpReply, HttpRequest, SendError, deliver, parse_retry_after,
+    BodySink, Http, HttpFailure, HttpRequest, PostError, SendError, deliver, parse_retry_after,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -29,11 +29,7 @@ impl ReqwestHttp {
 
 #[async_trait]
 impl Http for ReqwestHttp {
-    async fn post(
-        &self,
-        request: &HttpRequest,
-        body: &mut dyn BodySink,
-    ) -> Result<HttpReply, SendError> {
+    async fn post(&self, request: &HttpRequest, body: &mut dyn BodySink) -> Result<(), PostError> {
         let builder = request
             .headers
             .iter()
@@ -45,27 +41,29 @@ impl Http for ReqwestHttp {
             .send()
             .await
             .map_err(classify_send_error)?;
-        Ok(into_reply(response, body).await)
+        into_reply(response, body).await
     }
 }
 
-fn classify_send_error(error: reqwest::Error) -> SendError {
-    if error.is_connect() || error.is_timeout() {
+fn classify_send_error(error: reqwest::Error) -> PostError {
+    PostError::Unsent(if error.is_connect() || error.is_timeout() {
         SendError::Transient(error.to_string())
     } else {
         SendError::Fatal(error.to_string())
-    }
+    })
 }
 
-async fn into_reply(response: reqwest::Response, body: &mut dyn BodySink) -> HttpReply {
+async fn into_reply(response: reqwest::Response, body: &mut dyn BodySink) -> Result<(), PostError> {
     if response.status().is_success() {
-        return HttpReply::Delivered(deliver(response.bytes_stream(), body).await);
+        return deliver(response.bytes_stream(), body)
+            .await
+            .map_err(PostError::Body);
     }
-    HttpReply::Failed(HttpFailure {
+    Err(PostError::Status(HttpFailure {
         status: response.status().as_u16(),
         retry_after: retry_after(response.headers()),
         body: error_body(response).await,
-    })
+    }))
 }
 
 async fn error_body(response: reqwest::Response) -> String {
@@ -82,7 +80,8 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
-    use runner::platform::http::Reading;
+    use std::ops::ControlFlow;
+
     use serde_json::Value;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -93,9 +92,9 @@ mod tests {
 
     #[async_trait]
     impl BodySink for Collect {
-        async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading> {
+        async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<ControlFlow<()>> {
             self.0.extend_from_slice(bytes);
-            Ok(Reading::More)
+            Ok(ControlFlow::Continue(()))
         }
     }
 
@@ -160,7 +159,7 @@ mod tests {
             .unwrap()
             .post(&request_to(url), &mut sink)
             .await;
-        assert!(matches!(reply, Ok(HttpReply::Delivered(Ok(())))));
+        assert!(reply.is_ok());
         assert_eq!(sink.0, b"hello");
     }
 
@@ -174,7 +173,7 @@ mod tests {
             .unwrap()
             .post(&request_to(url), &mut Collect::default())
             .await;
-        let Ok(HttpReply::Failed(failure)) = reply else {
+        let Err(PostError::Status(failure)) = reply else {
             panic!("expected a failure, got {reply:?}");
         };
         assert_eq!(
@@ -220,7 +219,7 @@ mod tests {
         let request = request_to("http://127.0.0.1:1/".into());
         assert!(matches!(
             http.post(&request, &mut Collect::default()).await,
-            Err(SendError::Transient(_))
+            Err(PostError::Unsent(SendError::Transient(_)))
         ));
     }
 
@@ -234,10 +233,9 @@ mod tests {
         )
         .await
         .unwrap();
-        let Ok(HttpReply::Delivered(delivered)) = reply else {
-            panic!("expected a delivered reply, got {reply:?}");
+        let Err(PostError::Body(error)) = reply else {
+            panic!("expected a body error, got {reply:?}");
         };
-        let error = delivered.unwrap_err();
         assert!(error.to_string().starts_with("reading response stream"));
     }
 
@@ -247,7 +245,7 @@ mod tests {
         let request = request_to("not a url".into());
         assert!(matches!(
             http.post(&request, &mut Collect::default()).await,
-            Err(SendError::Fatal(_))
+            Err(PostError::Unsent(SendError::Fatal(_)))
         ));
     }
 }

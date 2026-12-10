@@ -9,6 +9,7 @@ use ui_protocol::BlockKind;
 
 use crate::conversation::parse_tool_input;
 use crate::model::{Response, StreamEvent};
+use crate::providers::decoding::parse_chunk;
 use crate::transport::StreamDecoder;
 
 // The API numbers content blocks from zero. A far larger index means a corrupt stream, and
@@ -33,8 +34,7 @@ pub struct Accumulator {
 
 impl StreamDecoder for Accumulator {
     fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
-        let event: Value =
-            serde_json::from_str(payload).with_context(|| format!("bad SSE payload: {payload}"))?;
+        let event = parse_chunk(payload)?;
         Ok(self.handle(&event)?.into_iter().collect())
     }
 
@@ -55,10 +55,6 @@ impl Accumulator {
             "content_block_stop" => self.stop_block(event).map(|()| None),
             "message_delta" => Ok(self.record_stop(&event["delta"])),
             "message_stop" => Ok(self.mark_done()),
-            "error" => bail!(
-                "stream error: {}",
-                event["error"]["message"].as_str().unwrap_or("unknown")
-            ),
             _ => Ok(None),
         }
     }
@@ -532,14 +528,6 @@ mod tests {
     #[test]
     fn finish_before_message_stop_is_an_error() {
         assert!(Accumulator::default().into_message().is_err());
-    }
-
-    #[test]
-    fn stream_error_event_is_an_error() {
-        let error = Accumulator::default()
-            .handle(&json!({"type": "error", "error": {"message": "overloaded"}}))
-            .unwrap_err();
-        assert_eq!(error.to_string(), "stream error: overloaded");
     }
 
     #[test]

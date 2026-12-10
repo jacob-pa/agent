@@ -14,7 +14,6 @@ use picoserve::response::ws::{Message, SocketRx, SocketTx, WebSocketCallback, We
 use picoserve::routing::get;
 use picoserve::{Router, Server};
 use runner::clients::ClientsConfig;
-use runner::connection::Frame;
 use runner::hub::Hub;
 
 pub const SERVER_TASKS: usize = 2;
@@ -85,7 +84,7 @@ fn binary_sink<W: Write>(tx: SocketTx<W>) -> impl Sink<Vec<u8>, Error = W::Error
     })
 }
 
-fn frames<R: Read>(rx: SocketRx<R>) -> impl Stream<Item = Frame> {
+fn frames<R: Read>(rx: SocketRx<R>) -> impl Stream<Item = Vec<u8>> {
     futures_util::stream::unfold(
         (rx, vec![0; MESSAGE_BUFFER]),
         async |(mut rx, mut buffer)| {
@@ -95,11 +94,13 @@ fn frames<R: Read>(rx: SocketRx<R>) -> impl Stream<Item = Frame> {
     )
 }
 
-async fn next_frame<R: Read>(rx: &mut SocketRx<R>, buffer: &mut [u8]) -> Option<Frame> {
-    match rx.next_message(buffer, pending::<()>()).await {
-        Ok(Either::First(Ok(Message::Binary(bytes)))) => Some(Frame::Binary(bytes.to_vec())),
-        Ok(Either::First(Ok(Message::Close(_)) | Err(_))) | Err(_) => None,
-        Ok(Either::First(Ok(_))) => Some(Frame::Other),
-        Ok(Either::Second(())) => None,
+async fn next_frame<R: Read>(rx: &mut SocketRx<R>, buffer: &mut [u8]) -> Option<Vec<u8>> {
+    loop {
+        match rx.next_message(buffer, pending::<()>()).await {
+            Ok(Either::First(Ok(Message::Binary(bytes)))) => return Some(bytes.to_vec()),
+            Ok(Either::First(Ok(Message::Close(_)) | Err(_))) | Err(_) => return None,
+            Ok(Either::First(Ok(_))) => {}
+            Ok(Either::Second(())) => return None,
+        }
     }
 }

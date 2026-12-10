@@ -1,14 +1,13 @@
-use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{bail, ensure};
 use serde_json::Value;
 use ui_protocol::BlockKind;
 
 use crate::conversation::{Content, ToolCall, parse_tool_input};
 use crate::model::{Response, StopReason, StreamEvent};
+use crate::providers::decoding::{OpenBlock, calls_tools, parse_chunk};
 use crate::transport::StreamDecoder;
 
 // Tool calls are numbered from zero. A far larger index means a corrupt stream, and growing the
@@ -21,7 +20,7 @@ pub struct Accumulator {
     reasoning: String,
     text: String,
     tool_calls: Vec<PartialCall>,
-    open: Option<BlockKind>,
+    open: OpenBlock,
     finish_reason: Option<String>,
     done: bool,
 }
@@ -39,11 +38,7 @@ impl StreamDecoder for Accumulator {
             self.done = true;
             return Ok(Vec::new());
         }
-        let chunk: Value =
-            serde_json::from_str(payload).with_context(|| format!("bad SSE payload: {payload}"))?;
-        if let Some(error) = chunk.get("error") {
-            bail!("stream error: {}", error_message(error));
-        }
+        let chunk = parse_chunk(payload)?;
         self.handle_choice(&chunk["choices"][0])
     }
 
@@ -84,7 +79,7 @@ impl Accumulator {
             return Vec::new();
         };
         self.reasoning.push_str(text);
-        self.stream(BlockKind::Thinking, text)
+        self.open.stream(BlockKind::Thinking, text)
     }
 
     fn text_delta(&mut self, text: Option<&str>) -> Vec<StreamEvent> {
@@ -92,16 +87,7 @@ impl Accumulator {
             return Vec::new();
         };
         self.text.push_str(text);
-        self.stream(BlockKind::Text, text)
-    }
-
-    fn stream(&mut self, kind: BlockKind, text: &str) -> Vec<StreamEvent> {
-        let delta = StreamEvent::Delta(text.into());
-        if self.open == Some(kind) {
-            return vec![delta];
-        }
-        self.open = Some(kind);
-        vec![StreamEvent::BlockStart(kind), delta]
+        self.open.stream(BlockKind::Text, text)
     }
 
     fn tool_call_deltas(&mut self, deltas: &Value) -> anyhow::Result<()> {
@@ -143,13 +129,6 @@ fn append(field: &mut String, fragment: &Value) {
     }
 }
 
-fn error_message(error: &Value) -> &str {
-    error["message"]
-        .as_str()
-        .or_else(|| error.as_str())
-        .unwrap_or("unknown")
-}
-
 fn content(reasoning: String, text: String, tool_calls: Vec<PartialCall>) -> Vec<Content> {
     let mut content = Vec::new();
     if !reasoning.is_empty() {
@@ -178,12 +157,9 @@ fn tool_call(call: PartialCall) -> Content {
 
 // Some compatible servers report "stop" even when the reply asks for tools.
 fn stop_reason(finish_reason: String, content: &[Content]) -> StopReason {
-    let calls_tools = content
-        .iter()
-        .any(|block| matches!(block, Content::ToolCall(_)));
     match finish_reason.as_str() {
         "tool_calls" | "function_call" => StopReason::ToolUse,
-        "stop" if calls_tools => StopReason::ToolUse,
+        "stop" if calls_tools(content) => StopReason::ToolUse,
         "stop" => StopReason::EndTurn,
         "length" => StopReason::MaxTokens,
         "content_filter" => StopReason::Refusal {

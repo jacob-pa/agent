@@ -62,7 +62,7 @@ Each provider module exports a `Profile`: its default API base, where its creden
 A conversation can then continue after the provider changes. Fields only one provider understands (thinking signatures, citations, Gemini thought signatures) are kept on the block as `extra`, tagged with that provider, and sent back only to it. Blocks with no neutral meaning are kept whole as `Opaque`. Thinking from another provider is shown but not sent, because the APIs only accept thinking they signed. Gemini gets its documented placeholder signature on tool calls it didn't make. Sessions in the old Anthropic-shaped format aren't migrated.
 
 **Retries, SSE parsing and credential refresh are shared (`runner/src/transport/`); each provider only supplies a URL, headers and a `StreamDecoder`.**
-The retry rules and bounds on network input then apply to every provider alike. A provider is a unit struct implementing `Api` (path, headers, auth header, body, decoder), and one generic `ApiModel<A: Api>` implements `Model` for all of them, so calling a model is written once.
+The retry rules and bounds on network input then apply to every provider alike. A provider is a unit struct implementing `Api` (path, headers, auth header, body, decoder), and one generic `ApiModel<A: Api>` implements `Model` for all of them, so calling a model is written once. What the decoders share (parsing a chunk and its `error`, starting a block when the kind of text changes, spotting tool calls) sits in `providers/decoding.rs`.
 
 **Anthropic's server-side fallback is resolved inside its adapter.**
 Thinking before a fallback is kept unsigned, and redacted thinking and tool calls from the declining model are dropped as the reply is read. The agent loop needs no provider-specific rules.
@@ -79,7 +79,7 @@ So the same agent runs on constrained devices (ESP32-C3) as well as on Linux. Ea
 This keeps tokio, reqwest and axum out of the core, and makes every piece replaceable with a test double. Each platform crate implements them in its own `platform/` folder, one file per trait.
 
 **`Http` pushes the response body into a `BodySink` instead of returning a stream.**
-On the ESP32, the TCP and TLS buffers are borrowed from the request's stack frame, so a `'static` byte stream can't be returned. Pushing chunks works on both platforms.
+On the ESP32, the TCP and TLS buffers are borrowed from the request's stack frame, so a `'static` byte stream can't be returned. Pushing chunks works on both platforms. `post` returns `Ok(())` once the body is delivered, or one `PostError`: not sent (retried if transient), an error status (retried if retryable), or a failure while reading the body (never retried, since output may already have been streamed).
 
 **State is shared as `&'static` (leaked once at startup), not `Arc`.**
 The ESP32-C3 (`riscv32imc`) has no atomic compare-and-swap, so `Arc` isn't available. The `Hub` lives as long as the process, so leaking it costs nothing. Both runners leak through `runner::leak` and build the hub and agent with `Hub::start` and `Agent::from_config`, so their `main`s hold only platform wiring.

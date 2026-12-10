@@ -1,6 +1,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 use core::time::Duration;
 
 use anyhow::Context;
@@ -22,9 +23,10 @@ pub struct HttpFailure {
 }
 
 #[derive(Debug)]
-pub enum HttpReply {
-    Delivered(anyhow::Result<()>),
-    Failed(HttpFailure),
+pub enum PostError {
+    Unsent(SendError),
+    Status(HttpFailure),
+    Body(anyhow::Error),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,28 +35,18 @@ pub enum SendError {
     Fatal(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Reading {
-    More,
-    Done,
-}
-
 // A successful body is pushed into the sink rather than returned, so a platform can keep its
 // connection and buffers on its own stack while the response streams.
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 pub trait Http: crate::MaybeSend + crate::MaybeSync {
-    async fn post(
-        &self,
-        request: &HttpRequest,
-        body: &mut dyn BodySink,
-    ) -> Result<HttpReply, SendError>;
+    async fn post(&self, request: &HttpRequest, body: &mut dyn BodySink) -> Result<(), PostError>;
 }
 
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 pub trait BodySink: crate::MaybeSend {
-    async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading>;
+    async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<ControlFlow<()>>;
 }
 
 pub async fn deliver<C, E>(
@@ -68,7 +60,7 @@ where
     let mut chunks = core::pin::pin!(chunks);
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.context("reading response stream")?;
-        if sink.chunk(chunk.as_ref()).await? == Reading::Done {
+        if sink.chunk(chunk.as_ref()).await?.is_break() {
             break;
         }
     }
@@ -93,11 +85,11 @@ mod tests {
 
     #[async_trait::async_trait]
     impl BodySink for Collect {
-        async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading> {
+        async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<ControlFlow<()>> {
             self.bytes.extend_from_slice(bytes);
             match self.done_after {
-                Some(limit) if self.bytes.len() >= limit => Ok(Reading::Done),
-                _ => Ok(Reading::More),
+                Some(limit) if self.bytes.len() >= limit => Ok(ControlFlow::Break(())),
+                _ => Ok(ControlFlow::Continue(())),
             }
         }
     }

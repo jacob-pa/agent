@@ -11,12 +11,6 @@ use ui_protocol::{ClientMsgRef, ServerMsg};
 use crate::broadcast::{Lagged, Receiver};
 use crate::hub::{Connected, Hub};
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Frame {
-    Binary(Vec<u8>),
-    Other,
-}
-
 #[derive(Debug, PartialEq)]
 enum Flow {
     Continue,
@@ -27,7 +21,7 @@ enum Flow {
 pub async fn serve<S, I>(hub: &Hub, sink: S, incoming: I)
 where
     S: Sink<Vec<u8>, Error: Debug>,
-    I: Stream<Item = Frame>,
+    I: Stream<Item = Vec<u8>>,
 {
     let connected = hub.lock().await.connect_client();
     log::info!("client connected");
@@ -48,7 +42,7 @@ struct Connection<'a, S> {
 }
 
 impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
-    async fn relay<I: Stream<Item = Frame> + Unpin>(
+    async fn relay<I: Stream<Item = Vec<u8>> + Unpin>(
         &mut self,
         connected: Connected,
         mut incoming: I,
@@ -104,10 +98,9 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
         Ok(Flow::Continue)
     }
 
-    async fn on_frame(&mut self, frame: Option<Frame>) -> anyhow::Result<Flow> {
+    async fn on_frame(&mut self, frame: Option<Vec<u8>>) -> anyhow::Result<Flow> {
         match frame {
-            Some(Frame::Binary(bytes)) => self.on_client_message(&bytes).await,
-            Some(Frame::Other) => Ok(Flow::Continue),
+            Some(bytes) => self.on_client_message(&bytes).await,
             None => Ok(Flow::Stop),
         }
     }
@@ -155,16 +148,16 @@ mod tests {
     use crate::hub::{EVENT_BACKLOG, test_hub};
     use crate::platform::store::StoreSpy;
 
-    fn user_message(text: &str) -> Frame {
-        Frame::Binary(ClientMsg::UserMessage { text: text.into() }.encode())
+    fn user_message(text: &str) -> Vec<u8> {
+        ClientMsg::UserMessage { text: text.into() }.encode()
     }
 
-    fn detach() -> Frame {
-        Frame::Binary(ClientMsg::Detach.encode())
+    fn detach() -> Vec<u8> {
+        ClientMsg::Detach.encode()
     }
 
-    fn malformed() -> Frame {
-        Frame::Binary(vec![0xff])
+    fn malformed() -> Vec<u8> {
+        vec![0xff]
     }
 
     fn sent(messages: Vec<Vec<u8>>) -> Vec<ServerMsg> {
@@ -174,7 +167,7 @@ mod tests {
             .collect()
     }
 
-    async fn serve_with(hub: &Hub, incoming: Vec<Frame>) -> Vec<ServerMsg> {
+    async fn serve_with(hub: &Hub, incoming: Vec<Vec<u8>>) -> Vec<ServerMsg> {
         let mut out = Vec::new();
         serve(hub, &mut out, futures_util::stream::iter(incoming)).await;
         sent(out)
@@ -231,9 +224,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_and_non_binary_frames_are_ignored() {
+    async fn malformed_messages_are_ignored() {
         let (hub, _) = test_hub(vec![]);
-        let incoming = vec![malformed(), Frame::Other];
+        let incoming = vec![malformed()];
         assert_eq!(serve_with(hub, incoming).await.len(), 1);
     }
 
@@ -340,7 +333,7 @@ mod tests {
         sink: impl Sink<Vec<u8>, Error = &'static str> + Unpin,
         hub: &'static Hub,
         connected: Connected,
-        incoming: Vec<Frame>,
+        incoming: Vec<Vec<u8>>,
     ) -> anyhow::Result<()> {
         let mut connection = Connection { hub, sink };
         connection

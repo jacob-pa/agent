@@ -16,7 +16,7 @@ use reqwless::headers::ContentType;
 use reqwless::request::{Method, RequestBuilder};
 use reqwless::response::Response;
 use runner::platform::http::{
-    BodySink, Http, HttpFailure, HttpReply, HttpRequest, Reading, SendError, parse_retry_after,
+    BodySink, Http, HttpFailure, HttpRequest, PostError, SendError, parse_retry_after,
 };
 
 pub const TCP_BUFFER: usize = 4096;
@@ -51,13 +51,10 @@ impl EspHttp {
 
 #[async_trait::async_trait(?Send)]
 impl Http for EspHttp {
-    async fn post(
-        &self,
-        request: &HttpRequest,
-        body: &mut dyn BodySink,
-    ) -> Result<HttpReply, SendError> {
-        let payload = serde_json::to_vec(&request.body)
-            .map_err(|error| SendError::Fatal(format!("encoding the request: {error}")))?;
+    async fn post(&self, request: &HttpRequest, body: &mut dyn BodySink) -> Result<(), PostError> {
+        let payload = serde_json::to_vec(&request.body).map_err(|error| {
+            PostError::Unsent(SendError::Fatal(format!("encoding the request: {error}")))
+        })?;
         let mut buffers = Buffers::new();
         let tcp = TcpClient::new(self.stack, self.tcp_state);
         let dns = DnsSocket::new(self.stack);
@@ -81,7 +78,7 @@ impl Http for EspHttp {
             .content_type(ContentType::ApplicationJson)
             .body(payload.as_slice());
         let response = handle.send(&mut buffers.headers).await.map_err(classify)?;
-        Ok(into_reply(response, body, &mut buffers.chunk).await)
+        into_reply(response, body, &mut buffers.chunk).await
     }
 }
 
@@ -111,7 +108,11 @@ fn header_pairs(request: &HttpRequest) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn classify(error: reqwless::Error) -> SendError {
+fn classify(error: reqwless::Error) -> PostError {
+    PostError::Unsent(classify_send_error(error))
+}
+
+fn classify_send_error(error: reqwless::Error) -> SendError {
     match error {
         reqwless::Error::Dns | reqwless::Error::Network(_) | reqwless::Error::ConnectionAborted => {
             SendError::Transient(format!("{error:?}"))
@@ -124,18 +125,20 @@ async fn into_reply<C: Read>(
     response: Response<'_, '_, C>,
     sink: &mut dyn BodySink,
     chunk: &mut [u8],
-) -> HttpReply {
+) -> Result<(), PostError> {
     let status = response.status.0;
     if (200..300).contains(&status) {
         let reader = response.body().reader();
-        return HttpReply::Delivered(stream_body(reader, sink, chunk).await);
+        return stream_body(reader, sink, chunk)
+            .await
+            .map_err(PostError::Body);
     }
     let retry_after = retry_after(&response);
-    HttpReply::Failed(HttpFailure {
+    Err(PostError::Status(HttpFailure {
         status,
         retry_after,
         body: error_body(response.body().reader(), chunk).await,
-    })
+    }))
 }
 
 async fn stream_body(
@@ -145,7 +148,7 @@ async fn stream_body(
 ) -> anyhow::Result<()> {
     loop {
         let bytes = read_chunk(&mut reader, chunk).await?;
-        if bytes.is_empty() || sink.chunk(bytes).await? == Reading::Done {
+        if bytes.is_empty() || sink.chunk(bytes).await?.is_break() {
             return Ok(());
         }
     }

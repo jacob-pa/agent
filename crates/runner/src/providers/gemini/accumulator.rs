@@ -1,9 +1,8 @@
 use alloc::format;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use anyhow::{Context, bail, ensure};
+use anyhow::{bail, ensure};
 use serde_json::{Map, Value, json};
 use ui_protocol::BlockKind;
 
@@ -11,6 +10,7 @@ use crate::conversation::{Content, ProviderFields, ToolCall};
 
 use crate::model::{Response, StopReason, StreamEvent};
 use crate::providers::Provider;
+use crate::providers::decoding::{OpenBlock, calls_tools, parse_chunk};
 use crate::transport::StreamDecoder;
 
 // Older models name no function calls, so calls get an id of our own that is never sent back.
@@ -33,7 +33,7 @@ const REFUSAL_REASONS: [&str; 7] = [
 #[derive(Default)]
 pub struct Accumulator {
     content: Vec<Content>,
-    open: Option<BlockKind>,
+    open: OpenBlock,
     calls: usize,
     finish_reason: Option<String>,
     block_reason: Option<String>,
@@ -41,14 +41,7 @@ pub struct Accumulator {
 
 impl StreamDecoder for Accumulator {
     fn decode(&mut self, payload: &str) -> anyhow::Result<Vec<StreamEvent>> {
-        let chunk: Value =
-            serde_json::from_str(payload).with_context(|| format!("bad SSE payload: {payload}"))?;
-        if let Some(error) = chunk.get("error") {
-            bail!(
-                "stream error: {}",
-                error["message"].as_str().unwrap_or("unknown")
-            );
-        }
+        let chunk = parse_chunk(payload)?;
         if let Some(reason) = chunk["promptFeedback"]["blockReason"].as_str() {
             self.block_reason = Some(reason.into());
         }
@@ -111,7 +104,7 @@ impl Accumulator {
             .map(String::from)
             .unwrap_or_else(|| format!("{SYNTHETIC_ID_PREFIX}{}", self.calls));
         self.calls += 1;
-        self.open = None;
+        self.open.close();
         self.content.push(Content::ToolCall(ToolCall {
             id,
             name: call["name"].as_str().unwrap_or_default().into(),
@@ -141,28 +134,16 @@ impl Accumulator {
             }
             None => self.content.push(text_block(kind, text, extra)),
         }
-        self.stream(kind, text)
+        self.open.stream(kind, text)
     }
 
     fn add_opaque(&mut self, part: &Value) -> Vec<StreamEvent> {
-        self.open = None;
+        self.open.close();
         self.content.push(Content::Opaque {
             provider: GEMINI,
             data: part.clone(),
         });
         Vec::new()
-    }
-
-    fn stream(&mut self, kind: BlockKind, text: &str) -> Vec<StreamEvent> {
-        if text.is_empty() {
-            return Vec::new();
-        }
-        let delta = StreamEvent::Delta(text.into());
-        if self.open == Some(kind) {
-            return vec![delta];
-        }
-        self.open = Some(kind);
-        vec![StreamEvent::BlockStart(kind), delta]
     }
 }
 
@@ -204,11 +185,8 @@ fn is_worth_keeping(block: &Content) -> bool {
 
 // The API finishes with STOP whether or not the reply calls functions.
 fn stop_reason(reason: &str, content: &[Content]) -> StopReason {
-    let calls_tools = content
-        .iter()
-        .any(|block| matches!(block, Content::ToolCall(_)));
     match reason {
-        "STOP" if calls_tools => StopReason::ToolUse,
+        "STOP" if calls_tools(content) => StopReason::ToolUse,
         "STOP" => StopReason::EndTurn,
         "MAX_TOKENS" => StopReason::MaxTokens,
         _ if REFUSAL_REASONS.contains(&reason) => refusal(reason),

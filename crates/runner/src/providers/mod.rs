@@ -1,5 +1,6 @@
 pub mod anthropic;
 mod api_model;
+mod decoding;
 pub mod gemini;
 pub mod openai;
 mod profile;

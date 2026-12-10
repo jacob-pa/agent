@@ -5,7 +5,6 @@ use axum::http::header::ORIGIN;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use runner::clients::ClientsConfig;
-use runner::connection::Frame;
 use runner::hub::Hub;
 
 pub fn admit(clients: &ClientsConfig, headers: &HeaderMap) -> Result<(), StatusCode> {
@@ -26,20 +25,20 @@ fn binary_sink<S: Sink<Message>>(sink: S) -> impl Sink<Vec<u8>, Error = S::Error
     sink.with(|bytes: Vec<u8>| ready(Ok(Message::Binary(bytes.into()))))
 }
 
-fn frames<E>(incoming: impl Stream<Item = Result<Message, E>>) -> impl Stream<Item = Frame> {
+fn frames<E>(incoming: impl Stream<Item = Result<Message, E>>) -> impl Stream<Item = Vec<u8>> {
     incoming
         .take_while(|message| ready(is_open(message)))
-        .map(|message| to_frame(message.ok()))
+        .filter_map(|message| ready(binary(message.ok())))
 }
 
 fn is_open<E>(message: &Result<Message, E>) -> bool {
     !matches!(message, Err(_) | Ok(Message::Close(_)))
 }
 
-fn to_frame(message: Option<Message>) -> Frame {
+fn binary(message: Option<Message>) -> Option<Vec<u8>> {
     match message {
-        Some(Message::Binary(bytes)) => Frame::Binary(bytes.into()),
-        _ => Frame::Other,
+        Some(Message::Binary(bytes)) => Some(bytes.into()),
+        _ => None,
     }
 }
 
@@ -89,32 +88,26 @@ mod tests {
         );
     }
 
-    async fn frames_of(messages: Vec<Result<Message, &'static str>>) -> Vec<Frame> {
+    async fn frames_of(messages: Vec<Result<Message, &'static str>>) -> Vec<Vec<u8>> {
         frames(futures_util::stream::iter(messages)).collect().await
     }
 
     #[tokio::test]
-    async fn binary_messages_become_binary_frames() {
+    async fn binary_messages_are_passed_on() {
         assert_eq!(
             frames_of(vec![Ok(Message::Binary(vec![1, 2].into()))]).await,
-            [Frame::Binary(vec![1, 2])]
+            [vec![1, 2]]
         );
     }
 
     #[tokio::test]
-    async fn text_messages_become_other_frames() {
-        assert_eq!(
-            frames_of(vec![Ok(Message::Text("hi".into()))]).await,
-            [Frame::Other]
-        );
-    }
-
-    #[tokio::test]
-    async fn other_messages_become_other_frames() {
-        assert_eq!(
-            frames_of(vec![Ok(Message::Ping(vec![].into()))]).await,
-            [Frame::Other]
-        );
+    async fn other_messages_are_skipped() {
+        let messages = vec![
+            Ok(Message::Text("hi".into())),
+            Ok(Message::Ping(vec![].into())),
+            Ok(Message::Binary(vec![3].into())),
+        ];
+        assert_eq!(frames_of(messages).await, [vec![3]]);
     }
 
     #[tokio::test]

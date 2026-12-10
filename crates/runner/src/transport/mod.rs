@@ -4,13 +4,14 @@ mod sse;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 use anyhow::anyhow;
 use serde_json::Value;
 
 use crate::model::{EventSink, Response, StreamEvent};
 use crate::platform::credentials::{Credential, Credentials};
-use crate::platform::http::{BodySink, Http, HttpReply, HttpRequest, Reading};
+use crate::platform::http::{BodySink, Http, HttpRequest, PostError};
 use crate::platform::timer::Timer;
 use retry::Decision;
 use sse::SseParser;
@@ -61,11 +62,10 @@ impl Transport {
             let http_request = self.http_request(request).await?;
             let mut body = SseBody::<D>::new(events);
             let decision = match self.http.post(&http_request, &mut body).await {
-                Ok(HttpReply::Delivered(delivered)) => {
-                    return delivered.and_then(|()| body.finish());
-                }
-                Ok(HttpReply::Failed(failure)) => retry::after_failure(&failure, attempt),
-                Err(error) => retry::after_send_error(&error, attempt),
+                Ok(()) => return body.finish(),
+                Err(PostError::Body(error)) => return Err(error),
+                Err(PostError::Status(failure)) => retry::after_failure(&failure, attempt),
+                Err(PostError::Unsent(error)) => retry::after_send_error(&error, attempt),
             };
             match decision {
                 Decision::RetryAfter(wait) => self.timer.sleep(wait).await,
@@ -116,13 +116,13 @@ impl<'a, D: StreamDecoder> SseBody<'a, D> {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<D: StreamDecoder> BodySink for SseBody<'_, D> {
-    async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<Reading> {
+    async fn chunk(&mut self, bytes: &[u8]) -> anyhow::Result<ControlFlow<()>> {
         for payload in self.sse.push(bytes)? {
             self.handle_payload(&payload).await?;
         }
         Ok(match self.decoder.is_done() {
-            true => Reading::Done,
-            false => Reading::More,
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
         })
     }
 }
@@ -193,18 +193,18 @@ pub mod testing {
             &self,
             request: &HttpRequest,
             body: &mut dyn BodySink,
-        ) -> Result<HttpReply, SendError> {
+        ) -> Result<(), PostError> {
             self.requests.lock().unwrap().push(request.clone());
             match self.next_reply() {
-                Scripted::Body(chunks) => Ok(HttpReply::Delivered(
-                    deliver(futures_util::stream::iter(chunks), body).await,
-                )),
-                Scripted::Failed(status) => Ok(HttpReply::Failed(HttpFailure {
+                Scripted::Body(chunks) => deliver(futures_util::stream::iter(chunks), body)
+                    .await
+                    .map_err(PostError::Body),
+                Scripted::Failed(status) => Err(PostError::Status(HttpFailure {
                     status,
                     retry_after: None,
                     body: "nope".into(),
                 })),
-                Scripted::Unsent(error) => Err(error),
+                Scripted::Unsent(error) => Err(PostError::Unsent(error)),
             }
         }
     }
