@@ -5,7 +5,7 @@ ESP32_TARGET=riscv32imc-unknown-none-elf
 WASM_TARGET=wasm32-unknown-unknown
 PI_ZERO_2_W_TARGET=aarch64-unknown-linux-musl
 ESP32_FIRMWARE=crates/runner-esp32
-ESP32_CRATES=(-p ui-protocol -p runner)
+ESP32_CRATES=(-p ui-protocol -p llm -p runner)
 # The C3 has no atomic compare-and-swap. In the firmware esp-hal makes portable-atomic assume a
 # single core; the crates linted on their own need to be told the same.
 ESP32_LINT_FLAGS="--cfg portable_atomic_unsafe_assume_single_core"
@@ -42,6 +42,7 @@ check_format() {
 lint_native() {
     step "Linting the workspace"
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p runner-linux --features stub -- -D warnings
     (cd "$ESP32_FIRMWARE" && cargo clippy --lib --tests --target "$(host_target)" -- -D warnings)
 }
 
@@ -53,7 +54,7 @@ lint_wasm() {
 lint_esp32() {
     step "Linting the no_std crates for the ESP32"
     RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy "${ESP32_CRATES[@]}" --target "$ESP32_TARGET" -- -D warnings
-    RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy -p runner --no-default-features --target "$ESP32_TARGET" -- -D warnings
+    RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy -p llm -p runner --no-default-features --target "$ESP32_TARGET" -- -D warnings
     (cd "$ESP32_FIRMWARE" && cargo clippy --release -- -D warnings)
 }
 

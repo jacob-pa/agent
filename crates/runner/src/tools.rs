@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use anyhow::anyhow;
 use serde_json::Value;
 
-use crate::conversation::ToolSpec;
+use llm::conversation::ToolSpec;
 
 #[derive(Default)]
 pub struct Toolbox {

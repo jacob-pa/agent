@@ -1,0 +1,37 @@
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+pub mod config;
+pub mod conversation;
+pub mod model;
+pub mod platform;
+pub mod providers;
+#[cfg(any(test, feature = "stub"))]
+pub mod stub;
+#[cfg(test)]
+mod test_log;
+pub mod transport;
+
+pub use maybe_send::{MaybeSend, MaybeSync};
+pub use providers::build_model;
+
+// Single-threaded embedded executors hold types that are not Send, such as network stacks, so
+// the platform traits only demand Send and Sync when the `send` feature asks for them.
+#[cfg(feature = "send")]
+mod maybe_send {
+    pub trait MaybeSend: Send {}
+    impl<T: Send + ?Sized> MaybeSend for T {}
+
+    pub trait MaybeSync: Sync {}
+    impl<T: Sync + ?Sized> MaybeSync for T {}
+}
+
+#[cfg(not(feature = "send"))]
+mod maybe_send {
+    pub trait MaybeSend {}
+    impl<T: ?Sized> MaybeSend for T {}
+
+    pub trait MaybeSync {}
+    impl<T: ?Sized> MaybeSync for T {}
+}

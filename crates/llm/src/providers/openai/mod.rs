@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::api_model::{Api, ApiModel};
 use super::{CredentialSources, Profile};
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::conversation::{Message, ToolSpec};
 use crate::platform::credentials::Credential;
 use accumulator::Accumulator;
@@ -32,11 +32,11 @@ pub struct OpenAi;
 impl Api for OpenAi {
     type Decoder = Accumulator;
 
-    fn path(_config: &AgentConfig) -> String {
+    fn path(_config: &LlmConfig) -> String {
         "/chat/completions".into()
     }
 
-    fn headers(_config: &AgentConfig) -> Vec<(String, String)> {
+    fn headers(_config: &LlmConfig) -> Vec<(String, String)> {
         Vec::new()
     }
 
@@ -45,7 +45,7 @@ impl Api for OpenAi {
         ("authorization".into(), format!("Bearer {secret}"))
     }
 
-    fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+    fn body(config: &LlmConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
         request::body(config, messages, tools)
     }
 }
@@ -56,18 +56,18 @@ mod tests {
     use ui_protocol::BlockKind;
 
     use super::*;
-    use crate::config::test_agent_config;
+    use crate::config::test_llm_config;
     use crate::conversation::Content;
     use crate::model::StreamEvent;
     use crate::model::{Model, StopReason};
     use crate::providers::Provider;
     use crate::transport::testing::{RecordingSink, ScriptedHttp, sse, streaming, transport};
 
-    fn config() -> AgentConfig {
-        AgentConfig {
+    fn config() -> LlmConfig {
+        LlmConfig {
             provider: Provider::OpenAi,
             api_base: Some("https://api.test/v1/".into()),
-            ..test_agent_config()
+            ..test_llm_config()
         }
     }
 

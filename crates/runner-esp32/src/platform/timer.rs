@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use core::time::Duration;
 
-use runner::platform::timer::Timer;
+use llm::platform::timer::Timer;
 
 pub struct EmbassyTimer;
 

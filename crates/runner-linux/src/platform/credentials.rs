@@ -1,7 +1,7 @@
 use anyhow::Context;
 use async_trait::async_trait;
-use runner::platform::credentials::{Credential, Credentials};
-use runner::providers::CredentialSources;
+use llm::platform::credentials::{Credential, Credentials};
+use llm::providers::CredentialSources;
 
 #[cfg_attr(test, autospy::autospy)]
 pub trait Environment {

@@ -16,6 +16,7 @@ bench = false
 anyhow = { version = "1.0.105", default-features = false }
 async-trait = "0.1.92"
 httparse = { version = "1.10.1", default-features = false }
+llm = { path = "../llm", default-features = false }
 runner = { path = "../runner", default-features = false }
 serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
 simple-dns = { version = "0.13.1", default-features = false, features = ["alloc"] }
@@ -49,7 +50,7 @@ autospy = "1.6.1"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
-runner = { path = "../runner" }
+llm = { path = "../llm" }
 serde_json = "1.0.157"
 toml = "1.2.3"
 

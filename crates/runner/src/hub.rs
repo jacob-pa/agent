@@ -5,12 +5,12 @@ use alloc::vec::Vec;
 use anyhow::Context;
 
 use crate::broadcast::{Broadcast, Receiver};
-use crate::conversation::{Content, Message};
-use crate::model::{EventSink, StreamEvent};
 use crate::session::Session;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
+use llm::conversation::{Content, Message};
+use llm::model::{EventSink, StreamEvent};
 use ui_protocol::ServerMsg;
 use ui_protocol::server::{Admission, Server};
 

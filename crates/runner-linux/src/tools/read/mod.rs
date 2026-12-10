@@ -5,7 +5,7 @@ mod listing;
 use std::sync::Arc;
 
 use anyhow::Context;
-use runner::conversation::ToolSpec;
+use llm::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::{Value, json};
 

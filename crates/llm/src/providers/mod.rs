@@ -1,6 +1,6 @@
 pub mod anthropic;
 mod api_model;
-mod decoding;
+pub(crate) mod decoding;
 pub mod gemini;
 pub mod openai;
 mod profile;
@@ -9,7 +9,7 @@ use alloc::boxed::Box;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::model::Model;
 use crate::transport::Transport;
 pub use profile::{CredentialSources, Profile};
@@ -35,7 +35,7 @@ impl Provider {
     }
 }
 
-pub fn build_model(config: AgentConfig, transport: Transport) -> Box<dyn Model> {
+pub fn build_model(config: LlmConfig, transport: Transport) -> Box<dyn Model> {
     (config.provider.profile().build_model)(config, transport)
 }
 
@@ -44,15 +44,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::config::test_agent_config;
+    use crate::config::test_llm_config;
     use crate::conversation::Message;
     use crate::transport::testing::{RecordingSink, Scripted, ScriptedHttp, transport};
 
     async fn url_called_for(provider: Provider) -> alloc::string::String {
         let http = ScriptedHttp::replying([Scripted::Failed(400)]);
-        let config = AgentConfig {
+        let config = LlmConfig {
             provider,
-            ..test_agent_config()
+            ..test_llm_config()
         };
         let _ = build_model(config, transport(&http))
             .stream(&[Message::user_text("hi")], &[], &RecordingSink::default())

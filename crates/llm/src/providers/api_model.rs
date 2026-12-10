@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 
 use serde_json::Value;
 
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::conversation::{Message, ToolSpec, with_user_messages_joined};
 use crate::model::{EventSink, Model, Response};
 use crate::platform::credentials::Credential;
@@ -15,20 +15,20 @@ use crate::transport::{ApiRequest, StreamDecoder, Transport};
 // What sets one provider's HTTP API apart; everything else about calling a model is shared.
 pub trait Api: 'static {
     type Decoder: StreamDecoder;
-    fn path(config: &AgentConfig) -> String;
-    fn headers(config: &AgentConfig) -> Vec<(String, String)>;
+    fn path(config: &LlmConfig) -> String;
+    fn headers(config: &LlmConfig) -> Vec<(String, String)>;
     fn auth_header(credential: Credential) -> (String, String);
-    fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value;
+    fn body(config: &LlmConfig, messages: &[Message], tools: &[ToolSpec]) -> Value;
 }
 
 pub struct ApiModel<A> {
     transport: Transport,
-    config: AgentConfig,
+    config: LlmConfig,
     api: PhantomData<fn() -> A>,
 }
 
 impl<A: Api> ApiModel<A> {
-    pub fn new(transport: Transport, config: AgentConfig) -> Self {
+    pub fn new(transport: Transport, config: LlmConfig) -> Self {
         Self {
             transport,
             config,
@@ -36,7 +36,7 @@ impl<A: Api> ApiModel<A> {
         }
     }
 
-    pub fn boxed(config: AgentConfig, transport: Transport) -> Box<dyn Model> {
+    pub fn boxed(config: LlmConfig, transport: Transport) -> Box<dyn Model> {
         Box::new(Self::new(transport, config))
     }
 
@@ -74,7 +74,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::config::test_agent_config;
+    use crate::config::test_llm_config;
     use crate::model::{StopReason, StreamEvent};
     use crate::transport::testing::{RecordingSink, ScriptedHttp, streaming, transport};
 
@@ -103,11 +103,11 @@ mod tests {
     impl Api for TestApi {
         type Decoder = EndAtOnce;
 
-        fn path(config: &AgentConfig) -> String {
+        fn path(config: &LlmConfig) -> String {
             format!("/models/{}", config.model)
         }
 
-        fn headers(_config: &AgentConfig) -> Vec<(String, String)> {
+        fn headers(_config: &LlmConfig) -> Vec<(String, String)> {
             alloc::vec![("version".into(), "1".into())]
         }
 
@@ -116,19 +116,19 @@ mod tests {
             ("auth".into(), secret)
         }
 
-        fn body(config: &AgentConfig, messages: &[Message], _tools: &[ToolSpec]) -> Value {
+        fn body(config: &LlmConfig, messages: &[Message], _tools: &[ToolSpec]) -> Value {
             json!({"model": config.model, "messages": messages.len()})
         }
     }
 
-    fn config(api_base: &str) -> AgentConfig {
-        AgentConfig {
+    fn config(api_base: &str) -> LlmConfig {
+        LlmConfig {
             api_base: Some(api_base.into()),
-            ..test_agent_config()
+            ..test_llm_config()
         }
     }
 
-    async fn stream(http: &ScriptedHttp, config: AgentConfig) -> Vec<StreamEvent> {
+    async fn stream(http: &ScriptedHttp, config: LlmConfig) -> Vec<StreamEvent> {
         let model = ApiModel::<TestApi>::boxed(config, transport(http));
         let sink = RecordingSink::default();
         let response = model.stream(&[Message::user_text("hi")], &[], &sink).await;

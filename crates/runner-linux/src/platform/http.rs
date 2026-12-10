@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use runner::platform::http::{
+use llm::platform::http::{
     BodySink, Http, HttpFailure, HttpRequest, PostError, SendError, deliver, parse_retry_after,
 };
 

@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use runner::providers::{Profile, Provider};
+use llm::providers::{Profile, Provider};
 
 const WIFI_SECRETS: [&str; 2] = ["WIFI_SSID", "WIFI_PASSWORD"];
 const AGENT_TOML: &str = "../../package/agent.toml";

@@ -5,7 +5,7 @@ mod render;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use runner::conversation::ToolSpec;
+use llm::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::{Value, json};
 

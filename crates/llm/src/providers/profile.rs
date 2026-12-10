@@ -1,6 +1,6 @@
 use alloc::boxed::Box;
 
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::model::Model;
 use crate::transport::Transport;
 
@@ -10,7 +10,7 @@ pub struct Profile {
     pub default_api_base: &'static str,
     pub credentials: CredentialSources,
     pub ca_certificate_variable: &'static str,
-    pub build_model: fn(AgentConfig, Transport) -> Box<dyn Model>,
+    pub build_model: fn(LlmConfig, Transport) -> Box<dyn Model>,
 }
 
 // Where a platform may look for the secret, in order of preference.

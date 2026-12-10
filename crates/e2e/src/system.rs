@@ -3,6 +3,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use llm::stub::{Call, Reply};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
@@ -18,6 +19,11 @@ pub const API_KEY: &str = "e2e-key";
 pub const MODEL: &str = "e2e-model";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub enum Model {
+    Stub(Vec<Reply>),
+    Api { base_url: String },
+}
+
 pub struct System {
     binaries: Binaries,
     config: PathBuf,
@@ -28,12 +34,13 @@ pub struct System {
 }
 
 impl System {
-    pub async fn start(api_base: &str) -> anyhow::Result<Self> {
+    pub async fn start(model: Model) -> anyhow::Result<Self> {
         let binaries = Binaries::build().await?;
         let dir = tempfile::tempdir()?;
         build_web_page(&dir.path().join("dist")).await?;
         let ports = Ports::pick()?;
-        let config = write_config(dir.path(), api_base, &ports)?;
+        let model_config = write_model_config(dir.path(), &model)?;
+        let config = write_config(dir.path(), &model_config, &ports)?;
         let runner = spawn_runner(&binaries.runner, &config)?;
         wait_for_port(ports.runner).await?;
         let web = spawn_web(&binaries.ui_linux, &config)?;
@@ -102,6 +109,14 @@ impl System {
             .context("the runner did not exit")??)
     }
 
+    pub fn stub_calls(&self) -> anyhow::Result<Vec<Call>> {
+        let record = std::fs::read_to_string(stub_files(self.dir.path()).record)?;
+        record
+            .lines()
+            .map(|line| Ok(serde_json::from_str(line)?))
+            .collect()
+    }
+
     pub fn saved_session(&self) -> anyhow::Result<String> {
         Ok(std::fs::read_to_string(
             self.dir.path().join("session.jsonl"),
@@ -127,6 +142,8 @@ impl Binaries {
             "runner-linux",
             "-p",
             "ui-linux",
+            "--features",
+            "runner-linux/stub",
             "--message-format=json",
         ]);
         if !cfg!(debug_assertions) {
@@ -201,13 +218,48 @@ impl Ports {
     }
 }
 
-fn write_config(dir: &Path, api_base: &str, ports: &Ports) -> anyhow::Result<PathBuf> {
+struct StubFiles {
+    script: PathBuf,
+    record: PathBuf,
+}
+
+fn stub_files(dir: &Path) -> StubFiles {
+    StubFiles {
+        script: dir.join("stub-script.json"),
+        record: dir.join("stub-record.jsonl"),
+    }
+}
+
+fn write_model_config(dir: &Path, model: &Model) -> anyhow::Result<String> {
+    match model {
+        Model::Stub(replies) => {
+            let files = stub_files(dir);
+            std::fs::write(&files.script, serde_json::to_string(replies)?)?;
+            Ok(stub_config(&files))
+        }
+        Model::Api { base_url } => Ok(api_config(base_url)),
+    }
+}
+
+fn stub_config(files: &StubFiles) -> String {
+    format!(
+        "[stub]\nscript = \"{}\"\nrecord = \"{}\"\n",
+        files.script.display(),
+        files.record.display()
+    )
+}
+
+fn api_config(base_url: &str) -> String {
+    format!("api_base = \"{base_url}\"\n")
+}
+
+fn write_config(dir: &Path, model_config: &str, ports: &Ports) -> anyhow::Result<PathBuf> {
     let path = dir.join("agent.toml");
-    std::fs::write(&path, config_text(dir, api_base, ports))?;
+    std::fs::write(&path, config_text(dir, model_config, ports))?;
     Ok(path)
 }
 
-fn config_text(dir: &Path, api_base: &str, ports: &Ports) -> String {
+fn config_text(dir: &Path, model_config: &str, ports: &Ports) -> String {
     format!(
         r#"
 [agent]
@@ -217,7 +269,7 @@ effort = "low"
 thinking_display = "summarized"
 fallbacks = false
 system_prompt = "You are under test."
-api_base = "{api_base}"
+{model_config}
 
 [runner]
 listen = "127.0.0.1:{runner}"
@@ -343,7 +395,7 @@ mod tests {
 
     #[test]
     fn config_points_everything_at_the_test_ports_and_fake_api() {
-        let text = config_text(Path::new("/d"), "http://fake", &ports());
+        let text = config_text(Path::new("/d"), &api_config("http://fake"), &ports());
         assert!(text.contains(r#"api_base = "http://fake""#));
         assert!(text.contains(r#"listen = "127.0.0.1:1111""#));
         assert!(text.contains(r#"listen = "127.0.0.1:2222""#));
@@ -352,13 +404,46 @@ mod tests {
 
     #[test]
     fn config_lets_the_served_page_reach_the_runner() {
-        let text = config_text(Path::new("/d"), "http://fake", &ports());
+        let text = config_text(Path::new("/d"), &api_config("http://fake"), &ports());
         assert!(text.contains(r#"allowed_origins = ["http://127.0.0.1:2222"]"#));
     }
 
     #[test]
+    fn stub_config_names_the_script_and_record_in_the_given_dir() {
+        let text = config_text(
+            Path::new("/d"),
+            &stub_config(&stub_files(Path::new("/d"))),
+            &ports(),
+        );
+        assert!(text.contains(
+            "[stub]\nscript = \"/d/stub-script.json\"\nrecord = \"/d/stub-record.jsonl\"\n"
+        ));
+    }
+
+    #[test]
+    fn config_is_valid_toml_with_either_model() {
+        let stub = stub_config(&stub_files(Path::new("/d")));
+        for model_config in [stub, api_config("http://fake")] {
+            let text = config_text(Path::new("/d"), &model_config, &ports());
+            assert!(text.parse::<toml::Table>().is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_stub_model_writes_its_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let replies = vec![Reply { content: vec![] }];
+        write_model_config(dir.path(), &Model::Stub(replies.clone())).unwrap();
+        let script = std::fs::read_to_string(stub_files(dir.path()).script).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<Reply>>(&script).unwrap(),
+            replies
+        );
+    }
+
+    #[test]
     fn config_keeps_files_in_the_given_dir() {
-        let text = config_text(Path::new("/d"), "http://fake", &ports());
+        let text = config_text(Path::new("/d"), &api_config("http://fake"), &ports());
         assert!(text.contains(r#"session_file = "/d/session.jsonl""#));
         assert!(text.contains(r#"static_dir = "/d/dist""#));
     }

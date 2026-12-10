@@ -2,6 +2,8 @@ mod config;
 #[cfg(test)]
 mod log_capture;
 mod platform;
+#[cfg(any(test, feature = "stub"))]
+mod stub;
 mod tools;
 mod websocket;
 
@@ -14,12 +16,14 @@ use axum::extract::ws::WebSocketUpgrade;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use llm::config::LlmConfig;
+use llm::model::Model;
+use llm::transport::Transport;
 use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
 use runner::tools::{Tool, Toolbox};
-use runner::transport::Transport;
 use tokio::net::TcpListener;
 use tokio::task::JoinError;
 
@@ -38,10 +42,28 @@ async fn main() -> anyhow::Result<()> {
 
 async fn run(config_path: &Path, env: &impl Environment) -> anyhow::Result<()> {
     let config = Config::load(config_path)?;
-    let auth = Auth::detect(&config.agent.provider.profile().credentials, env)?;
-    log_start(&config, &auth);
+    let model = build_model(&config, env)?;
     let listener = tokio::net::TcpListener::bind(&config.runner.listen).await?;
-    run_until_detached(&config, auth, listener).await
+    run_until_detached(&config, model, listener).await
+}
+
+fn build_model(config: &Config, env: &impl Environment) -> anyhow::Result<Box<dyn Model>> {
+    #[cfg(any(test, feature = "stub"))]
+    if let Some(stub) = &config.stub {
+        return stub::model(stub);
+    }
+    provider_model(&config.agent.llm, env)
+}
+
+fn provider_model(llm: &LlmConfig, env: &impl Environment) -> anyhow::Result<Box<dyn Model>> {
+    let auth = Auth::detect(&llm.provider.profile().credentials, env)?;
+    log_start(llm, &auth);
+    let transport = Transport::new(
+        Box::new(ReqwestHttp::new()?),
+        Box::new(auth),
+        Box::new(TokioTimer),
+    );
+    Ok(llm::build_model(llm.clone(), transport))
 }
 
 fn init_tracing() -> anyhow::Result<()> {
@@ -59,10 +81,10 @@ fn config_path(mut args: impl Iterator<Item = String>) -> PathBuf {
         .unwrap_or_else(|| "package/agent.toml".into())
 }
 
-fn log_start(config: &Config, auth: &Auth) {
+fn log_start(llm: &LlmConfig, auth: &Auth) {
     tracing::info!(
-        provider = ?config.agent.provider,
-        model = %config.agent.model,
+        provider = ?llm.provider,
+        model = %llm.model,
         auth = auth.describe(),
         "starting runner"
     );
@@ -70,11 +92,11 @@ fn log_start(config: &Config, auth: &Auth) {
 
 async fn run_until_detached(
     config: &Config,
-    auth: Auth,
+    model: Box<dyn Model>,
     listener: TcpListener,
 ) -> anyhow::Result<()> {
     let hub = Hub::start(load_session(config).await?, EVENT_BACKLOG);
-    let agent = build_agent(hub, auth, config)?;
+    let agent = build_agent(hub, model, config)?;
     let server = Server {
         hub,
         clients: runner::leak(config.clients.clone()),
@@ -92,19 +114,10 @@ async fn load_session(config: &Config) -> anyhow::Result<Session> {
     Ok(session)
 }
 
-fn build_agent(hub: &'static Hub, auth: Auth, config: &Config) -> anyhow::Result<Agent> {
-    let transport = Transport::new(
-        Box::new(ReqwestHttp::new()?),
-        Box::new(auth),
-        Box::new(TokioTimer),
-    );
+fn build_agent(hub: &'static Hub, model: Box<dyn Model>, config: &Config) -> anyhow::Result<Agent> {
     let tools = build_tools(&config.runner)?;
-    Ok(Agent::from_config(
-        hub,
-        config.agent.clone(),
-        transport,
-        tools,
-    ))
+    let max_steps = config.agent.max_steps_per_turn;
+    Ok(Agent::new(hub, model, tools, max_steps))
 }
 
 fn build_tools(runner: &RunnerConfig) -> anyhow::Result<Toolbox> {
@@ -249,12 +262,8 @@ mod tests {
             .collect()
     }
 
-    fn auth() -> Auth {
-        Auth::detect(
-            &runner::providers::anthropic::PROFILE.credentials,
-            &api_key_env(),
-        )
-        .unwrap()
+    fn model(config: &Config) -> Box<dyn Model> {
+        build_model(config, &api_key_env()).unwrap()
     }
 
     async fn next_server_message(
@@ -338,6 +347,21 @@ mod tests {
         assert!(error.to_string().contains("ANTHROPIC_API_KEY"));
     }
 
+    #[test]
+    fn a_configured_stub_replaces_the_model_and_needs_no_credentials() {
+        let logs = Logs::capture();
+        let folder = tempfile::tempdir().unwrap();
+        let script = folder.path().join("script.json");
+        std::fs::write(&script, "[]").unwrap();
+        let mut config = config_in(folder.path());
+        config.stub = Some(stub::StubConfig {
+            script,
+            record: folder.path().join("record.jsonl"),
+        });
+        assert!(build_model(&config, &empty_env()).is_ok());
+        assert!(logs.text().contains("replying from a script, not a model"));
+    }
+
     #[tokio::test]
     async fn bad_listen_address_is_an_error_after_logging_the_start() {
         let logs = Logs::capture();
@@ -357,8 +381,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         let config = config_in(folder.path());
+        let model = model(&config);
         let running =
-            tokio::spawn(async move { run_until_detached(&config, auth(), listener).await });
+            tokio::spawn(async move { run_until_detached(&config, model, listener).await });
         let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         assert_eq!(
             next_server_message(&mut client).await,
@@ -383,7 +408,8 @@ mod tests {
         let mut config = config_in(folder.path());
         config.runner.read_folder = Some("/no/such/folder".into());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        assert!(run_until_detached(&config, auth(), listener).await.is_err());
+        let model = model(&config);
+        assert!(run_until_detached(&config, model, listener).await.is_err());
     }
 
     #[tokio::test]
@@ -393,7 +419,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         let config = config_in(folder.path());
-        tokio::spawn(async move { run_until_detached(&config, auth(), listener).await });
+        let model = model(&config);
+        tokio::spawn(async move { run_until_detached(&config, model, listener).await });
         let mut request =
             tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url)
                 .unwrap();
@@ -418,7 +445,8 @@ mod tests {
         let mut config = config_in(folder.path());
         config.runner.session_file = folder.path().to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        assert!(run_until_detached(&config, auth(), listener).await.is_err());
+        let model = model(&config);
+        assert!(run_until_detached(&config, model, listener).await.is_err());
     }
 
     #[test]

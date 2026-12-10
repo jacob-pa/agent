@@ -11,13 +11,13 @@ use embassy_net::Stack;
 use embassy_net::dns::DnsSocket;
 use embassy_net::tcp::client::{TcpClient, TcpClientState};
 use embedded_io_async::Read;
+use llm::platform::http::{
+    BodySink, Http, HttpFailure, HttpRequest, PostError, SendError, parse_retry_after,
+};
 use reqwless::client::{HttpClient, TlsConfig, TlsVerify};
 use reqwless::headers::ContentType;
 use reqwless::request::{Method, RequestBuilder};
 use reqwless::response::Response;
-use runner::platform::http::{
-    BodySink, Http, HttpFailure, HttpRequest, PostError, SendError, parse_retry_after,
-};
 
 pub const TCP_BUFFER: usize = 4096;
 pub type TcpState = TcpClientState<1, TCP_BUFFER, TCP_BUFFER>;

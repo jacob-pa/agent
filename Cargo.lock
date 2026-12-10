@@ -545,11 +545,13 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
+ "llm",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "toml",
 ]
 
 [[package]]
@@ -1193,6 +1195,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "llm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "autospy",
+ "critical-section",
+ "embassy-sync",
+ "futures-util",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-protocol",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1738,6 +1757,7 @@ dependencies = [
  "embassy-sync",
  "futures-sink",
  "futures-util",
+ "llm",
  "log",
  "serde",
  "serde_json",
@@ -1755,6 +1775,7 @@ dependencies = [
  "axum",
  "critical-section",
  "futures-util",
+ "llm",
  "reqwest",
  "runner",
  "serde",

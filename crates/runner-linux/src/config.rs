@@ -11,6 +11,8 @@ pub struct Config {
     pub runner: RunnerConfig,
     #[serde(default)]
     pub clients: ClientsConfig,
+    #[cfg(any(test, feature = "stub"))]
+    pub stub: Option<crate::stub::StubConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -38,9 +40,10 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use runner::providers::Provider;
+    use llm::providers::Provider;
 
     use super::*;
+    use crate::stub::StubConfig;
 
     const VALID: &str = r#"
         [agent]
@@ -62,12 +65,12 @@ mod tests {
     #[test]
     fn parses_agent_section() {
         let config = Config::parse(VALID).unwrap();
-        assert_eq!(config.agent.model, "m");
-        assert_eq!(config.agent.max_tokens, 10);
-        assert_eq!(config.agent.effort.as_deref(), Some("high"));
-        assert_eq!(config.agent.thinking_display, "omitted");
-        assert_eq!(config.agent.system_prompt, "sys");
-        assert!(config.agent.fallbacks);
+        assert_eq!(config.agent.llm.model, "m");
+        assert_eq!(config.agent.llm.max_tokens, 10);
+        assert_eq!(config.agent.llm.effort.as_deref(), Some("high"));
+        assert_eq!(config.agent.llm.thinking_display, "omitted");
+        assert_eq!(config.agent.llm.system_prompt, "sys");
+        assert!(config.agent.llm.fallbacks);
     }
 
     #[test]
@@ -116,7 +119,7 @@ mod tests {
     #[test]
     fn api_base_defaults_to_anthropic() {
         assert_eq!(
-            Config::parse(VALID).unwrap().agent.api_base(),
+            Config::parse(VALID).unwrap().agent.llm.api_base(),
             "https://api.anthropic.com"
         );
     }
@@ -125,7 +128,7 @@ mod tests {
     fn provider_can_be_chosen() {
         let text = VALID.replace("[agent]", "[agent]\nprovider = \"gemini\"");
         assert_eq!(
-            Config::parse(&text).unwrap().agent.provider,
+            Config::parse(&text).unwrap().agent.llm.provider,
             Provider::Gemini
         );
     }
@@ -142,7 +145,10 @@ mod tests {
             "fallbacks = true",
             "fallbacks = true\napi_base = \"http://x\"",
         );
-        assert_eq!(Config::parse(&text).unwrap().agent.api_base(), "http://x");
+        assert_eq!(
+            Config::parse(&text).unwrap().agent.llm.api_base(),
+            "http://x"
+        );
     }
 
     #[test]
@@ -180,6 +186,23 @@ mod tests {
     }
 
     #[test]
+    fn no_stub_unless_configured() {
+        assert_eq!(Config::parse(VALID).unwrap().stub, None);
+    }
+
+    #[test]
+    fn stub_section_is_read() {
+        let text = format!("{VALID}\n[stub]\nscript = \"s.json\"\nrecord = \"r.jsonl\"");
+        assert_eq!(
+            Config::parse(&text).unwrap().stub,
+            Some(StubConfig {
+                script: "s.json".into(),
+                record: "r.jsonl".into()
+            })
+        );
+    }
+
+    #[test]
     fn missing_runner_section_is_an_error() {
         let text = VALID.split("[runner]").next().unwrap();
         assert!(Config::parse(text).is_err());
@@ -195,7 +218,7 @@ mod tests {
     fn load_reads_file() {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), VALID).unwrap();
-        assert_eq!(Config::load(file.path()).unwrap().agent.model, "m");
+        assert_eq!(Config::load(file.path()).unwrap().agent.llm.model, "m");
     }
 
     #[test]

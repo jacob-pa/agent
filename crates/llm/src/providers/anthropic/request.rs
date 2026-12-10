@@ -2,10 +2,10 @@ use alloc::vec::Vec;
 
 use serde_json::{Map, Value, json};
 
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::conversation::{Message, ToolSpec};
 
-pub fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+pub fn body(config: &LlmConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
     let mut body = Map::new();
     body.insert("model".into(), json!(config.model));
     body.insert("max_tokens".into(), json!(config.max_tokens));
@@ -45,7 +45,7 @@ fn tool_definitions(tools: &[ToolSpec]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::test_agent_config;
+    use crate::config::test_llm_config;
 
     fn echo_tool() -> ToolSpec {
         ToolSpec {
@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn body_carries_config() {
-        let body = body(&test_agent_config(), &[], &[]);
+        let body = body(&test_llm_config(), &[], &[]);
         assert_eq!(body["model"], "test-model");
         assert_eq!(body["max_tokens"], 100);
         assert_eq!(body["stream"], true);
@@ -72,9 +72,9 @@ mod tests {
 
     #[test]
     fn body_omits_effort_when_unset() {
-        let config = AgentConfig {
+        let config = LlmConfig {
             effort: None,
-            ..test_agent_config()
+            ..test_llm_config()
         };
         assert!(body(&config, &[], &[]).get("output_config").is_none());
     }
@@ -82,20 +82,20 @@ mod tests {
     #[test]
     fn body_includes_messages() {
         assert_eq!(
-            body(&test_agent_config(), &[Message::user_text("hi")], &[])["messages"],
+            body(&test_llm_config(), &[Message::user_text("hi")], &[])["messages"],
             json!([{"role": "user", "content": "hi"}])
         );
     }
 
     #[test]
     fn body_omits_empty_tools() {
-        assert!(body(&test_agent_config(), &[], &[]).get("tools").is_none());
+        assert!(body(&test_llm_config(), &[], &[]).get("tools").is_none());
     }
 
     #[test]
     fn body_includes_tools_with_input_schema() {
         assert_eq!(
-            body(&test_agent_config(), &[], &[echo_tool()])["tools"],
+            body(&test_llm_config(), &[], &[echo_tool()])["tools"],
             json!([{"name": "echo", "description": "Echoes", "input_schema": {"type": "object"}}])
         );
     }
@@ -103,7 +103,7 @@ mod tests {
     #[test]
     fn body_omits_fallbacks_when_disabled() {
         assert!(
-            body(&test_agent_config(), &[], &[])
+            body(&test_llm_config(), &[], &[])
                 .get("fallbacks")
                 .is_none()
         );
@@ -111,9 +111,9 @@ mod tests {
 
     #[test]
     fn body_requests_default_fallbacks_when_enabled() {
-        let config = AgentConfig {
+        let config = LlmConfig {
             fallbacks: true,
-            ..test_agent_config()
+            ..test_llm_config()
         };
         assert_eq!(body(&config, &[], &[])["fallbacks"], "default");
     }

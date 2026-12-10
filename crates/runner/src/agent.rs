@@ -6,12 +6,10 @@ use core::ops::ControlFlow;
 
 use anyhow::anyhow;
 
-use crate::config::AgentConfig;
-use crate::conversation::{Content, Message, ToolCall, ToolResult};
 use crate::hub::{Hub, Work};
-use crate::model::{Model, Response, StopReason};
 use crate::tools::Toolbox;
-use crate::transport::Transport;
+use llm::conversation::{Content, Message, ToolCall, ToolResult};
+use llm::model::{Model, Response, StopReason};
 
 pub struct Agent {
     hub: &'static Hub,
@@ -30,17 +28,6 @@ impl Agent {
             tools,
             max_steps,
         }
-    }
-
-    pub fn from_config(
-        hub: &'static Hub,
-        config: AgentConfig,
-        transport: Transport,
-        tools: Toolbox,
-    ) -> Self {
-        let max_steps = config.max_steps_per_turn;
-        let model = crate::providers::build_model(config, transport);
-        Self::new(hub, model, tools, max_steps)
     }
 
     pub async fn run(&self) {
@@ -189,18 +176,22 @@ mod tests {
 
     use super::*;
     use crate::broadcast::Receiver;
-    use crate::config::test_agent_config;
-    use crate::conversation::{ToolSpec, parse_tool_input};
     use crate::hub::{drain, test_hub};
-    use crate::model::{EventSink, ModelSpy, StreamEvent};
     use crate::platform::store::StoreSpy;
     use crate::tools::{Tool, ToolSpy};
-    use crate::transport::testing::{ScriptedHttp, streaming, transport};
+    use llm::conversation::{ToolSpec, parse_tool_input};
+    use llm::model::{EventSink, Model, StreamEvent};
 
-    const PAUSE_TURN_STREAM: &str = concat!(
-        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"}}\n\n",
-        "data: {\"type\":\"message_stop\"}\n\n",
-    );
+    #[autospy::autospy(external)]
+    #[async_trait::async_trait]
+    trait Model {
+        async fn stream(
+            &self,
+            messages: &[Message],
+            tools: &[ToolSpec],
+            #[autospy(ignore)] events: &dyn EventSink,
+        ) -> anyhow::Result<Response>;
+    }
 
     struct Harness {
         agent: Agent,
@@ -759,22 +750,6 @@ mod tests {
         harness.model.stream.returns.set([Ok(Response::default())]);
         harness.agent.run_turn().await;
         assert_eq!(harness.model.stream.arguments.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn from_config_calls_the_configured_model_and_step_limit() {
-        let (hub, store) = test_hub(vec![Message::user_text("hi")]);
-        store.append.returns.set_fn(|_| Ok(()));
-        let http = ScriptedHttp::replying([streaming(PAUSE_TURN_STREAM)]);
-        let config = AgentConfig {
-            max_steps_per_turn: 1,
-            ..test_agent_config()
-        };
-        let agent = Agent::from_config(hub, config, transport(&http), Toolbox::default());
-        agent.run_turn().await;
-        let requests = http.requests();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].url, "https://api.test/v1/messages");
     }
 
     #[test]

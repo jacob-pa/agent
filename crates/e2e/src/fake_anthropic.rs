@@ -10,7 +10,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
-pub const SIGNATURE: &str = "fake-signature";
+const SIGNATURE: &str = "fake-signature";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply {

@@ -17,6 +17,7 @@ use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
+use llm::transport::Transport;
 use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::Hub;
@@ -24,7 +25,6 @@ use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::session::Session;
 use runner::tools::Toolbox;
-use runner::transport::Transport;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
 use runner_esp32::tools::sniff::SniffTool;
@@ -120,7 +120,13 @@ fn build_agent(
         Box::new(ApiKey(secrets.api_key)),
         Box::new(EmbassyTimer),
     );
-    Agent::from_config(hub, config.agent, transport, tools)
+    let max_steps = config.agent.max_steps_per_turn;
+    Agent::new(
+        hub,
+        llm::build_model(config.agent.llm, transport),
+        tools,
+        max_steps,
+    )
 }
 
 fn device_tools(stack: Stack<'static>, sniffer: EspSniffer, chip: EspChip) -> Toolbox {

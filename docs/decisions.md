@@ -61,16 +61,19 @@ CORS does not apply to WebSockets, so any website in the browser could otherwise
 
 ## Model providers
 
-**The runner can talk to Anthropic, OpenAI (Chat Completions) or Gemini, chosen by `provider` in `agent.toml`.**
-Each provider is an adapter behind the `Model` trait (`runner/src/providers/`). The agent loop, session and UI see only provider-neutral types (`conversation.rs`), so switching provider changes one setting. OpenAI is spoken through Chat Completions rather than the Responses API because most compatible servers (vLLM, Ollama, OpenRouter, LiteLLM) offer only that.
+**The model interface and the providers live in their own crate (`llm`), apart from the agent.**
+`llm` holds the `Model` trait, the neutral conversation types, the provider adapters, the shared transport and the platform ports they need (HTTP, credentials, timer). `runner` keeps the agent loop, session, hub and storage, and only calls a `Model`. The platforms build the model (`llm::build_model`) and hand it to `Agent::new`, so the runner never sees a transport or a provider. The model's settings (`LlmConfig`) are flattened into `[agent]` beside the agent's own `max_steps_per_turn`, so `agent.toml` did not change. `llm` is `no_std` with the same `send` feature, and `runner`'s `send` turns it on. `MaybeSend`/`MaybeSync` are defined there and re-exported by `runner`.
 
-**Everything provider-specific stays in `runner/src/providers/`.**
-Each provider module exports a `Profile`: its default API base, where its credentials come from, the variable naming its CA certificate and how to build its `Model`. `Provider::profile()` is the only list of providers. Config, the Linux credential lookup and the ESP32 build script (which takes `runner` as a build-dependency for this) read the profile instead of matching on providers, so adding one touches nothing outside that folder except the docs.
+**The runner can talk to Anthropic, OpenAI (Chat Completions) or Gemini, chosen by `provider` in `agent.toml`.**
+Each provider is an adapter behind the `Model` trait (`llm/src/providers/`). The agent loop, session and UI see only provider-neutral types (`conversation.rs`), so switching provider changes one setting. OpenAI is spoken through Chat Completions rather than the Responses API because most compatible servers (vLLM, Ollama, OpenRouter, LiteLLM) offer only that.
+
+**Everything provider-specific stays in `llm/src/providers/`.**
+Each provider module exports a `Profile`: its default API base, where its credentials come from, the variable naming its CA certificate and how to build its `Model`. `Provider::profile()` is the only list of providers. Config, the Linux credential lookup and the ESP32 build script (which takes `llm` as a build-dependency for this) read the profile instead of matching on providers, so adding one touches nothing outside that folder except the docs.
 
 **The session is stored in the neutral format, not in any provider's wire format.**
 A conversation can then continue after the provider changes. Fields only one provider understands (thinking signatures, citations, Gemini thought signatures) are kept on the block as `extra`, tagged with that provider, and sent back only to it. Blocks with no neutral meaning are kept whole as `Opaque`. Thinking from another provider is shown but not sent, because the APIs only accept thinking they signed. Gemini gets its documented placeholder signature on tool calls it didn't make. Sessions in the old Anthropic-shaped format aren't migrated.
 
-**Retries, SSE parsing and credential refresh are shared (`runner/src/transport/`); each provider only supplies a URL, headers and a `StreamDecoder`.**
+**Retries, SSE parsing and credential refresh are shared (`llm/src/transport/`); each provider only supplies a URL, headers and a `StreamDecoder`.**
 The retry rules and bounds on network input then apply to every provider alike. A provider is a unit struct implementing `Api` (path, headers, auth header, body, decoder), and one generic `ApiModel<A: Api>` implements `Model` for all of them, so calling a model is written once. What the decoders share (parsing a chunk and its `error`, starting a block when the kind of text changes, spotting tool calls) sits in `providers/decoding.rs`.
 
 **Anthropic's server-side fallback is resolved inside its adapter.**
@@ -84,14 +87,14 @@ The providers' effort scales don't line up, so mapping between them would be gue
 **The core `runner` crate is `no_std` + `alloc`.**
 So the same agent runs on constrained devices (ESP32-C3) as well as on Linux. Each platform supplies a minimal `main` of its own.
 
-**Everything platform-specific sits behind a trait, in `runner/src/platform/`.**
+**Everything platform-specific sits behind a trait, in `runner/src/platform/` and `llm/src/platform/`.**
 This keeps tokio, reqwest and axum out of the core, and makes every piece replaceable with a test double. Each platform crate implements them in its own `platform/` folder, one file per trait.
 
 **`Http` pushes the response body into a `BodySink` instead of returning a stream.**
 On the ESP32, the TCP and TLS buffers are borrowed from the request's stack frame, so a `'static` byte stream can't be returned. Pushing chunks works on both platforms. `post` returns `Ok(())` once the body is delivered, or one `PostError`: not sent (retried if transient), an error status (retried if retryable), or a failure while reading the body (never retried, since output may already have been streamed).
 
 **State is shared as `&'static` (leaked once at startup), not `Arc`.**
-The ESP32-C3 (`riscv32imc`) has no atomic compare-and-swap, so `Arc` isn't available. The `Hub` lives as long as the process, so leaking it costs nothing. Both runners leak through `runner::leak` and build the hub and agent with `Hub::start` and `Agent::from_config`, so their `main`s hold only platform wiring.
+The ESP32-C3 (`riscv32imc`) has no atomic compare-and-swap, so `Arc` isn't available. The `Hub` lives as long as the process, so leaking it costs nothing. Both runners leak through `runner::leak` and build the hub and agent with `Hub::start`, `llm::build_model` and `Agent::new`, so their `main`s hold only platform wiring.
 
 **Locks and signals come from `embassy-sync`, backed by `critical-section`.**
 It works without `std` or atomics, and on both tokio and embassy executors.
@@ -183,8 +186,11 @@ A whole reply is held in RAM, and the C3 has about 300 KiB in total.
 
 ## Testing
 
-**The end-to-end test runs the real binaries against a fake Anthropic API.**
-So the chat client and web page are tested as a user would use them, without network access or cost.
+**The end-to-end tests run the real binaries on a stub model that replies from a script and records every call.**
+So the chat client and web page are tested as a user would use them, without network access or cost, and the tests assert on what the model was sent in the neutral format rather than in one provider's wire format. The stub (`llm::stub`) is compiled only for unit tests or with the `stub` feature, which the e2e build turns on through `runner-linux/stub`, so release binaries cannot be configured to use it. It is not a `Provider`: it has no API, credentials or CA certificate, and it needs file access that the `no_std` crate lacks. So `runner-linux` selects it from a `[stub]` section naming the script and the record file, and writes the record through a `Recorder` port. Each call is recorded before the reply streams, as a JSON line, so a test in another process can read it at once. One test still talks to a fake Anthropic API over HTTP, so the request, credentials and SSE path keep an end-to-end test.
+
+**Runner tests spy on `Model` with `#[autospy(external)]`.**
+autospy emits a spy only under the defining crate's `cfg(test)`, and feature unification turns its `test` feature back on, so `llm` cannot export its spies. The tests that need one declare it on the external trait instead.
 
 **`script/check.sh` fails when unit tests cover less than 99% of lines or regions.**
 Coverage is measured with `cargo llvm-cov`. Regions count each branch, so the gate catches untested `match` arms and error paths that line coverage misses. The bar is 99% rather than 100% because some regions can't be reached usefully: each `tracing` macro's "logging is off" branch, `?` on calls that can't fail, a binary's `main`, and the `panic!` in a test's `let ... else`.

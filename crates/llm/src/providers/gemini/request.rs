@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use serde_json::{Map, Value, json};
 
 use super::accumulator::SYNTHETIC_ID_PREFIX;
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::conversation::{
     Content, Message, ProviderFields, Role, ToolCall, ToolResult, ToolSpec, merge_extra,
 };
@@ -15,7 +15,7 @@ const GEMINI: Provider = Provider::Gemini;
 // another provider have none, and this documented placeholder tells the API to accept them.
 const FOREIGN_SIGNATURE: &str = "skip_thought_signature_validator";
 
-pub fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+pub fn body(config: &LlmConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
     let mut body = Map::new();
     body.insert(
         "systemInstruction".into(),
@@ -32,7 +32,7 @@ pub fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> V
     Value::Object(body)
 }
 
-fn generation_config(config: &AgentConfig) -> Value {
+fn generation_config(config: &LlmConfig) -> Value {
     let mut thinking = json!({"includeThoughts": config.thinking_display == "summarized"});
     if let Some(effort) = &config.effort {
         thinking["thinkingLevel"] = json!(effort);
@@ -132,7 +132,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::config::test_agent_config;
+    use crate::config::test_llm_config;
 
     #[test]
     fn extra_fields_are_only_merged_into_objects() {
@@ -171,12 +171,12 @@ mod tests {
     }
 
     fn sent(messages: &[Message]) -> Value {
-        body(&test_agent_config(), messages, &[])["contents"].clone()
+        body(&test_llm_config(), messages, &[])["contents"].clone()
     }
 
     #[test]
     fn body_carries_config() {
-        let body = body(&test_agent_config(), &[], &[]);
+        let body = body(&test_llm_config(), &[], &[]);
         assert_eq!(
             body["systemInstruction"],
             json!({"parts": [{"text": "be brief"}]})
@@ -189,10 +189,10 @@ mod tests {
 
     #[test]
     fn omitted_thinking_display_and_effort_are_respected() {
-        let config = AgentConfig {
+        let config = LlmConfig {
             thinking_display: "omitted".into(),
             effort: None,
-            ..test_agent_config()
+            ..test_llm_config()
         };
         assert_eq!(
             body(&config, &[], &[])["generationConfig"]["thinkingConfig"],
@@ -208,7 +208,7 @@ mod tests {
             input_schema: json!({"type": "object"}),
         };
         assert_eq!(
-            body(&test_agent_config(), &[], &[tool])["tools"],
+            body(&test_llm_config(), &[], &[tool])["tools"],
             json!([{"functionDeclarations": [
                 {"name": "echo", "description": "Echoes", "parametersJsonSchema": {"type": "object"}}
             ]}])
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn body_omits_empty_tools() {
-        assert!(body(&test_agent_config(), &[], &[]).get("tools").is_none());
+        assert!(body(&test_llm_config(), &[], &[]).get("tools").is_none());
     }
 
     #[test]

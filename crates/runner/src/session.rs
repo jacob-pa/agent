@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 use anyhow::Context;
 use ui_protocol::Entry;
 
-use crate::conversation::Message;
 use crate::platform::store::Store;
+use llm::conversation::Message;
 
 pub struct Session {
     store: Box<dyn Store>,

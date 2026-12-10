@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::api_model::{Api, ApiModel};
 use super::{CredentialSources, Profile};
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::conversation::{Message, ToolSpec};
 use crate::model::{Response, StopReason};
 use crate::platform::credentials::Credential;
@@ -36,11 +36,11 @@ pub struct Anthropic;
 impl Api for Anthropic {
     type Decoder = Accumulator;
 
-    fn path(_config: &AgentConfig) -> String {
+    fn path(_config: &LlmConfig) -> String {
         "/v1/messages".into()
     }
 
-    fn headers(config: &AgentConfig) -> Vec<(String, String)> {
+    fn headers(config: &LlmConfig) -> Vec<(String, String)> {
         let mut headers = vec![("anthropic-version".into(), API_VERSION.into())];
         if config.fallbacks {
             headers.push(("anthropic-beta".into(), FALLBACK_BETA.into()));
@@ -55,7 +55,7 @@ impl Api for Anthropic {
         }
     }
 
-    fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+    fn body(config: &LlmConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
         request::body(config, messages, tools)
     }
 }
@@ -92,7 +92,7 @@ mod tests {
     use ui_protocol::BlockKind;
 
     use super::*;
-    use crate::config::test_agent_config;
+    use crate::config::test_llm_config;
     use crate::conversation::Content;
     use crate::model::Model;
     use crate::model::StreamEvent;
@@ -108,7 +108,7 @@ mod tests {
         "data: {\"type\":\"message_stop\"}\n\n",
     );
 
-    fn anthropic(http: &ScriptedHttp, config: AgentConfig) -> ApiModel<Anthropic> {
+    fn anthropic(http: &ScriptedHttp, config: LlmConfig) -> ApiModel<Anthropic> {
         ApiModel::new(transport(http), config)
     }
 
@@ -123,7 +123,7 @@ mod tests {
     #[tokio::test]
     async fn streams_response_and_events() {
         let http = ScriptedHttp::replying([streaming(HELLO_STREAM)]);
-        let (result, events) = stream_with(&anthropic(&http, test_agent_config())).await;
+        let (result, events) = stream_with(&anthropic(&http, test_llm_config())).await;
         let response = result.unwrap();
         assert_eq!(response.content, [Content::text("Hello")]);
         assert_eq!(response.stop_reason, Some(StopReason::EndTurn));
@@ -140,7 +140,7 @@ mod tests {
     #[tokio::test]
     async fn posts_to_messages_endpoint_with_headers_and_body() {
         let http = ScriptedHttp::replying([streaming(HELLO_STREAM)]);
-        stream_with(&anthropic(&http, test_agent_config()))
+        stream_with(&anthropic(&http, test_llm_config()))
             .await
             .0
             .unwrap();
@@ -162,9 +162,9 @@ mod tests {
     #[tokio::test]
     async fn fallbacks_add_beta_header() {
         let http = ScriptedHttp::replying([streaming(HELLO_STREAM)]);
-        let config = AgentConfig {
+        let config = LlmConfig {
             fallbacks: true,
-            ..test_agent_config()
+            ..test_llm_config()
         };
         stream_with(&anthropic(&http, config)).await.0.unwrap();
         let headers = http.requests().remove(0).headers;
@@ -174,7 +174,7 @@ mod tests {
     #[tokio::test]
     async fn bad_payload_is_an_error() {
         let http = ScriptedHttp::replying([streaming("data: not json\n\n")]);
-        let error = stream_with(&anthropic(&http, test_agent_config()))
+        let error = stream_with(&anthropic(&http, test_llm_config()))
             .await
             .0
             .unwrap_err();
@@ -184,7 +184,7 @@ mod tests {
     #[tokio::test]
     async fn stream_ending_early_is_an_error() {
         let http = ScriptedHttp::replying([streaming("data: {\"type\":\"ping\"}\n\n")]);
-        let error = stream_with(&anthropic(&http, test_agent_config()))
+        let error = stream_with(&anthropic(&http, test_llm_config()))
             .await
             .0
             .unwrap_err();

@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 
 use ui_protocol::{Block, BlockKind, Entry};
 
-use crate::conversation::{Content, Message};
+use llm::conversation::{Content, Message};
 
 pub fn entries(messages: &[Message]) -> Vec<Entry> {
     let mut entries = Vec::new();
@@ -39,8 +39,8 @@ mod tests {
     use ui_protocol::Role;
 
     use super::*;
-    use crate::conversation::{ToolCall, ToolResult};
-    use crate::providers::Provider;
+    use llm::conversation::{ToolCall, ToolResult};
+    use llm::providers::Provider;
 
     fn thinking(text: &str) -> Block {
         Block {

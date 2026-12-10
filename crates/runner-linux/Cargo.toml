@@ -7,12 +7,17 @@ edition = "2024"
 name = "runner"
 path = "src/main.rs"
 
+[features]
+# Lets `[stub]` in agent.toml replace the model with replies from a script, for end-to-end tests.
+stub = ["llm/stub"]
+
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["ws"] }
 critical-section = { version = "1.2.0", features = ["std"] }
 futures-util = "0.3.34"
+llm = { version = "0.1.0", path = "../llm" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "rustls", "http2"] }
 runner = { version = "0.1.0", path = "../runner" }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -24,6 +29,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 autospy = "1.6.1"
+llm = { version = "0.1.0", path = "../llm", features = ["stub"] }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"
 tokio = { version = "1.54.1", features = ["test-util", "macros", "rt-multi-thread"] }

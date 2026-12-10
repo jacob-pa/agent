@@ -6,7 +6,7 @@ edition = "2024"
 [features]
 default = ["send"]
 # Requires every platform type to be Send, so the agent can run on a multi-threaded executor.
-send = []
+send = ["llm/send"]
 
 [dependencies]
 anyhow = { version = "1.0.105", default-features = false }
@@ -14,6 +14,7 @@ async-trait = "0.1.92"
 embassy-futures = "0.1.2"
 embassy-sync = "0.9.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
+llm = { version = "0.1.0", path = "../llm", default-features = false }
 log = "0.4.35"
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }

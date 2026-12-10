@@ -22,6 +22,6 @@ pub struct Esp32Config {
 pub fn built_in() -> anyhow::Result<Config> {
     let mut config: Config =
         serde_json::from_str(AGENT_JSON).context("parsing the config built in from agent.toml")?;
-    config.agent.max_tokens = config.esp32.max_tokens;
+    config.agent.llm.max_tokens = config.esp32.max_tokens;
     Ok(config)
 }

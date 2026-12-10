@@ -4,10 +4,10 @@ use alloc::vec::Vec;
 
 use serde_json::{Map, Value, json};
 
-use crate::config::AgentConfig;
+use crate::config::LlmConfig;
 use crate::conversation::{Content, Message, Role, ToolCall, ToolResult, ToolSpec};
 
-pub fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
+pub fn body(config: &LlmConfig, messages: &[Message], tools: &[ToolSpec]) -> Value {
     let mut body = Map::new();
     body.insert("model".into(), json!(config.model));
     body.insert("max_completion_tokens".into(), json!(config.max_tokens));
@@ -22,7 +22,7 @@ pub fn body(config: &AgentConfig, messages: &[Message], tools: &[ToolSpec]) -> V
     Value::Object(body)
 }
 
-fn api_messages(config: &AgentConfig, messages: &[Message]) -> Vec<Value> {
+fn api_messages(config: &LlmConfig, messages: &[Message]) -> Vec<Value> {
     let system = json!({"role": "system", "content": config.system_prompt});
     let conversation = messages.iter().flat_map(message_to_api);
     core::iter::once(system).chain(conversation).collect()
@@ -130,7 +130,7 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::config::test_agent_config;
+    use crate::config::test_llm_config;
     use crate::conversation::ProviderFields;
     use crate::providers::Provider;
 
@@ -153,7 +153,7 @@ mod tests {
     }
 
     fn sent(messages: &[Message]) -> Vec<Value> {
-        body(&test_agent_config(), messages, &[])["messages"]
+        body(&test_llm_config(), messages, &[])["messages"]
             .as_array()
             .unwrap()[1..]
             .to_vec()
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn body_carries_config() {
-        let body = body(&test_agent_config(), &[], &[]);
+        let body = body(&test_llm_config(), &[], &[]);
         assert_eq!(body["model"], "test-model");
         assert_eq!(body["max_completion_tokens"], 100);
         assert_eq!(body["stream"], true);
@@ -170,16 +170,16 @@ mod tests {
 
     #[test]
     fn body_omits_effort_when_unset() {
-        let config = AgentConfig {
+        let config = LlmConfig {
             effort: None,
-            ..test_agent_config()
+            ..test_llm_config()
         };
         assert!(body(&config, &[], &[]).get("reasoning_effort").is_none());
     }
 
     #[test]
     fn system_prompt_comes_first() {
-        let body = body(&test_agent_config(), &[Message::user_text("hi")], &[]);
+        let body = body(&test_llm_config(), &[Message::user_text("hi")], &[]);
         assert_eq!(
             body["messages"],
             json!([
@@ -197,7 +197,7 @@ mod tests {
             input_schema: json!({"type": "object"}),
         };
         assert_eq!(
-            body(&test_agent_config(), &[], &[tool])["tools"],
+            body(&test_llm_config(), &[], &[tool])["tools"],
             json!([{"type": "function", "function": {
                 "name": "echo", "description": "Echoes", "parameters": {"type": "object"}
             }}])
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn body_omits_empty_tools() {
-        assert!(body(&test_agent_config(), &[], &[]).get("tools").is_none());
+        assert!(body(&test_llm_config(), &[], &[]).get("tools").is_none());
     }
 
     #[test]
