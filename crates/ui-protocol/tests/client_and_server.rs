@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use ui_protocol::client::{Client, Phase};
 use ui_protocol::server::{Admission, Server};
-use ui_protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg, push_entry};
+use ui_protocol::{Block, BlockKind, ClientMsg, Entry, Incoming, Role, ServerMsg, push_entry};
 
 #[test]
 fn a_message_round_trips_into_the_same_transcript() {
@@ -76,7 +76,10 @@ fn a_message_sent_mid_turn_waits_in_the_queue_then_joins_the_turn() {
     world.server_reads(alice);
     world.deliver_all(alice);
     world.check();
-    assert_eq!(world.connections[alice].client.queued(), ["also"]);
+    assert_eq!(
+        world.connections[alice].client.queued(),
+        [Incoming::user("also")]
+    );
     world.agent(Agent::TakeQueued);
     world.agent(Agent::Finish);
     world.deliver_all(alice);
@@ -103,7 +106,10 @@ fn a_client_joining_while_messages_wait_sees_them_queued() {
     let bob = world.connect();
     world.deliver_all(bob);
     world.check();
-    assert_eq!(world.connections[bob].client.queued(), ["later"]);
+    assert_eq!(
+        world.connections[bob].client.queued(),
+        [Incoming::user("later")]
+    );
 }
 
 #[test]
@@ -328,7 +334,7 @@ impl World {
             }
             Ok(Admission::Queue(text)) => {
                 self.accepted.push(text.into());
-                let queued = self.server.queue(text);
+                let queued = self.server.queue(Incoming::user(text));
                 self.broadcast(queued);
             }
             Err(refusal) => {
@@ -388,8 +394,8 @@ impl World {
 
     fn take_queued(&mut self) {
         self.save();
-        while let Some((text, inserted)) = self.server.take_queued() {
-            self.enter(&text);
+        while let Some((incoming, inserted)) = self.server.take_queued() {
+            self.enter(&incoming.text);
             self.broadcast(inserted);
         }
     }
@@ -502,7 +508,7 @@ impl Connection {
 fn show(view: &mut Vec<Entry>, message: &ServerMsg, steps: &str) {
     match message {
         ServerMsg::History { entries, .. } => *view = entries.clone(),
-        ServerMsg::TurnStarted { text } | ServerMsg::Inserted { text } => {
+        ServerMsg::TurnStarted { text } | ServerMsg::Inserted(Incoming { text, .. }) => {
             push_entry(view, Role::User, vec![Block::text(text)])
         }
         ServerMsg::BlockStart { kind } => {

@@ -4,7 +4,7 @@ use buffa::{EnumValue, Message};
 
 use crate::wire::client_msg::Kind as ClientKind;
 use crate::wire::server_msg::Kind as ServerKind;
-use crate::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg};
+use crate::{Block, BlockKind, ClientMsg, Entry, Incoming, Role, ServerMsg};
 
 impl ClientMsg {
     pub fn encode(self) -> Vec<u8> {
@@ -40,11 +40,13 @@ impl From<ServerMsg> for ServerKind {
             } => Self::History(crate::wire::History {
                 entries: entries.into_iter().map(Into::into).collect(),
                 busy,
-                queued,
+                queued: queued.into_iter().map(Into::into).collect(),
             }),
             ServerMsg::TurnStarted { text } => Self::TurnStarted(crate::wire::TurnStarted { text }),
-            ServerMsg::Queued { text } => Self::Queued(crate::wire::Queued { text }),
-            ServerMsg::Inserted { text } => Self::Inserted(crate::wire::Inserted { text }),
+            ServerMsg::Queued(incoming) => Self::Queued(incoming.into()),
+            ServerMsg::Inserted(Incoming { text, from }) => {
+                Self::Inserted(crate::wire::Inserted { text, from })
+            }
             ServerMsg::Refused { message } => Self::Refused(crate::wire::Refused { message }),
             ServerMsg::BlockStart { kind } => {
                 Self::BlockStart(crate::wire::BlockStart { kind: kind.into() })
@@ -58,11 +60,18 @@ impl From<ServerMsg> for ServerKind {
     }
 }
 
+impl From<Incoming> for crate::wire::Queued {
+    fn from(Incoming { text, from }: Incoming) -> Self {
+        Self { text, from }
+    }
+}
+
 impl From<Entry> for crate::wire::Entry {
     fn from(entry: Entry) -> Self {
         Self {
             role: entry.role.into(),
             blocks: entry.blocks.into_iter().map(Into::into).collect(),
+            from: entry.from,
         }
     }
 }
@@ -126,16 +135,18 @@ mod tests {
     fn history_wire_format() {
         let message = ServerMsg::History {
             entries: vec![Entry {
+                from: "a".into(),
                 role: Role::Assistant,
                 blocks: vec![Block::empty(BlockKind::Thinking)],
             }],
             busy: true,
-            queued: vec!["q".into()],
+            queued: vec![Incoming::from_peer("p", "q")],
         };
-        let entry = [0x08, 0x02, 0x12, 0x02, 0x08, 0x02];
-        let mut expected = vec![0x0a, 13, 0x0a, entry.len() as u8];
+        let entry = [0x08, 0x02, 0x12, 0x02, 0x08, 0x02, 0x1a, 0x01, b'a'];
+        let mut expected = vec![0x0a, 21, 0x0a, entry.len() as u8];
         expected.extend(entry);
-        expected.extend([0x10, 0x01, 0x1a, 0x01, b'q']);
+        expected.extend([0x10, 0x01]);
+        expected.extend([0x1a, 0x06, 0x0a, 0x01, b'q', 0x12, 0x01, b'p']);
         assert_eq!(message.encode(), expected);
     }
 }

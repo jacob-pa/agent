@@ -5,7 +5,7 @@ use buffa::{EnumValue, Message, MessageView};
 
 use crate::wire::client_msg::KindView as ClientKindView;
 use crate::wire::server_msg::Kind as ServerKind;
-use crate::{Block, BlockKind, ClientMsgRef, Entry, Role, ServerMsg};
+use crate::{Block, BlockKind, ClientMsgRef, Entry, Incoming, Role, ServerMsg};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -60,13 +60,14 @@ impl TryFrom<ServerKind> for ServerMsg {
             ServerKind::History(history) => Self::History {
                 entries: collect(history.entries)?,
                 busy: history.busy,
-                queued: history.queued,
+                queued: history.queued.into_iter().map(Into::into).collect(),
             },
             ServerKind::TurnStarted(started) => Self::TurnStarted { text: started.text },
-            ServerKind::Queued(queued) => Self::Queued { text: queued.text },
-            ServerKind::Inserted(inserted) => Self::Inserted {
+            ServerKind::Queued(queued) => Self::Queued(queued.into()),
+            ServerKind::Inserted(inserted) => Self::Inserted(Incoming {
                 text: inserted.text,
-            },
+                from: inserted.from,
+            }),
             ServerKind::Refused(refused) => Self::Refused {
                 message: refused.message,
             },
@@ -95,7 +96,17 @@ impl TryFrom<crate::wire::Entry> for Entry {
         Ok(Self {
             role: entry.role.try_into()?,
             blocks: collect(entry.blocks)?,
+            from: entry.from,
         })
+    }
+}
+
+impl From<crate::wire::Queued> for Incoming {
+    fn from(queued: crate::wire::Queued) -> Self {
+        Self {
+            text: queued.text,
+            from: queued.from,
+        }
     }
 }
 
@@ -162,6 +173,7 @@ mod tests {
 
     fn history_with_role(role: EnumValue<crate::wire::Role>) -> Vec<u8> {
         let entry = crate::wire::Entry {
+            from: Default::default(),
             role,
             blocks: vec![],
         };
@@ -212,16 +224,18 @@ mod tests {
         assert_round_trips(ServerMsg::History {
             entries: vec![
                 Entry {
+                    from: Default::default(),
                     role: Role::User,
                     blocks: vec![Block::text("hi")],
                 },
                 Entry {
+                    from: Default::default(),
                     role: Role::Assistant,
                     blocks: vec![Block::empty(BlockKind::Thinking), Block::text("yo")],
                 },
             ],
             busy: true,
-            queued: vec!["next".into(), "after".into()],
+            queued: vec![Incoming::user("next"), Incoming::user("after")],
         });
     }
 
@@ -236,8 +250,10 @@ mod tests {
 
     #[test]
     fn queue_messages_round_trip() {
-        assert_round_trips(ServerMsg::Queued { text: "q".into() });
-        assert_round_trips(ServerMsg::Inserted { text: "q".into() });
+        assert_round_trips(ServerMsg::Queued(Incoming::user("q")));
+        assert_round_trips(ServerMsg::Inserted(Incoming::user("q")));
+        assert_round_trips(ServerMsg::Queued(Incoming::from_peer("p", "q")));
+        assert_round_trips(ServerMsg::Inserted(Incoming::from_peer("p", "q")));
         assert_round_trips(ServerMsg::Refused {
             message: "r".into(),
         });

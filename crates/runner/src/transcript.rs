@@ -9,10 +9,21 @@ pub fn entries(messages: &[Message]) -> Vec<Entry> {
     for message in messages {
         let blocks = visible_blocks(&message.content);
         if !blocks.is_empty() {
-            ui_protocol::push_entry(&mut entries, message.role, blocks);
+            push_message(&mut entries, message, blocks);
         }
     }
     entries
+}
+
+fn push_message(entries: &mut Vec<Entry>, message: &Message, blocks: Vec<Block>) {
+    match &message.from {
+        Some(peer) => entries.push(Entry {
+            role: message.role,
+            blocks,
+            from: peer.clone(),
+        }),
+        None => ui_protocol::push_entry(entries, message.role, blocks),
+    }
 }
 
 fn visible_blocks(content: &[Content]) -> Vec<Block> {
@@ -64,10 +75,22 @@ mod tests {
         assert_eq!(
             entries,
             [Entry {
+                from: Default::default(),
                 role: Role::User,
                 blocks: vec![Block::text("hi")]
             }]
         );
+    }
+
+    #[test]
+    fn a_reply_from_another_agent_is_marked_with_its_name() {
+        let entries = entries(&[
+            Message::from_peer("helper", "done"),
+            Message::from_peer("other", "also"),
+        ]);
+        let senders: Vec<&str> = entries.iter().map(|entry| entry.from.as_str()).collect();
+        assert_eq!(senders, ["helper", "other"]);
+        assert_eq!(entries[0].blocks, [Block::text("done")]);
     }
 
     #[test]
@@ -119,6 +142,7 @@ mod tests {
         assert_eq!(
             entries,
             [Entry {
+                from: Default::default(),
                 role: Role::Assistant,
                 blocks: vec![Block::text("a"), Block::text("b")]
             }]
@@ -132,10 +156,12 @@ mod tests {
             entries,
             [
                 Entry {
+                    from: Default::default(),
                     role: Role::User,
                     blocks: vec![Block::text("first")]
                 },
                 Entry {
+                    from: Default::default(),
                     role: Role::User,
                     blocks: vec![Block::text("retry")]
                 }

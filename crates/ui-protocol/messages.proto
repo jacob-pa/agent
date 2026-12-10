@@ -37,7 +37,7 @@ message ServerMsg {
 message History {
   repeated Entry entries = 1;
   bool busy = 2;
-  repeated string queued = 3;
+  repeated Queued queued = 3;
 }
 
 message TurnStarted {
@@ -67,12 +67,15 @@ message Error {
 
 message Replaced {}
 
+// `from` names the agent a reply came from, and is empty for a message from the user.
 message Queued {
   string text = 1;
+  string from = 2;
 }
 
 message Inserted {
   string text = 1;
+  string from = 2;
 }
 
 message Refused {
@@ -82,6 +85,7 @@ message Refused {
 message Entry {
   Role role = 1;
   repeated Block blocks = 2;
+  string from = 3;
 }
 
 message Block {

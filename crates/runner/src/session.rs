@@ -41,6 +41,14 @@ impl Session {
         pushed
     }
 
+    // Messages not yet saved go too: they belong to the conversation being dropped.
+    pub async fn clear(&mut self) -> anyhow::Result<()> {
+        self.store.clear().await?;
+        self.messages.clear();
+        self.saved = 0;
+        Ok(())
+    }
+
     pub fn entries(&self) -> Vec<Entry> {
         crate::transcript::entries(&self.messages)
     }
@@ -174,12 +182,48 @@ mod tests {
         assert_eq!(session.messages(), [message(1)]);
     }
 
+    #[tokio::test]
+    async fn clear_empties_the_store_and_the_session() {
+        let (mut session, store) = test_session(vec![message(1)]);
+        store.clear.returns.set([Ok(())]);
+        store.append.returns.set([Ok(())]);
+        session.clear().await.unwrap();
+        assert!(session.messages().is_empty());
+        assert_eq!(store.clear.arguments.len(), 1);
+        session.push(message(2)).await.unwrap();
+        assert_eq!(appended(&store), [message(2)]);
+    }
+
+    #[tokio::test]
+    async fn clear_that_fails_keeps_the_session() {
+        let (mut session, store) = test_session(vec![message(1)]);
+        store.clear.returns.set([Err(anyhow::anyhow!("read-only"))]);
+        assert!(session.clear().await.is_err());
+        assert_eq!(session.messages(), [message(1)]);
+    }
+
+    #[tokio::test]
+    async fn clear_drops_messages_that_failed_to_save() {
+        let (mut session, store) = test_session(vec![]);
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full")), Ok(())]);
+        store.clear.returns.set([Ok(())]);
+        let _ = session.push(message(1)).await;
+        appended(&store);
+        session.clear().await.unwrap();
+        session.push(message(2)).await.unwrap();
+        assert_eq!(appended(&store), [message(2)]);
+    }
+
     #[test]
     fn entries_render_transcript() {
         let (session, _) = test_session(vec![Message::user_text("hi")]);
         assert_eq!(
             session.entries(),
             [Entry {
+                from: Default::default(),
                 role: Role::User,
                 blocks: vec![Block::text("hi")]
             }]

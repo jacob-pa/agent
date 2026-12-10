@@ -1,14 +1,13 @@
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
 
-use crate::{ClientMsg, ServerMsg};
+use crate::{ClientMsg, Incoming, ServerMsg};
 
 #[derive(Debug, Default)]
 pub struct Client {
     phase: Phase,
     waiting: bool,
-    queued: Vec<String>,
+    queued: Vec<Incoming>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +40,7 @@ impl Client {
         self.waiting || self.phase == Phase::Running
     }
 
-    pub fn queued(&self) -> &[String] {
+    pub fn queued(&self) -> &[Incoming] {
         &self.queued
     }
 
@@ -59,8 +58,8 @@ impl Client {
         match message {
             ServerMsg::History { busy, queued, .. } => self.synced(*busy, queued),
             ServerMsg::TurnStarted { .. } => self.turn_started(),
-            ServerMsg::Queued { text } => self.queue(text),
-            ServerMsg::Inserted { .. } => self.inserted(),
+            ServerMsg::Queued(incoming) => self.queue(incoming),
+            ServerMsg::Inserted(_) => self.inserted(),
             ServerMsg::Refused { .. } => self.waiting = false,
             ServerMsg::TurnDone => self.enter(Phase::Idle),
             ServerMsg::Replaced => self.replaced(),
@@ -86,7 +85,7 @@ impl Client {
     }
 
     // A resent history holds any request of ours the runner took, so nothing is left waiting.
-    fn synced(&mut self, busy: bool, queued: &[String]) {
+    fn synced(&mut self, busy: bool, queued: &[Incoming]) {
         self.enter(if busy { Phase::Running } else { Phase::Idle });
         self.waiting = false;
         self.queued = queued.to_vec();
@@ -97,8 +96,8 @@ impl Client {
         self.waiting = false;
     }
 
-    fn queue(&mut self, text: &str) {
-        self.queued.push(text.into());
+    fn queue(&mut self, incoming: &Incoming) {
+        self.queued.push(incoming.clone());
         self.waiting = false;
     }
 
@@ -141,20 +140,27 @@ mod tests {
     use super::*;
     use crate::BlockKind;
 
+    fn texts(queued: &[Incoming]) -> Vec<&str> {
+        queued
+            .iter()
+            .map(|incoming| incoming.text.as_str())
+            .collect()
+    }
+
     fn history(busy: bool, queued: &[&str]) -> ServerMsg {
         ServerMsg::History {
             entries: vec![],
             busy,
-            queued: queued.iter().map(|text| String::from(*text)).collect(),
+            queued: queued.iter().copied().map(Incoming::user).collect(),
         }
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued { text: text.into() }
+        ServerMsg::Queued(Incoming::user(text))
     }
 
     fn inserted(text: &str) -> ServerMsg {
-        ServerMsg::Inserted { text: text.into() }
+        ServerMsg::Inserted(Incoming::user(text))
     }
 
     fn after(mut client: Client, messages: &[ServerMsg]) -> Client {
@@ -195,7 +201,7 @@ mod tests {
         assert_eq!(idle().phase(), Phase::Idle);
         let synced_busy = after(Client::default(), &[history(true, &["a", "b"])]);
         assert_eq!(synced_busy.phase(), Phase::Running);
-        assert_eq!(synced_busy.queued(), ["a", "b"]);
+        assert_eq!(texts(synced_busy.queued()), ["a", "b"]);
     }
 
     #[test]
@@ -243,14 +249,14 @@ mod tests {
     fn a_queued_message_answers_the_request_and_joins_the_queue() {
         let client = after(waiting(running()), &[queued("more")]);
         assert!(!client.is_waiting());
-        assert_eq!(client.queued(), ["more"]);
+        assert_eq!(texts(client.queued()), ["more"]);
         assert_eq!(client.phase(), Phase::Running);
     }
 
     #[test]
     fn an_inserted_message_leaves_the_queue() {
         let client = after(running(), &[queued("a"), queued("b"), inserted("a")]);
-        assert_eq!(client.queued(), ["b"]);
+        assert_eq!(texts(client.queued()), ["b"]);
     }
 
     #[test]
@@ -296,7 +302,7 @@ mod tests {
     fn a_resent_history_ends_the_wait() {
         let client = after(waiting(running()), &[history(true, &["hi"])]);
         assert!(!client.is_waiting());
-        assert_eq!(client.queued(), ["hi"]);
+        assert_eq!(texts(client.queued()), ["hi"]);
     }
 
     #[test]

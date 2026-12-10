@@ -27,12 +27,15 @@ use runner::tools::{Tool, Toolbox};
 use tokio::net::TcpListener;
 use tokio::task::JoinError;
 
-use config::{Config, RunnerConfig};
+use config::{Config, PeerConfig, RunnerConfig};
 use platform::credentials::{Auth, Environment, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
-use tools::{ConfinedFolder, Journalctl, ReadTool, ServiceLogsTool, ServiceStatusTool, Systemctl};
+use tools::{
+    AskAgentTool, ConfinedFolder, Journalctl, ReadTool, ServiceLogsTool, ServiceStatusTool,
+    Systemctl,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -115,18 +118,24 @@ async fn load_session(config: &Config) -> anyhow::Result<Session> {
 }
 
 fn build_agent(hub: &'static Hub, model: Box<dyn Model>, config: &Config) -> anyhow::Result<Agent> {
-    let tools = build_tools(&config.runner)?;
+    let tools = build_tools(hub, config)?;
     let max_steps = config.agent.max_steps_per_turn;
     Ok(Agent::new(hub, model, tools, max_steps))
 }
 
-fn build_tools(runner: &RunnerConfig) -> anyhow::Result<Toolbox> {
+fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
+    let mut tools = runner_tools(&config.runner)?;
+    tools.extend(ask_agent_tool(hub, &config.peers));
+    Ok(Toolbox::new(tools))
+}
+
+fn runner_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
     let tools = [
         read_tool(runner)?,
         service_logs_tool(runner),
         service_status_tool(runner),
     ];
-    Ok(Toolbox::new(tools.into_iter().flatten().collect()))
+    Ok(tools.into_iter().flatten().collect())
 }
 
 fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn Tool>>> {
@@ -152,6 +161,15 @@ fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
     }
     tracing::info!("the agent may read the status of any service");
     Some(Box::new(ServiceStatusTool::new(Systemctl::new())))
+}
+
+fn ask_agent_tool(hub: &'static Hub, peers: &[PeerConfig]) -> Option<Box<dyn Tool>> {
+    if peers.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = peers.iter().map(|peer| peer.name.as_str()).collect();
+    tracing::info!(agents = ?names, "the agent may ask other agents");
+    Some(Box::new(AskAgentTool::new(hub, peers.to_vec())))
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
@@ -254,12 +272,55 @@ mod tests {
     }
 
     fn tool_names(runner: &RunnerConfig) -> Vec<String> {
-        build_tools(runner)
+        runner_tools(runner)
             .unwrap()
+            .iter()
+            .map(|tool| tool.spec().name)
+            .collect()
+    }
+
+    async fn idle_hub() -> &'static Hub {
+        let store = Box::new(runner::platform::store::MemoryStore::default());
+        Hub::start(Session::load(store).await.unwrap(), EVENT_BACKLOG)
+    }
+
+    fn peer(name: &str) -> PeerConfig {
+        PeerConfig {
+            name: name.into(),
+            url: "ws://unused/ws".into(),
+            description: "d".into(),
+            deadline_seconds: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn without_peers_there_is_no_ask_agent_tool() {
+        assert!(ask_agent_tool(idle_hub().await, &[]).is_none());
+    }
+
+    #[tokio::test]
+    async fn with_peers_the_agent_may_ask_them_and_that_is_logged() {
+        let logs = Logs::capture();
+        let tool = ask_agent_tool(idle_hub().await, &[peer("a"), peer("b")]).unwrap();
+        assert_eq!(tool.spec().name, "ask_agent");
+        assert!(
+            logs.text()
+                .contains(r#"the agent may ask other agents agents=["a", "b"]"#)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_toolbox_holds_the_ask_agent_tool_when_peers_are_configured() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = config_in(folder.path());
+        config.peers = vec![peer("a")];
+        let toolbox = build_tools(idle_hub().await, &config).unwrap();
+        let names: Vec<String> = toolbox
             .definitions()
             .into_iter()
             .map(|spec| spec.name)
-            .collect()
+            .collect();
+        assert_eq!(names, ["ask_agent"]);
     }
 
     fn model(config: &Config) -> Box<dyn Model> {
@@ -479,7 +540,7 @@ mod tests {
     #[test]
     fn missing_read_folder_is_an_error() {
         let runner = runner_config(Some("/no/such/folder".into()), false, false);
-        assert!(build_tools(&runner).is_err());
+        assert!(runner_tools(&runner).is_err());
     }
 
     #[test]

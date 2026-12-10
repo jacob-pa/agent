@@ -1,5 +1,5 @@
 use ui_protocol::client::Phase;
-use ui_protocol::{Block, DecodeError, Entry, Role, ServerMsg};
+use ui_protocol::{Block, DecodeError, Entry, Incoming, Role, ServerMsg};
 
 use crate::page_client::{PageClient, Socket};
 
@@ -27,7 +27,7 @@ pub trait View {
     fn end_current_entry(&mut self);
     fn resume_last_entry(&mut self);
     fn add_note(&mut self, kind: NoteKind, text: &str);
-    fn show_queued(&mut self, queued: &[String]);
+    fn show_queued(&mut self, queued: &[Incoming]);
     fn set_status(&mut self, text: &str);
     fn scroll_to_bottom(&mut self);
 }
@@ -96,8 +96,9 @@ impl<V: View, S: Socket> Chat<V, S> {
     fn show(&mut self, message: ServerMsg) {
         match message {
             ServerMsg::History { entries, busy, .. } => self.show_history(&entries, busy),
-            ServerMsg::TurnStarted { text } | ServerMsg::Inserted { text } => self.start_turn(text),
-            ServerMsg::Queued { .. } => self.show_queue(),
+            ServerMsg::TurnStarted { text } => self.start_turn(Incoming::user(text)),
+            ServerMsg::Inserted(incoming) => self.start_turn(incoming),
+            ServerMsg::Queued(_) => self.show_queue(),
             ServerMsg::BlockStart { kind } => self.view.begin_assistant_block(kind),
             ServerMsg::Delta { text } => self.view.append_to_current_block(&text),
             ServerMsg::TurnDone => self.finish_turn(),
@@ -124,9 +125,10 @@ impl<V: View, S: Socket> Chat<V, S> {
         }
     }
 
-    fn start_turn(&mut self, text: String) {
+    fn start_turn(&mut self, Incoming { text, from }: Incoming) {
         self.view.end_current_entry();
         self.view.render_entry(&Entry {
+            from,
             role: Role::User,
             blocks: vec![Block::text(text)],
         });
@@ -210,6 +212,7 @@ mod tests {
 
     fn entry(role: Role, text: &str) -> Entry {
         Entry {
+            from: Default::default(),
             role,
             blocks: vec![Block::text(text)],
         }
@@ -270,10 +273,10 @@ mod tests {
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued { text: text.into() }
+        ServerMsg::Queued(Incoming::user(text))
     }
 
-    fn queues(view: &ViewSpy) -> Vec<Vec<String>> {
+    fn queues(view: &ViewSpy) -> Vec<Vec<Incoming>> {
         view.show_queued.arguments.take()
     }
 
@@ -282,11 +285,20 @@ mod tests {
         let (mut chat, view) = synced_chat();
         chat.handle(ServerMsg::TurnStarted { text: "a".into() });
         chat.handle(queued("b"));
-        assert_eq!(queues(&view).last().unwrap(), &["b"]);
+        assert_eq!(queues(&view).last().unwrap(), &[Incoming::user("b")]);
         assert_eq!(
             view.set_status.arguments.take().last().unwrap(),
             WORKING_WITH_QUEUE
         );
+    }
+
+    #[test]
+    fn an_inserted_reply_is_logged_marked_with_its_sender() {
+        let (mut chat, view) = synced_chat();
+        chat.handle(ServerMsg::Inserted(Incoming::from_peer("helper", "done")));
+        let logged = view.render_entry.arguments.take();
+        assert_eq!(logged.last().unwrap().from, "helper");
+        assert_eq!(logged.last().unwrap().blocks, [Block::text("done")]);
     }
 
     #[test]
@@ -297,8 +309,8 @@ mod tests {
             kind: BlockKind::Text,
         });
         chat.handle(queued("b"));
-        chat.handle(ServerMsg::Inserted { text: "b".into() });
-        assert_eq!(queues(&view).last().unwrap(), &[] as &[String]);
+        chat.handle(ServerMsg::Inserted(Incoming::user("b")));
+        assert_eq!(queues(&view).last().unwrap(), &[] as &[Incoming]);
         assert_eq!(
             view.render_entry.arguments.take().last().unwrap(),
             &entry(Role::User, "b")
@@ -313,9 +325,9 @@ mod tests {
         chat.handle(ServerMsg::History {
             entries: vec![],
             busy: true,
-            queued: vec!["q".into()],
+            queued: vec![Incoming::user("q")],
         });
-        assert_eq!(queues(&view), [["q"]]);
+        assert_eq!(queues(&view), [[Incoming::user("q")]]);
         assert_eq!(view.set_status.arguments, [WORKING_WITH_QUEUE]);
     }
 
@@ -325,7 +337,7 @@ mod tests {
         chat.handle(ServerMsg::History {
             entries: vec![],
             busy: false,
-            queued: vec!["q".into()],
+            queued: vec![Incoming::user("q")],
         });
         assert_eq!(view.set_status.arguments, [""]);
     }

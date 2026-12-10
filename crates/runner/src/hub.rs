@@ -11,8 +11,9 @@ use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
 use llm::conversation::{Content, Message};
 use llm::model::{EventSink, StreamEvent};
-use ui_protocol::ServerMsg;
+use ui_protocol::delegations::{Delegations, Reply};
 use ui_protocol::server::{Admission, Server};
+use ui_protocol::{ClientMsg, Incoming, ServerMsg};
 
 pub const EVENT_BACKLOG: usize = 4096;
 
@@ -49,6 +50,42 @@ impl Hub {
         self.wake_agent.signal(());
     }
 
+    pub async fn reset(&self) -> anyhow::Result<()> {
+        self.lock().await.reset().await
+    }
+
+    pub async fn peer_message(&self, peer: &str, message: &ServerMsg) -> Vec<ClientMsg> {
+        let mut state = self.lock().await;
+        let step = state.delegations.receive(peer, message);
+        state.deliver(step.reply);
+        drop(state);
+        self.wake_agent.signal(());
+        step.send
+    }
+
+    pub async fn peer_lost(&self, peer: &str) {
+        self.settle(|delegations| delegations.disconnected(peer))
+            .await;
+    }
+
+    pub async fn peer_expired(&self, peer: &str) {
+        self.settle(|delegations| delegations.expired(peer)).await;
+    }
+
+    pub async fn peer_unreachable(&self, peer: &str, error: &str) {
+        let reason = alloc::format!("it could not be reached: {error}");
+        self.settle(|delegations| delegations.fail(peer, &reason))
+            .await;
+    }
+
+    async fn settle(&self, end: impl FnOnce(&mut Delegations) -> Option<Reply>) {
+        let mut state = self.lock().await;
+        let reply = end(&mut state.delegations);
+        state.deliver(reply);
+        drop(state);
+        self.wake_agent.signal(());
+    }
+
     pub async fn next_work(&self) -> Work {
         loop {
             if let Some(work) = self.lock().await.pending_work() {
@@ -82,6 +119,7 @@ pub enum Work {
 pub struct HubState {
     session: Session,
     server: Server,
+    delegations: Delegations,
     events: &'static Events,
 }
 
@@ -90,6 +128,7 @@ impl HubState {
         Self {
             session,
             server: Server::default(),
+            delegations: Delegations::default(),
             events,
         }
     }
@@ -120,7 +159,7 @@ impl HubState {
         match self.server.check_submit(text)? {
             Admission::Start(text) => self.begin_turn(text).await,
             Admission::Queue(text) => {
-                let queued = self.server.queue(text);
+                let queued = self.server.queue(Incoming::user(text));
                 self.emit(queued);
                 Ok(())
             }
@@ -133,12 +172,39 @@ impl HubState {
 
     // A queued message joins the conversation even if saving it fails, like the agent's own output.
     pub async fn insert_queued(&mut self) -> anyhow::Result<()> {
-        while let Some((text, inserted)) = self.server.take_queued() {
-            let saved = self.session.push(Message::user_text(text)).await;
+        while let Some((incoming, inserted)) = self.server.take_queued() {
+            let saved = self.session.push(message_for(incoming)).await;
             self.emit(inserted);
             saved.context("saving session")?;
         }
         Ok(())
+    }
+
+    pub fn delegate(
+        &mut self,
+        peer: &str,
+        text: &str,
+    ) -> Result<(), ui_protocol::delegations::Refusal> {
+        self.delegations.ask(peer, text)
+    }
+
+    pub fn is_delegated(&self, peer: &str) -> bool {
+        self.delegations.is_asked(peer)
+    }
+
+    async fn reset(&mut self) -> anyhow::Result<()> {
+        self.server.check_reset()?;
+        self.session.clear().await.context("clearing session")?;
+        self.emit(self.history());
+        Ok(())
+    }
+
+    fn deliver(&mut self, reply: Option<Reply>) {
+        if let Some(Reply { peer, answer }) = reply {
+            let text = crate::peer::reply_text(answer);
+            let queued = self.server.queue(Incoming::from_peer(peer, text));
+            self.emit(queued);
+        }
     }
 
     async fn begin_turn(&mut self, text: &str) -> anyhow::Result<()> {
@@ -186,10 +252,11 @@ impl HubState {
     }
 
     // Only the agent asks, and only between turns, so a busy hub or a queued message means a turn is waiting to run.
+    // A detached runner still waits for the replies it asked for, and reads them, before it stops.
     fn pending_work(&self) -> Option<Work> {
         if self.server.is_busy() || self.server.has_queued() {
             Some(Work::Turn)
-        } else if self.server.is_detached() {
+        } else if self.server.is_detached() && !self.delegations.has_outstanding() {
             Some(Work::Stop)
         } else {
             None
@@ -202,6 +269,14 @@ impl HubState {
 
     fn emit(&self, message: ServerMsg) {
         self.events.send(message);
+    }
+}
+
+fn message_for(incoming: Incoming) -> Message {
+    if incoming.from.is_empty() {
+        Message::user_text(incoming.text)
+    } else {
+        Message::from_peer(incoming.from, incoming.text)
     }
 }
 
@@ -278,15 +353,13 @@ mod tests {
         hub.submit(" again ").await.unwrap();
         assert_eq!(
             drain(&mut events),
-            [ServerMsg::Queued {
-                text: "again".into()
-            }]
+            [ServerMsg::Queued(Incoming::user("again"))]
         );
         assert_eq!(hub.lock().await.messages().len(), 1);
         let ServerMsg::History { queued, .. } = history_of(hub).await else {
             panic!()
         };
-        assert_eq!(queued, ["again"]);
+        assert_eq!(queued, [Incoming::user("again")]);
     }
 
     #[tokio::test]
@@ -299,8 +372,8 @@ mod tests {
         assert_eq!(
             drain(&mut events),
             [
-                ServerMsg::Inserted { text: "a".into() },
-                ServerMsg::Inserted { text: "b".into() }
+                ServerMsg::Inserted(Incoming::user("a")),
+                ServerMsg::Inserted(Incoming::user("b"))
             ]
         );
         let texts = [
@@ -325,7 +398,7 @@ mod tests {
         assert_eq!(format!("{error:#}"), "saving session: disk full");
         assert_eq!(
             drain(&mut events),
-            [ServerMsg::Inserted { text: "a".into() }]
+            [ServerMsg::Inserted(Incoming::user("a"))]
         );
         assert_eq!(hub.lock().await.messages().len(), 2);
     }
@@ -363,6 +436,91 @@ mod tests {
             history_of(hub).await,
             ServerMsg::History { busy: false, .. }
         ));
+    }
+
+    async fn delegated_hub() -> (&'static Hub, Receiver<'static, ServerMsg>) {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        let events = hub.lock().await.connect_client().events;
+        hub.lock().await.delegate("helper", "do it").unwrap();
+        (hub, events)
+    }
+
+    fn reply(text: &str) -> ServerMsg {
+        ServerMsg::Queued(Incoming::from_peer("helper", text))
+    }
+
+    #[tokio::test]
+    async fn a_detached_runner_waits_for_the_replies_it_asked_for() {
+        let (hub, _) = delegated_hub().await;
+        hub.detach().await;
+        assert_eq!(next_work_soon(hub).await, None);
+        hub.peer_lost("helper").await;
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
+        hub.lock().await.insert_queued().await.unwrap();
+        hub.lock().await.finish_turn();
+        assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
+    }
+
+    #[tokio::test]
+    async fn a_reply_wakes_an_agent_waiting_for_work() {
+        let (hub, _) = delegated_hub().await;
+        let waiting = tokio::spawn(hub.next_work());
+        tokio::task::yield_now().await;
+        hub.peer_expired("helper").await;
+        assert_eq!(waiting.await.unwrap(), Work::Turn);
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_cannot_be_reached_fails_the_request() {
+        let (hub, mut events) = delegated_hub().await;
+        hub.peer_unreachable("helper", "connection refused").await;
+        assert_eq!(
+            drain(&mut events),
+            [reply(
+                "[Your request failed: it could not be reached: connection refused.]"
+            )]
+        );
+        assert!(!hub.lock().await.is_delegated("helper"));
+    }
+
+    #[tokio::test]
+    async fn the_same_peer_cannot_be_asked_twice_at_once() {
+        let (hub, _) = delegated_hub().await;
+        let refused = hub.lock().await.delegate("helper", "more");
+        assert_eq!(
+            refused,
+            Err(ui_protocol::delegations::Refusal::AlreadyAsked)
+        );
+    }
+
+    #[tokio::test]
+    async fn messages_from_the_peer_are_answered_with_what_to_send_it() {
+        let (hub, mut events) = delegated_hub().await;
+        let history = ServerMsg::History {
+            entries: vec![],
+            busy: false,
+            queued: vec![],
+        };
+        assert_eq!(
+            hub.peer_message("helper", &history).await,
+            [ClientMsg::Reset]
+        );
+        assert!(drain(&mut events).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_inserted_reply_is_saved_marked_with_its_sender() {
+        let (hub, mut events) = delegated_hub().await;
+        hub.peer_lost("helper").await;
+        hub.lock().await.insert_queued().await.unwrap();
+        let text = "[Your request failed: the connection to it was lost before it answered.]";
+        assert_eq!(
+            hub.lock().await.messages(),
+            [Message::from_peer("helper", text)]
+        );
+        let inserted = ServerMsg::Inserted(Incoming::from_peer("helper", text));
+        assert_eq!(drain(&mut events), [reply(text), inserted]);
     }
 
     #[tokio::test]
@@ -410,6 +568,7 @@ mod tests {
             history_of(hub).await,
             ServerMsg::History {
                 entries: vec![Entry {
+                    from: Default::default(),
                     role: Role::User,
                     blocks: vec![Block::text("q")]
                 }],
@@ -431,6 +590,7 @@ mod tests {
         assert_eq!(
             entries.last().unwrap(),
             &Entry {
+                from: Default::default(),
                 role: Role::Assistant,
                 blocks: vec![Block::text("par")]
             }

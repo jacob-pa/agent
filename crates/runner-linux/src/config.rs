@@ -13,6 +13,22 @@ pub struct Config {
     pub clients: ClientsConfig,
     #[cfg(any(test, feature = "stub"))]
     pub stub: Option<crate::stub::StubConfig>,
+    #[serde(default)]
+    pub peers: Vec<PeerConfig>,
+}
+
+// Another runner this agent may ask for help; it should be one no one else is using.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PeerConfig {
+    pub name: String,
+    pub url: String,
+    pub description: String,
+    #[serde(default = "default_deadline_seconds")]
+    pub deadline_seconds: u64,
+}
+
+fn default_deadline_seconds() -> u64 {
+    600
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -199,6 +215,37 @@ mod tests {
                 script: "s.json".into(),
                 record: "r.jsonl".into()
             })
+        );
+    }
+
+    #[test]
+    fn there_are_no_peers_by_default() {
+        assert!(Config::parse(VALID).unwrap().peers.is_empty());
+    }
+
+    #[test]
+    fn peers_are_listed_with_a_default_deadline() {
+        let text = format!(
+            "{VALID}\n[[peers]]\nname = \"a\"\nurl = \"ws://a/ws\"\ndescription = \"d\"\n\n\
+             [[peers]]\nname = \"b\"\nurl = \"ws://b/ws\"\ndescription = \"e\"\ndeadline_seconds = 5"
+        );
+        let peers = Config::parse(&text).unwrap().peers;
+        assert_eq!(
+            peers,
+            [
+                PeerConfig {
+                    name: "a".into(),
+                    url: "ws://a/ws".into(),
+                    description: "d".into(),
+                    deadline_seconds: 600,
+                },
+                PeerConfig {
+                    name: "b".into(),
+                    url: "ws://b/ws".into(),
+                    description: "e".into(),
+                    deadline_seconds: 5,
+                },
+            ]
         );
     }
 

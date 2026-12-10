@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 pub trait Store: crate::MaybeSend {
     async fn load(&mut self) -> anyhow::Result<Vec<Vec<u8>>>;
     async fn append(&mut self, record: &[u8]) -> anyhow::Result<()>;
+    async fn clear(&mut self) -> anyhow::Result<()>;
 }
 
 // Keeps the session in RAM only, for devices whose persistent storage is not decided yet. The
@@ -27,6 +28,11 @@ impl Store for MemoryStore {
         self.records.push(record.to_vec());
         Ok(())
     }
+
+    async fn clear(&mut self) -> anyhow::Result<()> {
+        self.records.clear();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -42,5 +48,13 @@ mod tests {
             store.load().await.unwrap(),
             [b"one".to_vec(), b"two".to_vec()]
         );
+    }
+
+    #[tokio::test]
+    async fn a_cleared_memory_store_loads_nothing() {
+        let mut store = MemoryStore::default();
+        store.append(b"one").await.unwrap();
+        store.clear().await.unwrap();
+        assert!(store.load().await.unwrap().is_empty());
     }
 }

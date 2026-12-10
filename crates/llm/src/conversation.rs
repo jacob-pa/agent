@@ -14,6 +14,8 @@ const INVALID_INPUT_KEY: &str = "__invalid_json";
 pub struct Message {
     pub role: Role,
     pub content: Vec<Content>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +79,14 @@ impl Message {
         Self {
             role: Role::User,
             content,
+            from: None,
+        }
+    }
+
+    pub fn from_peer(peer: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            from: Some(peer.into()),
+            ..Self::user_text(text)
         }
     }
 
@@ -84,13 +94,38 @@ impl Message {
         Self {
             role: Role::Assistant,
             content,
+            from: None,
         }
+    }
+}
+
+pub fn as_sent(messages: &[Message]) -> Vec<Message> {
+    let shown: Vec<Message> = messages.iter().map(with_origin_shown).collect();
+    with_user_messages_joined(&shown)
+}
+
+// The APIs know only the user and the assistant, so a reply from another agent says in its text who sent it.
+fn with_origin_shown(message: &Message) -> Message {
+    let Some(peer) = &message.from else {
+        return message.clone();
+    };
+    let header = alloc::format!("[Reply from agent \"{peer}\"]\n");
+    let content = message.content.iter().map(|content| match content {
+        Content::Text { text, extra } => Content::Text {
+            text: alloc::format!("{header}{text}"),
+            extra: extra.clone(),
+        },
+        other => other.clone(),
+    });
+    Message {
+        content: content.collect(),
+        ..message.clone()
     }
 }
 
 // A message read mid-turn lands right after the tool results, so two user messages can follow each
 // other. Some APIs reject that, so each request sees them as one; the session keeps them apart.
-pub fn with_user_messages_joined(messages: &[Message]) -> Vec<Message> {
+fn with_user_messages_joined(messages: &[Message]) -> Vec<Message> {
     let mut joined: Vec<Message> = Vec::with_capacity(messages.len());
     for message in messages {
         match joined.last_mut() {
@@ -186,7 +221,7 @@ mod tests {
             Message::user_text("and"),
         ];
         assert_eq!(
-            with_user_messages_joined(&messages),
+            as_sent(&messages),
             [
                 Message::assistant(vec![Content::text("calling")]),
                 Message::user(vec![result, Content::text("also"), Content::text("and")]),
@@ -200,7 +235,33 @@ mod tests {
             Message::assistant(vec![Content::text("a")]),
             Message::assistant(vec![Content::text("b")]),
         ];
-        assert_eq!(with_user_messages_joined(&messages), messages);
+        assert_eq!(as_sent(&messages), messages);
+    }
+
+    #[test]
+    fn a_reply_from_another_agent_says_who_sent_it() {
+        let reply = Message {
+            content: vec![Content::text("done"), Content::thinking("hm")],
+            ..Message::from_peer("helper", "")
+        };
+        let sent = as_sent(&[reply]);
+        assert_eq!(
+            sent[0].content,
+            [
+                Content::text("[Reply from agent \"helper\"]\ndone"),
+                Content::thinking("hm")
+            ]
+        );
+    }
+
+    #[test]
+    fn the_origin_is_stored_only_when_there_is_one() {
+        let stored = serde_json::to_value(Message::user_text("hi")).unwrap();
+        assert_eq!(stored.get("from"), None);
+        let reply = Message::from_peer("helper", "done");
+        let stored = serde_json::to_string(&reply).unwrap();
+        assert_eq!(serde_json::from_str::<Message>(&stored).unwrap(), reply);
+        assert_eq!(reply.from.as_deref(), Some("helper"));
     }
 
     fn object(value: Value) -> Map<String, Value> {

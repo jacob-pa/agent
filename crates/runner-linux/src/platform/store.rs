@@ -68,6 +68,12 @@ impl Store for FileStore {
         }
         written.with_context(|| format!("writing {}", self.path.display()))
     }
+
+    async fn clear(&mut self) -> anyhow::Result<()> {
+        tokio::fs::write(&self.path, b"")
+            .await
+            .with_context(|| format!("clearing {}", self.path.display()))
+    }
 }
 
 async fn write_line(file: &mut File, record: &[u8]) -> std::io::Result<()> {
@@ -185,6 +191,24 @@ mod tests {
         let mut store = FileStore::new(Path::new("/nonexistent/dir/s.jsonl"));
         let error = store.append(b"x").await.unwrap_err();
         assert!(error.to_string().starts_with("opening"));
+    }
+
+    #[tokio::test]
+    async fn a_cleared_store_loads_nothing_and_appends_afresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        store.append(b"one").await.unwrap();
+        store.clear().await.unwrap();
+        assert!(store.load().await.unwrap().is_empty());
+        store.append(b"two").await.unwrap();
+        assert_eq!(store.load().await.unwrap(), [b"two".to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_cleared_says_so() {
+        let mut store = FileStore::new(Path::new("/nonexistent/dir/s.jsonl"));
+        let error = store.clear().await.unwrap_err();
+        assert!(error.to_string().starts_with("clearing"));
     }
 
     #[tokio::test]

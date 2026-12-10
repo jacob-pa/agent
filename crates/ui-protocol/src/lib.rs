@@ -37,17 +37,13 @@ pub enum ServerMsg {
     History {
         entries: Vec<Entry>,
         busy: bool,
-        queued: Vec<String>,
+        queued: Vec<Incoming>,
     },
     TurnStarted {
         text: String,
     },
-    Queued {
-        text: String,
-    },
-    Inserted {
-        text: String,
-    },
+    Queued(Incoming),
+    Inserted(Incoming),
     Refused {
         message: String,
     },
@@ -78,6 +74,14 @@ pub enum Role {
 pub struct Entry {
     pub role: Role,
     pub blocks: Vec<Block>,
+    pub from: String,
+}
+
+// A message for the agent, from the user or, when `from` names one, from another agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Incoming {
+    pub text: String,
+    pub from: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +100,27 @@ pub struct Block {
 pub fn push_entry(entries: &mut Vec<Entry>, role: Role, blocks: Vec<Block>) {
     match entries.last_mut() {
         Some(last) if last.role == role && role == Role::Assistant => last.blocks.extend(blocks),
-        _ => entries.push(Entry { role, blocks }),
+        _ => entries.push(Entry {
+            role,
+            blocks,
+            from: String::new(),
+        }),
+    }
+}
+
+impl Incoming {
+    pub fn user(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            from: String::new(),
+        }
+    }
+
+    pub fn from_peer(from: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            from: from.into(),
+        }
     }
 }
 
@@ -143,6 +167,7 @@ mod tests {
 
     fn entry(role: Role, text: &str) -> Entry {
         Entry {
+            from: Default::default(),
             role,
             blocks: vec![Block::text(text)],
         }
@@ -155,6 +180,7 @@ mod tests {
         assert_eq!(
             entries,
             [Entry {
+                from: Default::default(),
                 role: Role::Assistant,
                 blocks: vec![Block::text("a"), Block::text("b")]
             }]

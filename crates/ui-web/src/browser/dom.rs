@@ -1,4 +1,4 @@
-use ui_protocol::{BlockKind, Entry, Role};
+use ui_protocol::{BlockKind, Entry, Incoming, Role};
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
@@ -49,6 +49,11 @@ impl DomView {
 
     fn try_render_entry(&mut self, entry: &Entry) -> Result<(), JsValue> {
         let element = self.append_entry(entry.role)?;
+        if let Some(label) = sender_label(&entry.from) {
+            element.set_class_name(REPLY_CLASS);
+            let sender = self.element(SENDER_CLASS, &label)?;
+            element.append_child(&sender)?;
+        }
         for block in &entry.blocks {
             let block = self.element(block_class(block.kind), &block.text)?;
             element.append_child(&block)?;
@@ -71,10 +76,10 @@ impl DomView {
         }
     }
 
-    fn try_show_queued(&self, queued: &[String]) -> Result<(), JsValue> {
+    fn try_show_queued(&self, queued: &[Incoming]) -> Result<(), JsValue> {
         self.queued.set_inner_html("");
-        for text in queued {
-            let message = self.element(QUEUED_CLASS, text)?;
+        for incoming in queued {
+            let message = self.element(QUEUED_CLASS, &queued_text(incoming))?;
             self.queued.append_child(&message)?;
         }
         Ok(())
@@ -129,7 +134,7 @@ impl View for DomView {
         report(self.try_add_note(kind, text));
     }
 
-    fn show_queued(&mut self, queued: &[String]) {
+    fn show_queued(&mut self, queued: &[Incoming]) {
         report(self.try_show_queued(queued));
     }
 
@@ -143,6 +148,17 @@ impl View for DomView {
 }
 
 const QUEUED_CLASS: &str = "entry user queued";
+const REPLY_CLASS: &str = "entry user reply";
+const SENDER_CLASS: &str = "sender";
+
+fn sender_label(from: &str) -> Option<String> {
+    (!from.is_empty()).then(|| format!("Reply from {from}"))
+}
+
+// A queued reply is shown in full once the agent reads it, so while it waits only its sender is.
+fn queued_text(incoming: &Incoming) -> String {
+    sender_label(&incoming.from).unwrap_or_else(|| incoming.text.clone())
+}
 
 fn entry_class(role: Role) -> &'static str {
     match role {
@@ -166,6 +182,21 @@ mod tests {
     fn entry_classes() {
         assert_eq!(entry_class(Role::User), "entry user");
         assert_eq!(entry_class(Role::Assistant), "entry assistant");
+    }
+
+    #[test]
+    fn only_a_reply_is_labelled_with_its_sender() {
+        assert_eq!(sender_label("helper").as_deref(), Some("Reply from helper"));
+        assert_eq!(sender_label(""), None);
+    }
+
+    #[test]
+    fn a_queued_message_shows_its_text_and_a_queued_reply_its_sender() {
+        assert_eq!(queued_text(&Incoming::user("hi")), "hi");
+        assert_eq!(
+            queued_text(&Incoming::from_peer("helper", "long")),
+            "Reply from helper"
+        );
     }
 
     #[test]

@@ -38,6 +38,16 @@ session_file = "session.jsonl"
 # show: running or failed, how its main process last ended, restarts, memory and CPU. Off unless set.
 # service_status = true
 
+# Linux only: other runners this agent may ask for help with an ask_agent tool. It does not wait
+# for them; each reply arrives later as a message from that agent. Each request resets the other
+# agent's conversation first, so give it a runner of its own that no one else is using. One block
+# per agent; deadline_seconds (default 600) is how long a reply may take before it counts as failed.
+# [[peers]]
+# name = "researcher"
+# url = "ws://127.0.0.1:7811/ws"
+# description = "Reads the logs and status of this machine's services."
+# deadline_seconds = 600
+
 # Both runners read this. A browser names the page that opened a connection (its origin: scheme,
 # host and port), and the runner refuses any page not listed here, so other websites open in the
 # same browser cannot drive the agent. Clients that are not browsers send no origin and are let in.

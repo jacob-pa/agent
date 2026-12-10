@@ -75,7 +75,7 @@ where
     async fn wait_until_accepted(&mut self) -> Result<(), E> {
         loop {
             match self.expect_message().await? {
-                ServerMsg::TurnStarted { .. } | ServerMsg::Queued { .. } => return Ok(()),
+                ServerMsg::TurnStarted { .. } | ServerMsg::Queued(_) => return Ok(()),
                 ServerMsg::Refused { message } => Err(Failure::RunnerRefused(message))?,
                 ServerMsg::Replaced => Err(Failure::Refused(Refusal::Replaced))?,
                 _ => {}
@@ -108,6 +108,7 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
+    use ui_protocol::Incoming;
     use ui_protocol::client::Phase;
 
     #[derive(Debug, PartialEq)]
@@ -229,11 +230,11 @@ mod tests {
 
     #[test]
     fn request_to_a_busy_agent_is_accepted_once_queued() {
-        let queued = ServerMsg::Queued { text: "hi".into() };
+        let queued = ServerMsg::Queued(Incoming::user("hi"));
         let mut client = client(vec![history(true), queued]);
         assert_eq!(request(&mut client), Ok(()));
         assert_eq!(client.outbox.sent, [user_message("hi")]);
-        assert_eq!(client.state().queued(), ["hi"]);
+        assert_eq!(client.state().queued(), [Incoming::user("hi")]);
     }
 
     #[test]

@@ -77,7 +77,11 @@ mod tests {
     use super::*;
 
     fn entry(role: Role, blocks: Vec<Block>) -> Entry {
-        Entry { role, blocks }
+        Entry {
+            from: Default::default(),
+            role,
+            blocks,
+        }
     }
 
     fn thinking(text: &str) -> Block {

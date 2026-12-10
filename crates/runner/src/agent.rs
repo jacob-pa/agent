@@ -172,7 +172,7 @@ fn without_tool_calls(content: Vec<Content>) -> Vec<Content> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use ui_protocol::{BlockKind, ServerMsg};
+    use ui_protocol::{BlockKind, Incoming, ServerMsg};
 
     use super::*;
     use crate::broadcast::Receiver;
@@ -682,12 +682,8 @@ mod tests {
             drain(&mut harness.events),
             [
                 ServerMsg::TurnStarted { text: "go".into() },
-                ServerMsg::Queued {
-                    text: "also".into()
-                },
-                ServerMsg::Inserted {
-                    text: "also".into()
-                },
+                ServerMsg::Queued(Incoming::user("also")),
+                ServerMsg::Inserted(Incoming::user("also")),
                 ServerMsg::TurnDone
             ]
         );

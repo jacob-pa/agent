@@ -109,7 +109,7 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
         match ClientMsgRef::decode(bytes) {
             Ok(ClientMsgRef::UserMessage { text }) => self.submit(text).await,
             Ok(ClientMsgRef::Detach) => self.detach().await,
-            Ok(ClientMsgRef::Reset) => self.refuse_reset().await,
+            Ok(ClientMsgRef::Reset) => self.reset().await,
             Err(error) => {
                 log::warn!("bad client message: {error}");
                 Ok(Flow::Continue)
@@ -125,9 +125,12 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
         Ok(Flow::Continue)
     }
 
-    async fn refuse_reset(&mut self) -> anyhow::Result<Flow> {
-        let message = "This runner cannot reset its conversation yet.".into();
-        self.send(ServerMsg::Refused { message }).await?;
+    // A reset that goes ahead is answered by the empty history it broadcasts.
+    async fn reset(&mut self) -> anyhow::Result<Flow> {
+        if let Err(error) = self.hub.reset().await {
+            let message = format!("{error:#}");
+            self.send(ServerMsg::Refused { message }).await?;
+        }
         Ok(Flow::Continue)
     }
 
@@ -149,7 +152,7 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
 mod tests {
     use std::convert::Infallible;
 
-    use ui_protocol::ClientMsg;
+    use ui_protocol::{ClientMsg, Incoming};
 
     use super::*;
     use crate::hub::{EVENT_BACKLOG, test_hub};
@@ -223,7 +226,7 @@ mod tests {
         let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
         let sent = serve_with(hub, vec![user_message("one"), user_message("two")]).await;
-        assert_eq!(sent[2], ServerMsg::Queued { text: "two".into() });
+        assert_eq!(sent[2], ServerMsg::Queued(Incoming::user("two")));
     }
 
     #[tokio::test]
@@ -239,11 +242,50 @@ mod tests {
         );
     }
 
+    fn reset() -> Vec<u8> {
+        ClientMsg::Reset.encode()
+    }
+
     #[tokio::test]
-    async fn reset_is_refused_for_now() {
-        let (hub, _) = test_hub(vec![]);
-        let sent = serve_with(hub, vec![ClientMsg::Reset.encode()]).await;
-        assert!(matches!(&sent[1], ServerMsg::Refused { message } if message.contains("reset")));
+    async fn reset_clears_the_conversation_and_sends_the_empty_history() {
+        let (hub, store) = test_hub(vec![llm::conversation::Message::user_text("old")]);
+        store.clear.returns.set([Ok(())]);
+        let sent = serve_with(hub, vec![reset()]).await;
+        assert_eq!(
+            sent[1],
+            ServerMsg::History {
+                entries: vec![],
+                busy: false,
+                queued: vec![],
+            }
+        );
+        assert!(hub.lock().await.messages().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reset_while_busy_is_refused_with_the_reason() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        let sent = serve_with(hub, vec![user_message("hi"), reset()]).await;
+        assert_eq!(
+            sent[2],
+            ServerMsg::Refused {
+                message: "The agent is busy, so its conversation cannot be reset.".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_that_cannot_clear_the_session_is_refused() {
+        let (hub, store) = test_hub(vec![]);
+        store.clear.returns.set([Err(anyhow!("read-only"))]);
+        let sent = serve_with(hub, vec![reset()]).await;
+        assert_eq!(
+            sent[1],
+            ServerMsg::Refused {
+                message: "clearing session: read-only".into()
+            }
+        );
     }
 
     #[tokio::test]

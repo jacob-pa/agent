@@ -1,4 +1,4 @@
-use ui_protocol::{Block, BlockKind, Entry, Role, ServerMsg};
+use ui_protocol::{Block, BlockKind, Entry, Incoming, Role, ServerMsg};
 
 const DIM_ITALIC: &str = "\x1b[2;3m";
 const DIM: &str = "\x1b[2m";
@@ -61,8 +61,8 @@ impl Renderer {
                 self.blocks_in_message = 0;
                 format!("{}\n\n{}", self.style(RESET), self.prompt())
             }
-            ServerMsg::Queued { text } => self.queued(text),
-            ServerMsg::Inserted { text } => self.inserted(text),
+            ServerMsg::Queued(incoming) => self.queued(incoming),
+            ServerMsg::Inserted(incoming) => self.inserted(incoming),
             ServerMsg::Notice { text } => self.note(DIM, text),
             ServerMsg::Error { message } | ServerMsg::Refused { message } => {
                 self.note(RED, message)
@@ -72,12 +72,12 @@ impl Renderer {
     }
 
     // Queued messages are listed before the streaming reply, whose last block the next Delta continues.
-    fn history(&mut self, entries: &[Entry], busy: bool, queued: &[String]) -> String {
+    fn history(&mut self, entries: &[Entry], busy: bool, queued: &[Incoming]) -> String {
         let streaming = if busy { streaming_entry(entries) } else { None };
         self.blocks_in_message = streaming.map_or(0, |entry| entry.blocks.len());
         let finished = &entries[..entries.len() - usize::from(streaming.is_some())];
         let mut out: String = finished.iter().map(|entry| self.entry(entry)).collect();
-        out.extend(queued.iter().map(|text| self.queued(text)));
+        out.extend(queued.iter().map(|incoming| self.queued(incoming)));
         match streaming {
             Some(entry) => out.push_str(&self.open_blocks(&entry.blocks)),
             None if !busy => out.push_str(self.prompt()),
@@ -86,21 +86,26 @@ impl Renderer {
         out
     }
 
-    fn queued(&self, text: &str) -> String {
-        self.note(
-            DIM,
-            &format!("Queued until the agent is ready to read it: {text}"),
-        )
+    // A reply is shown in full once the agent reads it, so its queued note stays short.
+    fn queued(&self, incoming: &Incoming) -> String {
+        let Incoming { text, from } = incoming;
+        let note = if from.is_empty() {
+            format!("Queued until the agent is ready to read it: {text}")
+        } else {
+            format!("A reply from {from} is queued until the agent is ready to read it.")
+        };
+        self.note(DIM, &note)
     }
 
-    fn inserted(&mut self, text: &str) -> String {
+    fn inserted(&mut self, incoming: &Incoming) -> String {
         self.blocks_in_message = 0;
-        format!("{}\n{}\n", self.style(RESET), self.user_line(text))
+        let line = self.incoming_line(&incoming.from, &incoming.text);
+        format!("{}\n{line}\n", self.style(RESET))
     }
 
     fn entry(&self, entry: &Entry) -> String {
         match entry.role {
-            Role::User => format!("{}\n", self.user_line(&joined_text(entry))),
+            Role::User => format!("{}\n", self.incoming_line(&entry.from, &joined_text(entry))),
             Role::Assistant => format!("{}\n", self.closed_blocks(&entry.blocks)),
         }
     }
@@ -126,6 +131,14 @@ impl Renderer {
 
     fn prompt(&self) -> &'static str {
         if self.interactive { PROMPT } else { "" }
+    }
+
+    fn incoming_line(&self, from: &str, text: &str) -> String {
+        if from.is_empty() {
+            return self.user_line(text);
+        }
+        let (bold, reset) = (self.style(BOLD), self.style(RESET));
+        format!("{bold}[Reply from {from}]{reset}\n{text}")
     }
 
     fn user_line(&self, text: &str) -> String {
@@ -250,10 +263,12 @@ mod tests {
         let event = ServerMsg::History {
             entries: vec![
                 Entry {
+                    from: Default::default(),
                     role: Role::User,
                     blocks: vec![Block::text("hi")],
                 },
                 Entry {
+                    from: Default::default(),
                     role: Role::Assistant,
                     blocks: vec![Block::text("hello")],
                 },
@@ -272,6 +287,7 @@ mod tests {
         };
         let history = ServerMsg::History {
             entries: vec![Entry {
+                from: Default::default(),
                 role: Role::Assistant,
                 blocks: vec![Block {
                     kind: BlockKind::Thinking,
@@ -304,6 +320,7 @@ mod tests {
     fn busy_history_without_color_keeps_trailing_newlines() {
         let history = ServerMsg::History {
             entries: vec![Entry {
+                from: Default::default(),
                 role: Role::Assistant,
                 blocks: vec![Block::text("one"), Block::text("two\n\n")],
             }],
@@ -317,6 +334,7 @@ mod tests {
     fn busy_history_ending_with_user_waits_without_prompt() {
         let history = ServerMsg::History {
             entries: vec![Entry {
+                from: Default::default(),
                 role: Role::User,
                 blocks: vec![Block::text("hi")],
             }],
@@ -338,10 +356,12 @@ mod tests {
         let history = ServerMsg::History {
             entries: vec![
                 Entry {
+                    from: Default::default(),
                     role: Role::User,
                     blocks: vec![Block::text("hi")],
                 },
                 Entry {
+                    from: Default::default(),
                     role: Role::Assistant,
                     blocks: vec![],
                 },
@@ -363,6 +383,7 @@ mod tests {
     fn user_entry_with_several_blocks_is_one_prompt_line() {
         let history = ServerMsg::History {
             entries: vec![Entry {
+                from: Default::default(),
                 role: Role::User,
                 blocks: vec![Block::text("a"), Block::text("b")],
             }],
@@ -375,7 +396,7 @@ mod tests {
     #[test]
     fn a_queued_message_is_a_note() {
         assert_eq!(
-            plain().render(&ServerMsg::Queued { text: "q".into() }),
+            plain().render(&ServerMsg::Queued(Incoming::user("q"))),
             "\n[Queued until the agent is ready to read it: q]\n"
         );
     }
@@ -389,7 +410,7 @@ mod tests {
         let out = render_all(
             &mut r,
             &[
-                ServerMsg::Inserted { text: "q".into() },
+                ServerMsg::Inserted(Incoming::user("q")),
                 ServerMsg::BlockStart {
                     kind: BlockKind::Text,
                 },
@@ -402,15 +423,52 @@ mod tests {
     fn history_lists_queued_messages_before_the_streaming_reply() {
         let history = ServerMsg::History {
             entries: vec![Entry {
+                from: Default::default(),
                 role: Role::Assistant,
                 blocks: vec![Block::text("work")],
             }],
             busy: true,
-            queued: vec!["q".into()],
+            queued: vec![Incoming::user("q")],
         };
         assert_eq!(
             plain().render(&history),
             "\n[Queued until the agent is ready to read it: q]\n\nwork"
+        );
+    }
+
+    #[test]
+    fn a_queued_reply_from_another_agent_is_a_short_note() {
+        let reply = ServerMsg::Queued(Incoming::from_peer("helper", "long answer"));
+        assert_eq!(
+            plain().render(&reply),
+            "\n[A reply from helper is queued until the agent is ready to read it.]\n"
+        );
+    }
+
+    #[test]
+    fn an_inserted_reply_is_shown_in_full_under_its_sender() {
+        let reply = ServerMsg::Inserted(Incoming::from_peer("helper", "done"));
+        assert_eq!(plain().render(&reply), "\n[Reply from helper]\ndone\n");
+    }
+
+    #[test]
+    fn a_reply_in_the_history_is_marked_with_its_sender() {
+        let mut r = Renderer {
+            color: true,
+            ..plain()
+        };
+        let history = ServerMsg::History {
+            entries: vec![Entry {
+                from: "helper".into(),
+                role: Role::User,
+                blocks: vec![Block::text("done")],
+            }],
+            busy: false,
+            queued: vec![],
+        };
+        assert_eq!(
+            r.render(&history),
+            format!("{BOLD}[Reply from helper]{RESET}\ndone\n> ")
         );
     }
 

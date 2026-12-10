@@ -7,7 +7,7 @@ use core::marker::PhantomData;
 use serde_json::Value;
 
 use crate::config::LlmConfig;
-use crate::conversation::{Message, ToolSpec, with_user_messages_joined};
+use crate::conversation::{Message, ToolSpec, as_sent};
 use crate::model::{EventSink, Model, Response};
 use crate::platform::credentials::Credential;
 use crate::transport::{ApiRequest, StreamDecoder, Transport};
@@ -45,7 +45,7 @@ impl<A: Api> ApiModel<A> {
             url: self.url(),
             headers: A::headers(&self.config),
             auth_header: A::auth_header,
-            body: A::body(&self.config, &with_user_messages_joined(messages), tools),
+            body: A::body(&self.config, &as_sent(messages), tools),
         }
     }
 

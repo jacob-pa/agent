@@ -115,12 +115,12 @@ impl Reply {
             ServerMsg::BlockStart { kind } => Step::Reply(self.text.block_started(kind).into()),
             ServerMsg::Delta { text } => Step::Reply(self.text.delta(&text).into()),
             // A message entering after ours starts the answer to that one.
-            ServerMsg::TurnDone | ServerMsg::Inserted { .. } => Step::Done(String::new()),
+            ServerMsg::TurnDone | ServerMsg::Inserted(_) => Step::Done(String::new()),
             ServerMsg::History { entries, busy, .. } => self.resynced(&entries, busy),
             ServerMsg::Notice { text } => Step::Note(text),
             ServerMsg::Error { message } | ServerMsg::Refused { message } => Step::Note(message),
             ServerMsg::Replaced => bail!(Refusal::Replaced),
-            ServerMsg::TurnStarted { .. } | ServerMsg::Queued { .. } => Step::Reply(String::new()),
+            ServerMsg::TurnStarted { .. } | ServerMsg::Queued(_) => Step::Reply(String::new()),
         })
     }
 
@@ -142,7 +142,7 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
 
     use super::*;
-    use ui_protocol::{Block, BlockKind, Role};
+    use ui_protocol::{Block, BlockKind, Incoming, Role};
 
     type Inbox = futures_util::stream::Iter<std::vec::IntoIter<anyhow::Result<ServerMsg>>>;
     type Outbox<'a> = SinkMapErr<&'a mut Vec<ClientMsg>, fn(Infallible) -> anyhow::Error>;
@@ -163,20 +163,20 @@ mod tests {
         queued_history(entries, busy, vec![])
     }
 
-    fn queued_history(entries: Vec<Entry>, busy: bool, queued: Vec<String>) -> ServerMsg {
+    fn queued_history(entries: Vec<Entry>, busy: bool, queued: Vec<&str>) -> ServerMsg {
         ServerMsg::History {
             entries,
             busy,
-            queued,
+            queued: queued.into_iter().map(Incoming::user).collect(),
         }
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued { text: text.into() }
+        ServerMsg::Queued(Incoming::user(text))
     }
 
     fn inserted(text: &str) -> ServerMsg {
-        ServerMsg::Inserted { text: text.into() }
+        ServerMsg::Inserted(Incoming::user(text))
     }
 
     fn idle_history() -> ServerMsg {
@@ -210,6 +210,7 @@ mod tests {
 
     fn question() -> Entry {
         Entry {
+            from: Default::default(),
             role: Role::User,
             blocks: vec![Block::text("hi")],
         }
@@ -217,6 +218,7 @@ mod tests {
 
     fn answer(blocks: Vec<Block>) -> Entry {
         Entry {
+            from: Default::default(),
             role: Role::Assistant,
             blocks,
         }
@@ -476,7 +478,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_resync_that_still_holds_our_message_keeps_waiting() {
-        let still_queued = queued_history(vec![], true, vec!["hi".into()]);
+        let still_queued = queued_history(vec![], true, vec!["hi"]);
         let asked = ask_while_busy(vec![
             still_queued,
             inserted("hi"),

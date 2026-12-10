@@ -6,7 +6,7 @@ use core::fmt::{Display, Formatter};
 
 use crate::client::Client;
 use crate::reply::ReplyText;
-use crate::{ClientMsg, Entry, Role, ServerMsg};
+use crate::{ClientMsg, Entry, Incoming, Role, ServerMsg};
 
 #[derive(Debug, Default)]
 pub struct Delegations {
@@ -83,7 +83,7 @@ impl Delegations {
         self.fail(peer, "it did not answer in time")
     }
 
-    fn fail(&mut self, peer: &str, reason: &str) -> Option<Reply> {
+    pub fn fail(&mut self, peer: &str, reason: &str) -> Option<Reply> {
         let failed = Answer::Failed(reason.into());
         self.is_asked(peer).then(|| self.finish(peer, failed))
     }
@@ -176,7 +176,7 @@ impl Delegation {
     fn awaiting_entry(&mut self, message: &ServerMsg) -> Progress {
         match message {
             ServerMsg::Refused { message } => return failed(message),
-            ServerMsg::TurnStarted { text } | ServerMsg::Queued { text }
+            ServerMsg::TurnStarted { text } | ServerMsg::Queued(Incoming { text, .. })
                 if *text == self.request =>
             {
                 self.stage = Stage::Accepted
@@ -197,11 +197,12 @@ impl Delegation {
     }
 
     // A client that falls behind misses the broadcast that took the request, and gets the history instead.
-    fn was_taken(&self, entries: &[Entry], queued: &[String]) -> bool {
+    fn was_taken(&self, entries: &[Entry], queued: &[Incoming]) -> bool {
         let is_request = |entry: &Entry| {
             entry.role == Role::User && entry.blocks.iter().any(|block| block.text == self.request)
         };
-        queued.contains(&self.request) || entries.iter().any(is_request)
+        let is_queued = |incoming: &Incoming| incoming.text == self.request;
+        queued.iter().any(is_queued) || entries.iter().any(is_request)
     }
 
     fn answering(&mut self, message: &ServerMsg) -> Progress {
@@ -216,7 +217,7 @@ impl Delegation {
                 }
             }
             // A message entering after the request starts the answer to that one.
-            ServerMsg::TurnDone | ServerMsg::Inserted { .. } => return self.answered(),
+            ServerMsg::TurnDone | ServerMsg::Inserted(_) => return self.answered(),
             _ => {}
         }
         Progress::Wait
@@ -255,11 +256,11 @@ mod tests {
     const PEER: &str = "helper";
     const REQUEST: &str = "do it";
 
-    fn history(entries: Vec<Entry>, busy: bool, queued: Vec<String>) -> ServerMsg {
+    fn history(entries: Vec<Entry>, busy: bool, queued: Vec<&str>) -> ServerMsg {
         ServerMsg::History {
             entries,
             busy,
-            queued,
+            queued: queued.into_iter().map(Incoming::user).collect(),
         }
     }
 
@@ -273,6 +274,7 @@ mod tests {
 
     fn entry(role: Role, text: &str) -> Entry {
         Entry {
+            from: Default::default(),
             role,
             blocks: vec![Block::text(text)],
         }
@@ -289,7 +291,7 @@ mod tests {
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued { text: text.into() }
+        ServerMsg::Queued(Incoming::user(text))
     }
 
     fn text_block() -> ServerMsg {
@@ -468,7 +470,7 @@ mod tests {
         let mut delegations = asked();
         delegations.receive(PEER, &old_history());
         let still_busy = history(vec![], true, vec![]);
-        let still_queued = history(vec![], false, vec!["q".into()]);
+        let still_queued = history(vec![], false, vec!["q"]);
         for message in [old_history(), still_busy, still_queued, delta("x")] {
             assert_eq!(delegations.receive(PEER, &message), Step::default());
         }
@@ -513,9 +515,7 @@ mod tests {
                 queued(REQUEST),
                 delta("earlier work"),
                 ServerMsg::TurnDone,
-                ServerMsg::Inserted {
-                    text: REQUEST.into(),
-                },
+                ServerMsg::Inserted(Incoming::user(REQUEST)),
                 delta("mine"),
                 ServerMsg::TurnDone,
             ],
@@ -551,9 +551,9 @@ mod tests {
     #[test]
     fn a_resent_history_still_queueing_the_request_keeps_waiting() {
         let mut delegations = requested();
-        let waiting = history(vec![], true, vec!["first".into(), REQUEST.into()]);
+        let waiting = history(vec![], true, vec!["first", REQUEST]);
         assert_eq!(delegations.receive(PEER, &waiting), Step::default());
-        let inserted = |text: &str| ServerMsg::Inserted { text: text.into() };
+        let inserted = |text: &str| ServerMsg::Inserted(Incoming::user(text));
         let steps = receive_all(
             &mut delegations,
             &[
@@ -607,9 +607,7 @@ mod tests {
     #[test]
     fn a_reply_ends_when_a_later_message_enters() {
         let mut delegations = answering();
-        let inserted = ServerMsg::Inserted {
-            text: "later".into(),
-        };
+        let inserted = ServerMsg::Inserted(Incoming::user("later"));
         let steps = receive_all(&mut delegations, &[delta("mine"), inserted]);
         assert_eq!(last_reply(steps), replied("mine"));
     }

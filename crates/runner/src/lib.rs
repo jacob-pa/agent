@@ -8,6 +8,7 @@ pub mod clients;
 pub mod config;
 pub mod connection;
 pub mod hub;
+pub mod peer;
 pub mod platform;
 pub mod session;
 #[cfg(test)]
