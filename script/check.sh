@@ -6,6 +6,9 @@ WASM_TARGET=wasm32-unknown-unknown
 PI_ZERO_2_W_TARGET=aarch64-unknown-linux-musl
 ESP32_FIRMWARE=crates/runner-esp32
 ESP32_CRATES=(-p protocol -p runner)
+# The C3 has no atomic compare-and-swap. In the firmware esp-hal makes portable-atomic assume a
+# single core; the crates linted on their own need to be told the same.
+ESP32_LINT_FLAGS="--cfg portable_atomic_unsafe_assume_single_core"
 MIN_COVERAGE=99
 # The e2e crate is test code, and the web page's browser bindings run only in a browser.
 COVERAGE_IGNORED='crates/(e2e|ui-web)/'
@@ -49,8 +52,8 @@ lint_wasm() {
 
 lint_esp32() {
     step "Linting the no_std crates for the ESP32"
-    cargo clippy "${ESP32_CRATES[@]}" --target "$ESP32_TARGET" -- -D warnings
-    cargo clippy -p runner --no-default-features --target "$ESP32_TARGET" -- -D warnings
+    RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy "${ESP32_CRATES[@]}" --target "$ESP32_TARGET" -- -D warnings
+    RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy -p runner --no-default-features --target "$ESP32_TARGET" -- -D warnings
     (cd "$ESP32_FIRMWARE" && cargo clippy --release -- -D warnings)
 }
 

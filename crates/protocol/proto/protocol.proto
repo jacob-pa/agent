@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package protocol;
+
+message ClientMsg {
+  oneof kind {
+    UserMessage user_message = 1;
+    Detach detach = 2;
+  }
+}
+
+message UserMessage {
+  string text = 1;
+}
+
+message Detach {}
+
+message ServerMsg {
+  oneof kind {
+    History history = 1;
+    TurnStarted turn_started = 2;
+    BlockStart block_start = 3;
+    Delta delta = 4;
+    TurnDone turn_done = 5;
+    Notice notice = 6;
+    Error error = 7;
+    Replaced replaced = 8;
+  }
+}
+
+message History {
+  repeated Entry entries = 1;
+  bool busy = 2;
+}
+
+message TurnStarted {
+  string text = 1;
+}
+
+message BlockStart {
+  BlockKind kind = 1;
+}
+
+message Delta {
+  string text = 1;
+}
+
+message TurnDone {
+  optional string stop_reason = 1;
+}
+
+message Notice {
+  string text = 1;
+}
+
+message Error {
+  string message = 1;
+}
+
+message Replaced {}
+
+message Entry {
+  Role role = 1;
+  repeated Block blocks = 2;
+}
+
+message Block {
+  BlockKind kind = 1;
+  string text = 2;
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_USER = 1;
+  ROLE_ASSISTANT = 2;
+}
+
+enum BlockKind {
+  BLOCK_KIND_UNSPECIFIED = 0;
+  BLOCK_KIND_TEXT = 1;
+  BLOCK_KIND_THINKING = 2;
+}

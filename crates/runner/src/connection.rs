@@ -1,19 +1,19 @@
 use alloc::format;
-use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt::Debug;
 use core::pin::pin;
 
-use anyhow::{Context, anyhow};
+use anyhow::anyhow;
 use embassy_futures::select::{Either, select};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use protocol::{ClientMsg, ServerMsg};
+use protocol::{ClientMsgRef, ServerMsg};
 
 use crate::broadcast::{Lagged, Receiver};
 use crate::hub::{Connected, Event, Hub};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
-    Text(String),
+    Binary(Vec<u8>),
     Other,
 }
 
@@ -25,16 +25,15 @@ enum Flow {
 }
 
 #[derive(Debug, PartialEq)]
-enum Incoming {
-    UserMessage(String),
+enum Incoming<'a> {
+    UserMessage(&'a str),
     Detach,
     Ignored,
-    Closed,
 }
 
 pub async fn serve<S, I>(hub: &Hub, sink: S, incoming: I)
 where
-    S: Sink<String, Error: Debug>,
+    S: Sink<Vec<u8>, Error: Debug>,
     I: Stream<Item = Frame>,
 {
     let connected = hub.lock().await.connect_client();
@@ -55,7 +54,7 @@ struct Connection<'a, S> {
     sink: S,
 }
 
-impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
+impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
     async fn relay<I: Stream<Item = Frame> + Unpin>(
         &mut self,
         connected: Connected,
@@ -66,11 +65,11 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
             mut events,
             client_id,
         } = connected;
-        self.send(&history).await?;
+        self.send(history).await?;
         loop {
             let flow = match select(events.recv(), incoming.next()).await {
                 Either::First(event) => self.on_event(event).await?,
-                Either::Second(frame) => self.on_incoming(parse_incoming(frame)).await?,
+                Either::Second(frame) => self.on_frame(frame).await?,
             };
             let flow = match flow {
                 Flow::Resync => self.resync(&mut events, client_id).await?,
@@ -84,7 +83,7 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
 
     async fn on_event(&mut self, event: Result<Event, Lagged>) -> anyhow::Result<Flow> {
         match event {
-            Ok(Event::Server(message)) => self.send(&message).await.map(|()| Flow::Continue),
+            Ok(Event::Server(message)) => self.send(message).await.map(|()| Flow::Continue),
             Ok(Event::ClientReplaced) => self.on_replaced().await,
             Err(Lagged) => {
                 log::warn!("client fell behind; resending history");
@@ -94,7 +93,7 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
     }
 
     async fn on_replaced(&mut self) -> anyhow::Result<Flow> {
-        self.send(&ServerMsg::Replaced).await?;
+        self.send(ServerMsg::Replaced).await?;
         Ok(Flow::Stop)
     }
 
@@ -108,23 +107,30 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
             return self.on_replaced().await;
         };
         *events = fresh;
-        self.send(&history).await?;
+        self.send(history).await?;
         Ok(Flow::Continue)
     }
 
-    async fn on_incoming(&mut self, incoming: Incoming) -> anyhow::Result<Flow> {
+    async fn on_frame(&mut self, frame: Option<Frame>) -> anyhow::Result<Flow> {
+        match frame {
+            Some(Frame::Binary(bytes)) => self.on_incoming(parse_client_message(&bytes)).await,
+            Some(Frame::Other) => Ok(Flow::Continue),
+            None => Ok(Flow::Stop),
+        }
+    }
+
+    async fn on_incoming(&mut self, incoming: Incoming<'_>) -> anyhow::Result<Flow> {
         match incoming {
-            Incoming::UserMessage(text) => self.submit(&text).await,
+            Incoming::UserMessage(text) => self.submit(text).await,
             Incoming::Detach => self.detach().await,
             Incoming::Ignored => Ok(Flow::Continue),
-            Incoming::Closed => Ok(Flow::Stop),
         }
     }
 
     async fn submit(&mut self, text: &str) -> anyhow::Result<Flow> {
         if let Err(error) = self.hub.submit(text).await {
             let message = format!("{error:#}");
-            self.send(&ServerMsg::Error { message }).await?;
+            self.send(ServerMsg::Error { message }).await?;
         }
         Ok(Flow::Continue)
     }
@@ -135,27 +141,18 @@ impl<S: Sink<String, Error: Debug> + Unpin> Connection<'_, S> {
         Ok(Flow::Stop)
     }
 
-    async fn send(&mut self, message: &ServerMsg) -> anyhow::Result<()> {
-        let json = serde_json::to_string(message).context("encoding a message for the client")?;
+    async fn send(&mut self, message: ServerMsg) -> anyhow::Result<()> {
         self.sink
-            .send(json)
+            .send(message.encode())
             .await
             .map_err(|error| anyhow!("sending to the client: {error:?}"))
     }
 }
 
-fn parse_incoming(frame: Option<Frame>) -> Incoming {
-    match frame {
-        Some(Frame::Text(text)) => parse_client_message(&text),
-        Some(Frame::Other) => Incoming::Ignored,
-        None => Incoming::Closed,
-    }
-}
-
-fn parse_client_message(text: &str) -> Incoming {
-    match serde_json::from_str::<ClientMsg>(text) {
-        Ok(ClientMsg::UserMessage { text }) => Incoming::UserMessage(text),
-        Ok(ClientMsg::Detach) => Incoming::Detach,
+fn parse_client_message(bytes: &[u8]) -> Incoming<'_> {
+    match ClientMsgRef::decode(bytes) {
+        Ok(ClientMsgRef::UserMessage { text }) => Incoming::UserMessage(text),
+        Ok(ClientMsgRef::Detach) => Incoming::Detach,
         Err(error) => {
             log::warn!("bad client message: {error}");
             Incoming::Ignored
@@ -167,24 +164,28 @@ fn parse_client_message(text: &str) -> Incoming {
 mod tests {
     use std::convert::Infallible;
 
-    use serde_json::json;
+    use protocol::ClientMsg;
 
     use super::*;
     use crate::hub::{EVENT_BACKLOG, test_hub};
     use crate::platform::store::StoreSpy;
 
-    fn text(value: serde_json::Value) -> Frame {
-        Frame::Text(value.to_string())
-    }
-
     fn user_message(text: &str) -> Frame {
-        self::text(json!({"type": "user_message", "text": text}))
+        Frame::Binary(ClientMsg::UserMessage { text: text.into() }.encode())
     }
 
-    fn sent(messages: Vec<String>) -> Vec<ServerMsg> {
+    fn detach() -> Frame {
+        Frame::Binary(ClientMsg::Detach.encode())
+    }
+
+    fn malformed() -> Frame {
+        Frame::Binary(vec![0xff])
+    }
+
+    fn sent(messages: Vec<Vec<u8>>) -> Vec<ServerMsg> {
         messages
             .iter()
-            .map(|message| serde_json::from_str(message).unwrap())
+            .map(|message| ServerMsg::decode(message).unwrap())
             .collect()
     }
 
@@ -195,8 +196,8 @@ mod tests {
     }
 
     fn recording_sink() -> (
-        impl Sink<String, Error = Infallible>,
-        tokio::sync::mpsc::UnboundedReceiver<String>,
+        impl Sink<Vec<u8>, Error = Infallible>,
+        tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
     ) {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let sink = futures_util::sink::unfold(sender, |sender, message| async move {
@@ -245,9 +246,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_and_non_text_frames_are_ignored() {
+    async fn malformed_and_non_binary_frames_are_ignored() {
         let (hub, _) = test_hub(vec![]);
-        let incoming = vec![text(json!({"type": "nope"})), Frame::Other];
+        let incoming = vec![malformed(), Frame::Other];
         assert_eq!(serve_with(hub, incoming).await.len(), 1);
     }
 
@@ -324,8 +325,7 @@ mod tests {
     async fn detach_stops_reading_and_detaches_the_hub() {
         let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
-        let detach = text(json!({"type": "detach"}));
-        serve_with(hub, vec![detach, user_message("ignored")]).await;
+        serve_with(hub, vec![detach(), user_message("ignored")]).await;
         assert!(hub.lock().await.messages().is_empty());
         assert_eq!(hub.next_work().await, crate::hub::Work::Stop);
     }
@@ -334,26 +334,24 @@ mod tests {
     async fn message_then_detach_runs_the_turn_before_stopping() {
         let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
-        let detach = text(json!({"type": "detach"}));
-        serve_with(hub, vec![user_message("hi"), detach]).await;
+        serve_with(hub, vec![user_message("hi"), detach()]).await;
         assert_eq!(hub.lock().await.messages().len(), 1);
         assert_eq!(hub.next_work().await, crate::hub::Work::Turn);
     }
 
     #[test]
-    fn end_of_stream_closes() {
-        assert_eq!(parse_incoming(None), Incoming::Closed);
+    fn user_message_text_is_borrowed_from_the_frame() {
+        let bytes = ClientMsg::UserMessage { text: "hi".into() }.encode();
+        let Incoming::UserMessage(text) = parse_client_message(&bytes) else {
+            panic!("not a user message");
+        };
+        assert!(bytes.as_ptr_range().contains(&text.as_ptr()));
     }
 
-    #[test]
-    fn non_text_frame_is_ignored() {
-        assert_eq!(parse_incoming(Some(Frame::Other)), Incoming::Ignored);
-    }
-
-    fn sink_failing_after(successes: usize) -> impl Sink<String, Error = &'static str> + Unpin {
+    fn sink_failing_after(successes: usize) -> impl Sink<Vec<u8>, Error = &'static str> + Unpin {
         Box::pin(futures_util::sink::unfold(
             successes,
-            |left, _: String| async move {
+            |left, _: Vec<u8>| async move {
                 match left {
                     0 => Err("gone"),
                     left => Ok(left - 1),
@@ -363,7 +361,7 @@ mod tests {
     }
 
     async fn relay_into(
-        sink: impl Sink<String, Error = &'static str> + Unpin,
+        sink: impl Sink<Vec<u8>, Error = &'static str> + Unpin,
         hub: &'static Hub,
         connected: Connected,
         incoming: Vec<Frame>,
@@ -378,7 +376,7 @@ mod tests {
     async fn connection_is_logged() {
         crate::test_log::capture();
         let (hub, _) = test_hub(vec![]);
-        serve_with(hub, vec![text(json!({"type": "nope"}))]).await;
+        serve_with(hub, vec![malformed()]).await;
         let records = crate::test_log::records();
         assert_eq!(records[0], "INFO client connected");
         assert!(records[1].starts_with("WARN bad client message: "));
@@ -389,7 +387,7 @@ mod tests {
     async fn detach_is_logged() {
         crate::test_log::capture();
         let (hub, _) = test_hub(vec![]);
-        serve_with(hub, vec![text(json!({"type": "detach"}))]).await;
+        serve_with(hub, vec![detach()]).await;
         assert!(crate::test_log::logged(
             "INFO client detached; the runner stops once the agent is idle"
         ));
@@ -475,7 +473,7 @@ mod tests {
     async fn failing_sink_ends_the_connection() {
         let (hub, _) = test_hub(vec![]);
         let failing =
-            futures_util::sink::unfold((), |(), _: String| async { Err::<(), _>("gone") });
+            futures_util::sink::unfold((), |(), _: Vec<u8>| async { Err::<(), _>("gone") });
         serve(hub, failing, futures_util::stream::pending()).await;
     }
 }

@@ -1,5 +1,5 @@
 use futures_util::{SinkExt, StreamExt};
-use protocol::{ClientMsg, ServerMsg};
+use protocol::{ClientMsg, ClientMsgRef, ServerMsg};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
@@ -80,8 +80,10 @@ where
 {
     let mut received = Vec::new();
     while let Some(Ok(frame)) = socket.next().await {
-        let Message::Text(text) = frame else { continue };
-        let message: ClientMsg = serde_json::from_str(&text).unwrap();
+        let Message::Binary(bytes) = frame else {
+            continue;
+        };
+        let message = ClientMsg::from(ClientMsgRef::decode(&bytes).unwrap());
         for reply in answer(&message) {
             send(socket, &reply).await;
         }
@@ -94,6 +96,5 @@ async fn send<S>(socket: &mut WebSocketStream<S>, message: &ServerMsg)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let text = serde_json::to_string(message).unwrap();
-    let _ = socket.send(Message::text(text)).await;
+    let _ = socket.send(Message::binary(message.clone().encode())).await;
 }

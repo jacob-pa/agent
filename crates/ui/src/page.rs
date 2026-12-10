@@ -1,4 +1,4 @@
-use protocol::{Block, ClientMsg, Entry, Role, ServerMsg};
+use protocol::{Block, ClientMsg, DecodeError, Entry, Role, ServerMsg};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NoteKind {
@@ -52,15 +52,11 @@ impl<V: View> Chat<V> {
         !self.replaced
     }
 
-    pub fn submission(
-        &self,
-        socket_open: bool,
-        text: String,
-    ) -> Result<Option<String>, serde_json::Error> {
+    pub fn submission(&self, socket_open: bool, text: String) -> Option<Vec<u8>> {
         if self.busy || !socket_open || text.trim().is_empty() {
-            return Ok(None);
+            return None;
         }
-        serde_json::to_string(&ClientMsg::UserMessage { text }).map(Some)
+        Some(ClientMsg::UserMessage { text }.encode())
     }
 
     pub fn connected(&mut self) {
@@ -74,6 +70,11 @@ impl<V: View> Chat<V> {
     pub fn failed(&mut self, error: &str) {
         self.view.add_note(NoteKind::Error, error);
         self.view.set_status(error);
+    }
+
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<(), DecodeError> {
+        self.handle(ServerMsg::decode(bytes)?);
+        Ok(())
     }
 
     pub fn handle(&mut self, message: ServerMsg) {
@@ -289,8 +290,8 @@ mod tests {
     fn submission_serializes_user_message() {
         let (chat, _) = chat();
         assert_eq!(
-            chat.submission(true, "hi".into()).unwrap().unwrap(),
-            r#"{"type":"user_message","text":"hi"}"#
+            chat.submission(true, "hi".into()).unwrap(),
+            ClientMsg::UserMessage { text: "hi".into() }.encode()
         );
     }
 
@@ -298,19 +299,37 @@ mod tests {
     fn no_submission_while_busy() {
         let (mut chat, _) = chat();
         chat.handle(ServerMsg::TurnStarted { text: "a".into() });
-        assert_eq!(chat.submission(true, "b".into()).unwrap(), None);
+        assert_eq!(chat.submission(true, "b".into()), None);
     }
 
     #[test]
     fn no_submission_when_socket_closed() {
         let (chat, _) = chat();
-        assert_eq!(chat.submission(false, "hi".into()).unwrap(), None);
+        assert_eq!(chat.submission(false, "hi".into()), None);
     }
 
     #[test]
     fn no_submission_for_blank_text() {
         let (chat, _) = chat();
-        assert_eq!(chat.submission(true, " \n ".into()).unwrap(), None);
+        assert_eq!(chat.submission(true, " \n ".into()), None);
+    }
+
+    #[test]
+    fn received_bytes_are_decoded_and_handled() {
+        let (mut chat, view) = chat();
+        let bytes = ServerMsg::Notice { text: "n".into() }.encode();
+        assert_eq!(chat.receive(&bytes), Ok(()));
+        assert_eq!(
+            view.add_note.arguments,
+            [(NoteKind::Notice, "n".to_owned())]
+        );
+    }
+
+    #[test]
+    fn undecodable_bytes_are_an_error() {
+        let (mut chat, view) = chat();
+        assert_eq!(chat.receive(&[]), Err(DecodeError::NoKind));
+        assert!(view.add_note.arguments.is_empty());
     }
 
     #[test]

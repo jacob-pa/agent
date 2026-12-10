@@ -4,7 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+buffa = { version = "0.9.2", default-features = false }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
+
+# The ESP32-C3 has no atomic compare-and-swap; these route buffa's atomics through portable-atomic.
+[target.'cfg(target_arch = "riscv32")'.dependencies]
+bytes = { version = "1.12.2", default-features = false, features = ["extra-platforms"] }
+once_cell = { version = "1.21.4", default-features = false, features = ["alloc", "portable-atomic"] }
+
+[build-dependencies]
+buffa-build = "0.9.2"
+protox = "0.10.0"
 
 [dev-dependencies]
 serde_json = "1.0.157"

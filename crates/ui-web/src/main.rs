@@ -4,11 +4,10 @@ mod runner_address;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use protocol::ServerMsg;
 use ui::page::Chat;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Document, HtmlTextAreaElement, KeyboardEvent, MessageEvent, WebSocket};
+use web_sys::{BinaryType, Document, HtmlTextAreaElement, KeyboardEvent, MessageEvent, WebSocket};
 
 use dom::DomView;
 
@@ -100,15 +99,13 @@ fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {
 fn submit(page: &Page) {
     let Some(socket) = &page.socket else { return };
     let open = socket.ready_state() == WebSocket::OPEN;
-    match page.chat.submission(open, page.input.value()) {
-        Ok(Some(message)) => send(page, socket, &message),
-        Ok(None) => {}
-        Err(error) => report("encoding the message", &error.to_string().into()),
+    if let Some(message) = page.chat.submission(open, page.input.value()) {
+        send(page, socket, &message);
     }
 }
 
-fn send(page: &Page, socket: &WebSocket, message: &str) {
-    match socket.send_with_str(message) {
+fn send(page: &Page, socket: &WebSocket, message: &[u8]) {
+    match socket.send_with_u8_array(message) {
         Ok(()) => page.input.set_value(""),
         Err(error) => report("sending the message", &error),
     }
@@ -123,6 +120,7 @@ fn connect(page: &SharedPage) {
 
 fn open_socket(page: &SharedPage) -> Result<(), JsValue> {
     let socket = WebSocket::new(&page.borrow().runner_url)?;
+    socket.set_binary_type(BinaryType::Arraybuffer);
     on_open(&socket, page);
     on_message(&socket, page);
     on_close(&socket, page);
@@ -140,12 +138,12 @@ fn on_open(socket: &WebSocket, page: &SharedPage) {
 fn on_message(socket: &WebSocket, page: &SharedPage) {
     let page = page.clone();
     let callback = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-        let Some(text) = event.data().as_string() else {
+        let Ok(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>() else {
             return;
         };
-        match serde_json::from_str::<ServerMsg>(&text) {
-            Ok(message) => page.borrow_mut().chat.handle(message),
-            Err(error) => web_sys::console::warn_1(&format!("bad message: {error}").into()),
+        let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+        if let Err(error) = page.borrow_mut().chat.receive(&bytes) {
+            web_sys::console::warn_1(&format!("bad message: {error}").into());
         }
     });
     socket.set_onmessage(Some(callback.as_ref().unchecked_ref()));

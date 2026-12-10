@@ -1,4 +1,3 @@
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -75,14 +74,14 @@ impl WebSocketCallback for Client {
         rx: SocketRx<R>,
         tx: SocketTx<W>,
     ) -> Result<(), W::Error> {
-        runner::connection::serve(self.0, text_sink(tx), frames(rx)).await;
+        runner::connection::serve(self.0, binary_sink(tx), frames(rx)).await;
         Ok(())
     }
 }
 
-fn text_sink<W: Write>(tx: SocketTx<W>) -> impl Sink<String, Error = W::Error> {
-    futures_util::sink::unfold(tx, async |mut tx, text: String| {
-        tx.send_text(&text).await.map(|()| tx)
+fn binary_sink<W: Write>(tx: SocketTx<W>) -> impl Sink<Vec<u8>, Error = W::Error> {
+    futures_util::sink::unfold(tx, async |mut tx, bytes: Vec<u8>| {
+        tx.send_binary(&bytes).await.map(|()| tx)
     })
 }
 
@@ -98,7 +97,7 @@ fn frames<R: Read>(rx: SocketRx<R>) -> impl Stream<Item = Frame> {
 
 async fn next_frame<R: Read>(rx: &mut SocketRx<R>, buffer: &mut [u8]) -> Option<Frame> {
     match rx.next_message(buffer, pending::<()>()).await {
-        Ok(Either::First(Ok(Message::Text(text)))) => Some(Frame::Text(text.into())),
+        Ok(Either::First(Ok(Message::Binary(bytes)))) => Some(Frame::Binary(bytes.to_vec())),
         Ok(Either::First(Ok(Message::Close(_)) | Err(_))) | Err(_) => None,
         Ok(Either::First(Ok(_))) => Some(Frame::Other),
         Ok(Either::Second(())) => None,

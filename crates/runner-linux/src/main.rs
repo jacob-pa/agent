@@ -271,10 +271,10 @@ mod tests {
                  + Unpin
              ),
     ) -> ServerMsg {
-        let Some(Ok(Message::Text(text))) = client.next().await else {
+        let Some(Ok(Message::Binary(bytes))) = client.next().await else {
             panic!("the client got no message");
         };
-        serde_json::from_str(&text).unwrap()
+        ServerMsg::decode(&bytes).unwrap()
     }
 
     #[test]
@@ -321,8 +321,8 @@ mod tests {
         let running = tokio::spawn(async move { run(&path, &api_key_env()).await });
         let mut client = connect_once_listening(&format!("ws://{address}/ws")).await;
         next_server_message(&mut client).await;
-        let detach = serde_json::to_string(&ClientMsg::Detach).unwrap();
-        client.send(Message::text(detach)).await.unwrap();
+        let detach = ClientMsg::Detach.encode();
+        client.send(Message::binary(detach)).await.unwrap();
         running.await.unwrap().unwrap();
     }
 
@@ -375,8 +375,8 @@ mod tests {
                 busy: false
             }
         );
-        let detach = serde_json::to_string(&ClientMsg::Detach).unwrap();
-        client.send(Message::text(detach)).await.unwrap();
+        let detach = ClientMsg::Detach.encode();
+        client.send(Message::binary(detach)).await.unwrap();
         running.await.unwrap().unwrap();
         let logs = logs.text();
         assert!(logs.contains("session loaded messages=0"));

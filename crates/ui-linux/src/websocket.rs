@@ -23,11 +23,7 @@ where
     S: Sink<Message> + Unpin,
     anyhow::Error: From<S::Error>,
 {
-    frames.with(|message: ClientMsg| ready(encode(&message)))
-}
-
-fn encode(message: &ClientMsg) -> anyhow::Result<Message> {
-    Ok(Message::text(serde_json::to_string(message)?))
+    frames.with(|message: ClientMsg| ready(Ok(Message::binary(message.encode()))))
 }
 
 fn inbox<F, E>(frames: F) -> impl Stream<Item = anyhow::Result<ServerMsg>> + Unpin
@@ -46,8 +42,8 @@ fn is_close<E>(frame: &Result<Message, E>) -> bool {
 
 fn decode<E: Into<anyhow::Error>>(frame: Result<Message, E>) -> Option<anyhow::Result<ServerMsg>> {
     match frame {
-        Ok(Message::Text(text)) => {
-            Some(serde_json::from_str(&text).context("bad message from the runner"))
+        Ok(Message::Binary(bytes)) => {
+            Some(ServerMsg::decode(&bytes).context("bad message from the runner"))
         }
         Ok(_) => None,
         Err(error) => Some(Err(error.into()).context("reading from the runner")),
@@ -62,40 +58,38 @@ mod tests {
         inbox(futures_util::stream::iter(frames)).collect().await
     }
 
-    #[tokio::test]
-    async fn messages_are_sent_as_json_text() {
-        let mut sent: Vec<Message> = Vec::new();
-        outbox(&mut sent).send(ClientMsg::Detach).await.unwrap();
-        assert_eq!(sent, [Message::text(r#"{"type":"detach"}"#)]);
+    fn replaced() -> Message {
+        Message::binary(ServerMsg::Replaced.encode())
     }
 
     #[tokio::test]
-    async fn text_frames_become_messages() {
-        let replies = received(vec![Ok(Message::text(r#"{"type":"replaced"}"#))]).await;
+    async fn messages_are_sent_as_protobuf() {
+        let mut sent: Vec<Message> = Vec::new();
+        outbox(&mut sent).send(ClientMsg::Detach).await.unwrap();
+        assert_eq!(sent, [Message::binary(ClientMsg::Detach.encode())]);
+    }
+
+    #[tokio::test]
+    async fn binary_frames_become_messages() {
+        let replies = received(vec![Ok(replaced())]).await;
         assert_eq!(replies[0].as_ref().unwrap(), &ServerMsg::Replaced);
     }
 
     #[tokio::test]
     async fn other_frames_are_skipped() {
-        assert!(
-            received(vec![Ok(Message::Ping(vec![].into()))])
-                .await
-                .is_empty()
-        );
+        let frames = vec![Ok(Message::Ping(vec![].into())), Ok(Message::text("hi"))];
+        assert!(received(frames).await.is_empty());
     }
 
     #[tokio::test]
     async fn close_frame_ends_the_stream() {
-        let frames = vec![
-            Ok(Message::Close(None)),
-            Ok(Message::text(r#"{"type":"replaced"}"#)),
-        ];
+        let frames = vec![Ok(Message::Close(None)), Ok(replaced())];
         assert!(received(frames).await.is_empty());
     }
 
     #[tokio::test]
     async fn malformed_message_is_an_error() {
-        let replies = received(vec![Ok(Message::text("nope"))]).await;
+        let replies = received(vec![Ok(Message::binary(vec![0xff]))]).await;
         let error = replies[0].as_ref().unwrap_err();
         assert_eq!(error.to_string(), "bad message from the runner");
     }

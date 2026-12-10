@@ -2,20 +2,30 @@
 
 extern crate alloc;
 
+mod decode;
+mod encode;
+mod wire;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+pub use decode::DecodeError;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMsg {
     UserMessage { text: String },
     Detach,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientMsgRef<'a> {
+    UserMessage { text: &'a str },
+    Detach,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMsg {
     History { entries: Vec<Entry>, busy: bool },
     TurnStarted { text: String },
@@ -34,23 +44,31 @@ pub enum Role {
     Assistant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub role: Role,
     pub blocks: Vec<Block>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockKind {
     Text,
     Thinking,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub kind: BlockKind,
     pub text: String,
+}
+
+impl From<ClientMsgRef<'_>> for ClientMsg {
+    fn from(message: ClientMsgRef<'_>) -> Self {
+        match message {
+            ClientMsgRef::UserMessage { text } => Self::UserMessage { text: text.into() },
+            ClientMsgRef::Detach => Self::Detach,
+        }
+    }
 }
 
 impl Block {
@@ -72,119 +90,6 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
-
-    fn to_json(value: &impl Serialize) -> Value {
-        serde_json::to_value(value).unwrap()
-    }
-
-    #[test]
-    fn user_message_wire_format() {
-        let msg = ClientMsg::UserMessage { text: "hi".into() };
-        assert_eq!(to_json(&msg), json!({"type": "user_message", "text": "hi"}));
-    }
-
-    #[test]
-    fn user_message_parses_from_wire() {
-        let msg: ClientMsg =
-            serde_json::from_str(r#"{"type":"user_message","text":"hi"}"#).unwrap();
-        assert_eq!(msg, ClientMsg::UserMessage { text: "hi".into() });
-    }
-
-    #[test]
-    fn detach_wire_format() {
-        assert_eq!(to_json(&ClientMsg::Detach), json!({"type": "detach"}));
-    }
-
-    #[test]
-    fn detach_parses_from_wire() {
-        let msg: ClientMsg = serde_json::from_str(r#"{"type":"detach"}"#).unwrap();
-        assert_eq!(msg, ClientMsg::Detach);
-    }
-
-    #[test]
-    fn unknown_client_message_type_is_rejected() {
-        assert!(serde_json::from_str::<ClientMsg>(r#"{"type":"nope"}"#).is_err());
-    }
-
-    #[test]
-    fn history_wire_format() {
-        let msg = ServerMsg::History {
-            entries: vec![Entry {
-                role: Role::Assistant,
-                blocks: vec![Block::empty(BlockKind::Thinking)],
-            }],
-            busy: true,
-        };
-        assert_eq!(
-            to_json(&msg),
-            json!({
-                "type": "history",
-                "busy": true,
-                "entries": [{"role": "assistant", "blocks": [{"kind": "thinking", "text": ""}]}],
-            })
-        );
-    }
-
-    #[test]
-    fn turn_started_wire_format() {
-        let msg = ServerMsg::TurnStarted { text: "go".into() };
-        assert_eq!(to_json(&msg), json!({"type": "turn_started", "text": "go"}));
-    }
-
-    #[test]
-    fn block_start_wire_format() {
-        let msg = ServerMsg::BlockStart {
-            kind: BlockKind::Text,
-        };
-        assert_eq!(
-            to_json(&msg),
-            json!({"type": "block_start", "kind": "text"})
-        );
-    }
-
-    #[test]
-    fn delta_wire_format() {
-        let msg = ServerMsg::Delta { text: "x".into() };
-        assert_eq!(to_json(&msg), json!({"type": "delta", "text": "x"}));
-    }
-
-    #[test]
-    fn turn_done_wire_format() {
-        let msg = ServerMsg::TurnDone { stop_reason: None };
-        assert_eq!(
-            to_json(&msg),
-            json!({"type": "turn_done", "stop_reason": null})
-        );
-    }
-
-    #[test]
-    fn notice_wire_format() {
-        let msg = ServerMsg::Notice { text: "n".into() };
-        assert_eq!(to_json(&msg), json!({"type": "notice", "text": "n"}));
-    }
-
-    #[test]
-    fn error_wire_format() {
-        let msg = ServerMsg::Error {
-            message: "e".into(),
-        };
-        assert_eq!(to_json(&msg), json!({"type": "error", "message": "e"}));
-    }
-
-    #[test]
-    fn replaced_wire_format() {
-        assert_eq!(to_json(&ServerMsg::Replaced), json!({"type": "replaced"}));
-    }
-
-    #[test]
-    fn server_message_round_trips() {
-        let msg = ServerMsg::TurnDone {
-            stop_reason: Some("end_turn".into()),
-        };
-        let text = serde_json::to_string(&msg).unwrap();
-        assert_eq!(serde_json::from_str::<ServerMsg>(&text).unwrap(), msg);
-    }
 
     #[test]
     fn text_block_constructor() {
@@ -194,6 +99,23 @@ mod tests {
                 kind: BlockKind::Text,
                 text: "a".into()
             }
+        );
+    }
+
+    #[test]
+    fn borrowed_client_messages_become_owned() {
+        let owned = ClientMsg::from(ClientMsgRef::UserMessage { text: "hi" });
+        assert_eq!(owned, ClientMsg::UserMessage { text: "hi".into() });
+        assert_eq!(ClientMsg::from(ClientMsgRef::Detach), ClientMsg::Detach);
+    }
+
+    #[test]
+    fn role_is_stored_in_snake_case() {
+        let stored = serde_json::to_string(&[Role::User, Role::Assistant]).unwrap();
+        assert_eq!(stored, r#"["user","assistant"]"#);
+        assert_eq!(
+            serde_json::from_str::<Role>(r#""user""#).unwrap(),
+            Role::User
         );
     }
 

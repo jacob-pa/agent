@@ -14,6 +14,15 @@ A single-session agent has no need for several writers, and this stops two windo
 **The wire protocol lives in its own crate (`protocol`).**
 The runner, chat client and wasm page share these types, so they can't drift apart. It is `no_std` so the firmware can use it too.
 
+**Clients and runner speak protobuf, in binary WebSocket frames.**
+The schema (`protocol/proto/protocol.proto`) is the contract, so a client in another language can be generated from it, and the messages are smaller than JSON. `buffa` generates the bindings in `build.rs`: it is pure Rust, `no_std`, and makes both owned types and zero-copy views. `protox` compiles the schema, so building needs no `protoc`. On the ESP32-C3, `bytes` and `once_cell` reach their atomics through `portable-atomic`.
+
+**The rest of the code uses hand-written Rust enums; the generated types stay inside `protocol`.**
+Generated messages wrap each oneof in an `Option` and each enum in an open `EnumValue`, so every match would need arms for "missing" and "unknown". `protocol` checks those once, at decode, and converts. Encoding moves the strings into the generated types, so nothing is copied.
+
+**The runner reads a client message as a borrowed view.**
+`ClientMsgRef` points into the received frame, so a user's text is not copied before the hub takes it, which matters on the C3's small heap. The C3 still copies each frame out of picoserve's read buffer once, because the frame stream must yield owned items to stay cancel-safe inside `select`. The client side decodes into owned types, since it keeps what it receives.
+
 **Client logic lives in a portable library (`ui`); each platform adds only its transport and I/O.**
 `ui` builds for Linux and wasm and holds request handling, ask, send, turn tracking, the terminal renderer and the page's chat logic. It speaks to the runner through a `Sink<ClientMsg>` and a `Stream<anyhow::Result<ServerMsg>>` rather than a socket type, so the tokio-tungstenite client in `ui-linux` and tests share it, and the logic is tested once. It targets `std` + wasm only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
 

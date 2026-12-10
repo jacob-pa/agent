@@ -10,7 +10,7 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 | `crates/ui` | A library for talking to a remote runner, with no state of its own, that builds for Linux and for the browser (wasm). It holds everything that doesn't depend on the platform: sending a message and waiting for it to be accepted (`request.rs`), printing a reply (`ask.rs`), sending and detaching (`send.rs`), tracking the turn (`turn.rs`), rendering the chat as terminal text (`terminal.rs`), the page's chat logic behind a `View` trait (`page.rs`), and the page's config (`page_config.rs`). Messages go out through a `Sink<ClientMsg>` and come in as a `Stream` of `ServerMsg`, so any transport fits. |
 | `crates/ui-linux` | The `ui-linux` binary, built on `ui` with tokio-tungstenite. `ui-linux web` is an HTTP server on `127.0.0.1:7800` that serves the chat page and a `config.json` naming the runner; the page then talks to the runner itself. `ui-linux chat` is a chat in your terminal. `ui-linux ask "<message>"` prints the reply to one message and exits. `ui-linux send "<message>"` sends one message and leaves, and the runner stops once it has answered. |
 | `crates/ui-web` | The chat page: Rust compiled to wasm (web-sys) and built with `trunk`. It connects straight to the runner's WebSocket, using the `ui` library. |
-| `crates/protocol` | The JSON messages exchanged between clients and runner. |
+| `crates/protocol` | The messages exchanged between clients and runner, sent as protobuf in binary WebSocket frames. The schema is `proto/protocol.proto`; `buffa` generates the bindings at build time. |
 
 ## Run
 

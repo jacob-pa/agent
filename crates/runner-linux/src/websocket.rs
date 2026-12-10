@@ -19,11 +19,11 @@ pub fn admit(clients: &ClientsConfig, headers: &HeaderMap) -> Result<(), StatusC
 
 pub async fn serve(hub: &'static Hub, socket: WebSocket) {
     let (sink, incoming) = socket.split();
-    runner::connection::serve(hub, text_sink(sink), frames(incoming)).await;
+    runner::connection::serve(hub, binary_sink(sink), frames(incoming)).await;
 }
 
-fn text_sink<S: Sink<Message>>(sink: S) -> impl Sink<String, Error = S::Error> {
-    sink.with(|text: String| ready(Ok(Message::Text(text.into()))))
+fn binary_sink<S: Sink<Message>>(sink: S) -> impl Sink<Vec<u8>, Error = S::Error> {
+    sink.with(|bytes: Vec<u8>| ready(Ok(Message::Binary(bytes.into()))))
 }
 
 fn frames<E>(incoming: impl Stream<Item = Result<Message, E>>) -> impl Stream<Item = Frame> {
@@ -38,7 +38,7 @@ fn is_open<E>(message: &Result<Message, E>) -> bool {
 
 fn to_frame(message: Option<Message>) -> Frame {
     match message {
-        Some(Message::Text(text)) => Frame::Text(text.to_string()),
+        Some(Message::Binary(bytes)) => Frame::Binary(bytes.into()),
         _ => Frame::Other,
     }
 }
@@ -94,10 +94,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn text_messages_become_text_frames() {
+    async fn binary_messages_become_binary_frames() {
+        assert_eq!(
+            frames_of(vec![Ok(Message::Binary(vec![1, 2].into()))]).await,
+            [Frame::Binary(vec![1, 2])]
+        );
+    }
+
+    #[tokio::test]
+    async fn text_messages_become_other_frames() {
         assert_eq!(
             frames_of(vec![Ok(Message::Text("hi".into()))]).await,
-            [Frame::Text("hi".into())]
+            [Frame::Other]
         );
     }
 
@@ -122,9 +130,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sent_text_becomes_a_text_message() {
+    async fn sent_bytes_become_a_binary_message() {
         let mut sent: Vec<Message> = Vec::new();
-        text_sink(&mut sent).send("hello".into()).await.unwrap();
-        assert_eq!(sent, [Message::Text("hello".into())]);
+        binary_sink(&mut sent).send(vec![7]).await.unwrap();
+        assert_eq!(sent, [Message::Binary(vec![7].into())]);
     }
 }
