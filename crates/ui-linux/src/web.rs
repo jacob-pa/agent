@@ -21,7 +21,7 @@ async fn serve_on(listener: tokio::net::TcpListener, config: &UiConfig) -> anyho
 fn warn_if_page_missing(config: &UiConfig) {
     if !config.has_page() {
         tracing::warn!(
-            "{} has no index.html; build the page with `trunk build` in crates/runner-web",
+            "{} has no index.html; build the page with `trunk build` in crates/ui-web",
             config.static_dir.display()
         );
     }

@@ -8,7 +8,7 @@ ESP32_FIRMWARE=crates/runner-esp32
 ESP32_CRATES=(-p protocol -p runner)
 MIN_COVERAGE=99
 # The e2e crate is test code, and the web page's browser bindings run only in a browser.
-COVERAGE_IGNORED='crates/(e2e|runner-web)/'
+COVERAGE_IGNORED='crates/(e2e|ui-web)/'
 
 main() {
     cd "$(dirname "$0")/.."
@@ -44,7 +44,7 @@ lint_native() {
 
 lint_wasm() {
     step "Linting the page and the ui library for wasm"
-    cargo clippy -p runner-web -p ui --target "$WASM_TARGET" -- -D warnings
+    cargo clippy -p ui-web -p ui --target "$WASM_TARGET" -- -D warnings
 }
 
 lint_esp32() {
@@ -81,7 +81,7 @@ build_native() {
 
 build_wasm() {
     step "Building the web page"
-    (cd crates/runner-web && trunk build --release)
+    (cd crates/ui-web && trunk build --release)
 }
 
 build_esp32() {

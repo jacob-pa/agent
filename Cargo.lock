@@ -1545,18 +1545,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runner-web"
-version = "0.1.0"
-dependencies = [
- "protocol",
- "serde_json",
- "ui",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2323,6 +2311,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ui",
+]
+
+[[package]]
+name = "ui-web"
+version = "0.1.0"
+dependencies = [
+ "protocol",
+ "serde_json",
+ "ui",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

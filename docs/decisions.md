@@ -17,7 +17,7 @@ The runner, chat client and wasm page share these types, so they can't drift apa
 **Client logic lives in a portable library (`ui`); each platform adds only its transport and I/O.**
 `ui` builds for Linux and wasm and holds request handling, ask, send, turn tracking, the terminal renderer and the page's chat logic. It speaks to the runner through a `Sink<ClientMsg>` and a `Stream<anyhow::Result<ServerMsg>>` rather than a socket type, so the tokio-tungstenite client in `ui-linux` and tests share it, and the logic is tested once. It targets `std` + wasm only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
 
-**The browser page (`runner-web`) talks to the runner directly; `ui-linux web` only serves files.**
+**The browser page (`ui-web`) talks to the runner directly; `ui-linux web` only serves files.**
 The runner may be on another device, and a relay added a hop and a process the conversation depended on. The page reads the runner's address from `?runner=` if present, otherwise from `config.json` served next to it (filled from `[ui].runner_url`). Keeping the address in `agent.toml` avoids putting it in every bookmark, and the override lets one page reach another runner, or be hosted without `ui-linux`.
 
 **The runners admit a browser only from an origin in `[clients].allowed_origins`.**
@@ -153,8 +153,8 @@ So the chat client and web page are tested as a user would use them, without net
 **`script/check.sh` fails when unit tests cover less than 99% of lines or regions.**
 Coverage is measured with `cargo llvm-cov`. Regions count each branch, so the gate catches untested `match` arms and error paths that line coverage misses. The bar is 99% rather than 100% because some regions can't be reached usefully: each `tracing` macro's "logging is off" branch, `?` on calls that can't fail, a binary's `main`, and the `panic!` in a test's `let ... else`.
 
-**Coverage leaves out the e2e crate and the web page's browser bindings (`crates/runner-web`).**
-The e2e crate is test code. `runner-web` only wraps `web_sys` calls that run inside a browser, so native unit tests can't reach them. The end-to-end test drives it in headless Firefox. The page's logic sits in `crates/ui/src/page.rs`, which is covered.
+**Coverage leaves out the e2e crate and the web page's browser bindings (`crates/ui-web`).**
+The e2e crate is test code. `ui-web` only wraps `web_sys` calls that run inside a browser, so native unit tests can't reach them. The end-to-end test drives it in headless Firefox. The page's logic sits in `crates/ui/src/page.rs`, which is covered.
 
 **Log output is asserted in tests through a capturing logger installed once per test binary.**
 A per-test scoped `tracing` subscriber misses events when tests run in parallel, because callsite interest is cached globally. So one global subscriber (or `log` logger in `runner`) writes into a thread-local buffer, and each test reads its own thread's lines.

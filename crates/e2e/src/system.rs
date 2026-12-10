@@ -160,7 +160,7 @@ async fn build_web_page(dist: &Path) -> anyhow::Result<()> {
         .arg("build")
         .arg("--dist")
         .arg(dist)
-        .current_dir(workspace_root().join("crates/runner-web"));
+        .current_dir(workspace_root().join("crates/ui-web"));
     run_quietly(&mut trunk, "trunk build").await?;
     Ok(())
 }
