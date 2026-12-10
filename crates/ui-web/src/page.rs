@@ -1,5 +1,5 @@
-use ui_protocol::client::{Event, Phase};
-use ui_protocol::{Block, DecodeError, Entry, Role};
+use ui_protocol::client::Phase;
+use ui_protocol::{Block, DecodeError, Entry, Role, ServerMsg};
 
 use crate::page_client::{PageClient, Socket};
 
@@ -84,24 +84,22 @@ impl<V: View, S: Socket> Chat<V, S> {
     }
 
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), DecodeError> {
-        let event = self.client.receive(bytes)?;
-        self.show(event);
+        let message = self.client.receive(bytes)?;
+        self.show(message);
         self.view.scroll_to_bottom();
         Ok(())
     }
 
-    fn show(&mut self, event: Event) {
-        match event {
-            Event::Synced { entries, busy } => self.show_history(&entries, busy),
-            Event::TurnStarted { text } => self.start_turn(text),
-            Event::BlockStarted { kind } => self.view.begin_assistant_block(kind),
-            Event::Delta { text, .. } => self.view.append_to_current_block(&text),
-            Event::TurnDone { .. } => self.finish_turn(),
-            Event::Notice { text } => self.view.add_note(NoteKind::Notice, &text),
-            Event::Error { message } | Event::Refused { message } => {
-                self.view.add_note(NoteKind::Error, &message)
-            }
-            Event::Replaced => self.give_way(),
+    fn show(&mut self, message: ServerMsg) {
+        match message {
+            ServerMsg::History { entries, busy } => self.show_history(&entries, busy),
+            ServerMsg::TurnStarted { text } => self.start_turn(text),
+            ServerMsg::BlockStart { kind } => self.view.begin_assistant_block(kind),
+            ServerMsg::Delta { text } => self.view.append_to_current_block(&text),
+            ServerMsg::TurnDone => self.finish_turn(),
+            ServerMsg::Notice { text } => self.view.add_note(NoteKind::Notice, &text),
+            ServerMsg::Error { message } => self.view.add_note(NoteKind::Error, &message),
+            ServerMsg::Replaced => self.give_way(),
         }
     }
 
@@ -150,7 +148,7 @@ pub fn is_submit_key(key: &str, shift: bool, composing: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use ui_protocol::{BlockKind, ClientMsg, ServerMsg};
+    use ui_protocol::{BlockKind, ClientMsg};
 
     use super::*;
     use crate::page_client::SocketSpy;
@@ -268,7 +266,7 @@ mod tests {
     fn turn_done_ends_entry_and_goes_idle() {
         let (mut chat, view) = chat();
         chat.handle(ServerMsg::TurnStarted { text: "hi".into() });
-        chat.handle(ServerMsg::TurnDone { stop_reason: None });
+        chat.handle(ServerMsg::TurnDone);
         assert_eq!(view.end_current_entry.arguments.len(), 2);
         assert_eq!(view.set_status.arguments, [WORKING, ""]);
     }

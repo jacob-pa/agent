@@ -34,7 +34,7 @@ pub enum ServerMsg {
     TurnStarted { text: String },
     BlockStart { kind: BlockKind },
     Delta { text: String },
-    TurnDone { stop_reason: Option<String> },
+    TurnDone,
     Notice { text: String },
     Error { message: String },
     Replaced,
@@ -63,15 +63,6 @@ pub enum BlockKind {
 pub struct Block {
     pub kind: BlockKind,
     pub text: String,
-}
-
-impl From<ClientMsgRef<'_>> for ClientMsg {
-    fn from(message: ClientMsgRef<'_>) -> Self {
-        match message {
-            ClientMsgRef::UserMessage { text } => Self::UserMessage { text: text.into() },
-            ClientMsgRef::Detach => Self::Detach,
-        }
-    }
 }
 
 // Consecutive assistant messages (a reply, then the reply after its tool results) read as one entry.
@@ -111,13 +102,6 @@ mod tests {
                 text: "a".into()
             }
         );
-    }
-
-    #[test]
-    fn borrowed_client_messages_become_owned() {
-        let owned = ClientMsg::from(ClientMsgRef::UserMessage { text: "hi" });
-        assert_eq!(owned, ClientMsg::UserMessage { text: "hi".into() });
-        assert_eq!(ClientMsg::from(ClientMsgRef::Detach), ClientMsg::Detach);
     }
 
     #[test]

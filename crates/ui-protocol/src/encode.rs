@@ -41,9 +41,7 @@ impl From<ServerMsg> for ServerKind {
                 Self::BlockStart(crate::wire::BlockStart { kind: kind.into() })
             }
             ServerMsg::Delta { text } => Self::Delta(crate::wire::Delta { text }),
-            ServerMsg::TurnDone { stop_reason } => {
-                Self::TurnDone(crate::wire::TurnDone { stop_reason })
-            }
+            ServerMsg::TurnDone => Self::TurnDone(crate::wire::TurnDone {}),
             ServerMsg::Notice { text } => Self::Notice(crate::wire::Notice { text }),
             ServerMsg::Error { message } => Self::Error(crate::wire::Error { message }),
             ServerMsg::Replaced => Self::Replaced(crate::wire::Replaced {}),

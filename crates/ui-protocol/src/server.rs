@@ -13,6 +13,7 @@ pub struct Server {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
+    Blank,
     Busy,
     Detached,
 }
@@ -36,10 +37,10 @@ impl Server {
     }
 
     // Checking is apart from starting so the runner can save the message in between, and start no turn it failed to save.
-    pub fn check_submit<'a>(&self, text: &'a str) -> Result<Option<&'a str>, Refusal> {
+    pub fn check_submit<'a>(&self, text: &'a str) -> Result<&'a str, Refusal> {
         let text = text.trim();
         if text.is_empty() {
-            return Ok(None);
+            return Err(Refusal::Blank);
         }
         if self.detached {
             return Err(Refusal::Detached);
@@ -47,7 +48,7 @@ impl Server {
         if self.is_busy() {
             return Err(Refusal::Busy);
         }
-        Ok(Some(text))
+        Ok(text)
     }
 
     pub fn start_turn(&mut self, text: &str) -> ServerMsg {
@@ -75,9 +76,9 @@ impl Server {
         }
     }
 
-    pub fn finish_turn(&mut self, stop_reason: Option<String>) -> ServerMsg {
+    pub fn finish_turn(&mut self) -> ServerMsg {
         self.streaming = None;
-        ServerMsg::TurnDone { stop_reason }
+        ServerMsg::TurnDone
     }
 
     pub fn detach(&mut self) {
@@ -98,6 +99,7 @@ impl Server {
 impl Display for Refusal {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
+            Self::Blank => "The message is empty.",
             Self::Busy => "The agent is still working on the previous message.",
             Self::Detached => "The runner is finishing its last turn and will then stop.",
         })
@@ -139,13 +141,13 @@ mod tests {
 
     #[test]
     fn submissions_are_trimmed() {
-        assert_eq!(Server::default().check_submit("  hi \n"), Ok(Some("hi")));
+        assert_eq!(Server::default().check_submit("  hi \n"), Ok("hi"));
     }
 
     #[test]
-    fn blank_submissions_are_ignored() {
-        assert_eq!(Server::default().check_submit(" \n"), Ok(None));
-        assert_eq!(busy().check_submit(" "), Ok(None));
+    fn blank_submissions_are_refused() {
+        assert_eq!(Server::default().check_submit(" \n"), Err(Refusal::Blank));
+        assert_eq!(busy().check_submit(" "), Err(Refusal::Blank));
     }
 
     #[test]
@@ -167,13 +169,7 @@ mod tests {
         let started = server.start_turn("hi");
         assert_eq!(started, ServerMsg::TurnStarted { text: "hi".into() });
         assert!(server.is_busy());
-        let done = server.finish_turn(Some("end_turn".into()));
-        assert_eq!(
-            done,
-            ServerMsg::TurnDone {
-                stop_reason: Some("end_turn".into())
-            }
-        );
+        assert_eq!(server.finish_turn(), ServerMsg::TurnDone);
         assert!(!server.is_busy());
     }
 
@@ -284,6 +280,7 @@ mod tests {
 
     #[test]
     fn refusals_explain_themselves() {
+        assert_eq!(Refusal::Blank.to_string(), "The message is empty.");
         assert_eq!(
             Refusal::Busy.to_string(),
             "The agent is still working on the previous message."

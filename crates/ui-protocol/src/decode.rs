@@ -65,9 +65,7 @@ impl TryFrom<ServerKind> for ServerMsg {
                 kind: start.kind.try_into()?,
             },
             ServerKind::Delta(delta) => Self::Delta { text: delta.text },
-            ServerKind::TurnDone(done) => Self::TurnDone {
-                stop_reason: done.stop_reason,
-            },
+            ServerKind::TurnDone(_) => Self::TurnDone,
             ServerKind::Notice(notice) => Self::Notice { text: notice.text },
             ServerKind::Error(error) => Self::Error {
                 message: error.message,
@@ -220,11 +218,8 @@ mod tests {
     }
 
     #[test]
-    fn turn_done_round_trips_with_and_without_a_reason() {
-        assert_round_trips(ServerMsg::TurnDone { stop_reason: None });
-        assert_round_trips(ServerMsg::TurnDone {
-            stop_reason: Some("end_turn".into()),
-        });
+    fn turn_done_round_trips() {
+        assert_round_trips(ServerMsg::TurnDone);
     }
 
     #[test]

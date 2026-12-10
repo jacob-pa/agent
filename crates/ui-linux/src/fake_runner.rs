@@ -49,7 +49,7 @@ pub fn echo(message: &ClientMsg) -> Vec<ServerMsg> {
         ServerMsg::Delta {
             text: format!("echo: {text}"),
         },
-        ServerMsg::TurnDone { stop_reason: None },
+        ServerMsg::TurnDone,
     ]
 }
 
@@ -83,13 +83,20 @@ where
         let Message::Binary(bytes) = frame else {
             continue;
         };
-        let message = ClientMsg::from(ClientMsgRef::decode(&bytes).unwrap());
+        let message = owned(ClientMsgRef::decode(&bytes).unwrap());
         for reply in answer(&message) {
             send(socket, &reply).await;
         }
         received.push(message);
     }
     received
+}
+
+fn owned(message: ClientMsgRef) -> ClientMsg {
+    match message {
+        ClientMsgRef::UserMessage { text } => ClientMsg::UserMessage { text: text.into() },
+        ClientMsgRef::Detach => ClientMsg::Detach,
+    }
 }
 
 async fn send<S>(socket: &mut WebSocketStream<S>, message: &ServerMsg)

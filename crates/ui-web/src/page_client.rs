@@ -1,4 +1,4 @@
-use ui_protocol::client::{Client, Event, Refusal};
+use ui_protocol::client::{Client, Refusal};
 use ui_protocol::{DecodeError, ServerMsg};
 
 #[cfg_attr(test, autospy::autospy)]
@@ -48,8 +48,10 @@ impl<S: Socket> PageClient<S> {
         }
     }
 
-    pub fn receive(&mut self, bytes: &[u8]) -> Result<Event, DecodeError> {
-        Ok(self.client.receive(ServerMsg::decode(bytes)?))
+    pub fn receive(&mut self, bytes: &[u8]) -> Result<ServerMsg, DecodeError> {
+        let message = ServerMsg::decode(bytes)?;
+        self.client.receive(&message);
+        Ok(message)
     }
 
     pub fn disconnected(&mut self) {
@@ -127,12 +129,12 @@ mod tests {
     }
 
     #[test]
-    fn received_bytes_become_events() {
+    fn received_bytes_are_decoded_and_applied() {
         let mut client = PageClient::<SocketSpy>::default();
-        let event = client.receive(&history());
+        let message = client.receive(&history());
         assert_eq!(
-            event,
-            Ok(Event::Synced {
+            message,
+            Ok(ServerMsg::History {
                 entries: vec![],
                 busy: false
             })

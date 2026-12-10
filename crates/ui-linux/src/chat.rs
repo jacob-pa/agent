@@ -9,7 +9,7 @@ use futures_util::{Sink, Stream};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
 use ui::async_client::AsyncClient;
 use ui::terminal::Renderer;
-use ui_protocol::client::{Client, Event, Phase, Refusal};
+use ui_protocol::client::{Client, Phase, Refusal};
 use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn run(runner_url: &str) -> anyhow::Result<()> {
@@ -38,8 +38,8 @@ where
 {
     loop {
         tokio::select! {
-            event = client.next_event() => match event? {
-                Some(event) => chat.show(&event)?,
+            message = client.next_message() => match message? {
+                Some(message) => chat.show(&message)?,
                 None => return chat.disconnected(),
             },
             // Piped input is only read between turns, so lines queue up in the pipe.
@@ -81,8 +81,8 @@ struct Chat<W> {
 }
 
 impl<W: Write> Chat<W> {
-    fn show(&mut self, event: &Event) -> anyhow::Result<()> {
-        let text = self.renderer.render(event);
+    fn show(&mut self, message: &ServerMsg) -> anyhow::Result<()> {
+        let text = self.renderer.render(message);
         self.print(&text)
     }
 
@@ -210,14 +210,14 @@ mod tests {
 
     fn synced() -> Client {
         let mut client = Client::default();
-        client.receive(history());
+        client.receive(&history());
         client
     }
 
     fn running() -> Client {
         let mut client = synced();
         client.submit("hi").unwrap();
-        client.receive(ServerMsg::TurnStarted { text: "hi".into() });
+        client.receive(&ServerMsg::TurnStarted { text: "hi".into() });
         client
     }
 
@@ -229,13 +229,9 @@ mod tests {
     }
 
     #[test]
-    fn events_are_rendered() {
+    fn messages_are_rendered() {
         let mut chat = chat(true);
-        let synced = Event::Synced {
-            entries: vec![],
-            busy: false,
-        };
-        chat.show(&synced).unwrap();
+        chat.show(&history()).unwrap();
         assert_eq!(printed(&chat), "> ");
     }
 
@@ -289,8 +285,8 @@ mod tests {
                 Ok(ServerMsg::TurnStarted { text: "a".into() }),
             ]),
         );
-        client.next_event().await.unwrap();
-        client.next_event().await.unwrap();
+        client.next_message().await.unwrap();
+        client.next_message().await.unwrap();
         let mut chat = chat(true);
         typed(&mut chat, &mut client, Some("b".into()))
             .await

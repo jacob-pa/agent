@@ -24,13 +24,6 @@ enum Flow {
     Stop,
 }
 
-#[derive(Debug, PartialEq)]
-enum Incoming<'a> {
-    UserMessage(&'a str),
-    Detach,
-    Ignored,
-}
-
 pub async fn serve<S, I>(hub: &Hub, sink: S, incoming: I)
 where
     S: Sink<Vec<u8>, Error: Debug>,
@@ -103,27 +96,30 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
         client_id: u64,
     ) -> anyhow::Result<Flow> {
         let resynced = self.hub.lock().await.resync(client_id);
-        let Ok((history, fresh)) = resynced else {
+        let Some(fresh) = resynced else {
             return self.on_replaced().await;
         };
-        *events = fresh;
-        self.send(history).await?;
+        *events = fresh.events;
+        self.send(fresh.history).await?;
         Ok(Flow::Continue)
     }
 
     async fn on_frame(&mut self, frame: Option<Frame>) -> anyhow::Result<Flow> {
         match frame {
-            Some(Frame::Binary(bytes)) => self.on_incoming(parse_client_message(&bytes)).await,
+            Some(Frame::Binary(bytes)) => self.on_client_message(&bytes).await,
             Some(Frame::Other) => Ok(Flow::Continue),
             None => Ok(Flow::Stop),
         }
     }
 
-    async fn on_incoming(&mut self, incoming: Incoming<'_>) -> anyhow::Result<Flow> {
-        match incoming {
-            Incoming::UserMessage(text) => self.submit(text).await,
-            Incoming::Detach => self.detach().await,
-            Incoming::Ignored => Ok(Flow::Continue),
+    async fn on_client_message(&mut self, bytes: &[u8]) -> anyhow::Result<Flow> {
+        match ClientMsgRef::decode(bytes) {
+            Ok(ClientMsgRef::UserMessage { text }) => self.submit(text).await,
+            Ok(ClientMsgRef::Detach) => self.detach().await,
+            Err(error) => {
+                log::warn!("bad client message: {error}");
+                Ok(Flow::Continue)
+            }
         }
     }
 
@@ -146,17 +142,6 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
             .send(message.encode())
             .await
             .map_err(|error| anyhow!("sending to the client: {error:?}"))
-    }
-}
-
-fn parse_client_message(bytes: &[u8]) -> Incoming<'_> {
-    match ClientMsgRef::decode(bytes) {
-        Ok(ClientMsgRef::UserMessage { text }) => Incoming::UserMessage(text),
-        Ok(ClientMsgRef::Detach) => Incoming::Detach,
-        Err(error) => {
-            log::warn!("bad client message: {error}");
-            Incoming::Ignored
-        }
     }
 }
 
@@ -337,15 +322,6 @@ mod tests {
         serve_with(hub, vec![user_message("hi"), detach()]).await;
         assert_eq!(hub.lock().await.messages().len(), 1);
         assert_eq!(hub.next_work().await, crate::hub::Work::Turn);
-    }
-
-    #[test]
-    fn user_message_text_is_borrowed_from_the_frame() {
-        let bytes = ClientMsg::UserMessage { text: "hi".into() }.encode();
-        let Incoming::UserMessage(text) = parse_client_message(&bytes) else {
-            panic!("not a user message");
-        };
-        assert!(bytes.as_ptr_range().contains(&text.as_ptr()));
     }
 
     fn sink_failing_after(successes: usize) -> impl Sink<Vec<u8>, Error = &'static str> + Unpin {

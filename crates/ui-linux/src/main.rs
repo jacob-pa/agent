@@ -64,19 +64,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 async fn ask(runner_url: &str, message: &str) -> anyhow::Result<()> {
-    let text = ui::request::non_blank(message)?;
     let mut client = websocket::connect(runner_url).await?;
     let mut output = Output {
         reply: std::io::stdout(),
         notes: std::io::stderr(),
     };
-    ui::ask::ask(&mut client, text, &mut output).await
+    ui::ask::ask(&mut client, message, &mut output).await
 }
 
 async fn send(runner_url: &str, message: &str) -> anyhow::Result<()> {
-    let text = ui::request::non_blank(message)?;
     let client = websocket::connect(runner_url).await?;
-    ui::send::send_and_detach(client, text).await
+    client.send_and_detach(message).await
 }
 
 #[cfg(test)]
@@ -221,9 +219,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blank_send_is_refused_before_connecting() {
-        let error = send("ws://127.0.0.1:1/ws", "  ").await.unwrap_err();
+    async fn blank_send_is_refused_without_sending() {
+        let runner = FakeRunner::start(vec![idle_history()], Script::Answer(echo)).await;
+        let error = send(&runner.url, "  ").await.unwrap_err();
         assert_eq!(error.to_string(), "the message is empty");
+        assert!(runner.received().await.is_empty());
     }
 
     #[tokio::test]
@@ -236,8 +236,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blank_message_is_refused_before_connecting() {
-        let error = ask("ws://127.0.0.1:1/ws", "  ").await.unwrap_err();
+    async fn blank_question_is_refused_without_sending() {
+        let runner = FakeRunner::start(vec![idle_history()], Script::Answer(echo)).await;
+        let error = ask(&runner.url, "  ").await.unwrap_err();
         assert_eq!(error.to_string(), "the message is empty");
+        assert!(runner.received().await.is_empty());
     }
 }

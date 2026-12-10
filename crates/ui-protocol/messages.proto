@@ -46,7 +46,8 @@ message Delta {
 }
 
 message TurnDone {
-  optional string stop_reason = 1;
+  reserved 1;
+  reserved "stop_reason";
 }
 
 message Notice {

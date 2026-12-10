@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use ui_protocol::client::{Client, Event, Phase};
+use ui_protocol::client::{Client, Phase};
 use ui_protocol::server::Server;
 use ui_protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg, push_entry};
 
@@ -54,8 +54,8 @@ fn a_detached_runner_refuses_the_next_client() {
     world.deliver_all(next);
     world.check();
     assert_eq!(
-        world.connections[next].events.last(),
-        Some(&Event::Refused {
+        world.connections[next].received.last(),
+        Some(&ServerMsg::Error {
             message: "The runner is finishing its last turn and will then stop.".into()
         })
     );
@@ -119,7 +119,7 @@ struct Connection {
     id: u64,
     client: Client,
     view: Vec<Entry>,
-    events: Vec<Event>,
+    received: Vec<ServerMsg>,
     to_client: VecDeque<ServerMsg>,
     to_server: VecDeque<ClientMsg>,
     closed_by_server: bool,
@@ -177,7 +177,7 @@ impl World {
             id: 0,
             client: Client::default(),
             view: Vec::new(),
-            events: Vec::new(),
+            received: Vec::new(),
             to_client: VecDeque::new(),
             to_server: VecDeque::new(),
             closed_by_server: false,
@@ -241,12 +241,11 @@ impl World {
 
     fn server_takes(&mut self, index: usize, text: &str) {
         match self.server.check_submit(text) {
-            Ok(Some(text)) => {
+            Ok(text) => {
                 push_entry(&mut self.saved, Role::User, vec![Block::text(text)]);
                 let started = self.server.start_turn(text);
                 self.broadcast(started);
             }
-            Ok(None) => {}
             Err(refusal) => {
                 let message = refusal.to_string();
                 self.connections[index]
@@ -271,7 +270,7 @@ impl World {
             Agent::Save => self.save(),
             Agent::Finish => {
                 self.save();
-                let done = self.server.finish_turn(None);
+                let done = self.server.finish_turn();
                 self.broadcast(done);
             }
             Agent::Error => self.broadcast(ServerMsg::Error {
@@ -326,9 +325,9 @@ impl World {
         let steps = format!("{:?}", self.steps);
         let connection = &mut self.connections[index];
         if let Some(message) = connection.to_client.pop_front() {
-            let event = connection.client.receive(message);
-            show(&mut connection.view, &event, &steps);
-            connection.events.push(event);
+            connection.client.receive(&message);
+            show(&mut connection.view, &message, &steps);
+            connection.received.push(message);
         }
     }
 
@@ -381,21 +380,20 @@ impl Connection {
     }
 
     fn told_it_was_replaced(&self) -> bool {
-        self.events.contains(&Event::Replaced)
+        self.received.contains(&ServerMsg::Replaced)
     }
 }
 
-fn show(view: &mut Vec<Entry>, event: &Event, steps: &str) {
-    match event {
-        Event::Synced { entries, .. } => *view = entries.clone(),
-        Event::TurnStarted { text } => push_entry(view, Role::User, vec![Block::text(text)]),
-        Event::BlockStarted { kind } => {
+fn show(view: &mut Vec<Entry>, message: &ServerMsg, steps: &str) {
+    match message {
+        ServerMsg::History { entries, .. } => *view = entries.clone(),
+        ServerMsg::TurnStarted { text } => push_entry(view, Role::User, vec![Block::text(text)]),
+        ServerMsg::BlockStart { kind } => {
             push_entry(view, Role::Assistant, vec![Block::empty(*kind)])
         }
-        Event::Delta { kind, text } => {
+        ServerMsg::Delta { text } => {
             let block = view.last_mut().and_then(|entry| entry.blocks.last_mut());
             let block = block.unwrap_or_else(|| panic!("a delta with no block after {steps}"));
-            assert_eq!(block.kind, *kind, "delta kind after {steps}");
             block.text.push_str(text);
         }
         _ => {}

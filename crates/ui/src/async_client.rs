@@ -2,7 +2,7 @@ use std::fmt::{Display, Formatter};
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 
-use ui_protocol::client::{Client, Event, Refusal};
+use ui_protocol::client::{Client, Refusal};
 use ui_protocol::{ClientMsg, ServerMsg};
 
 pub struct AsyncClient<S, I> {
@@ -50,37 +50,42 @@ where
     }
 
     // Cancel-safe, so it can sit in a `select!`: a message is taken off the inbox and applied in one step.
-    pub async fn next_event(&mut self) -> Result<Option<Event>, E> {
+    pub async fn next_message(&mut self) -> Result<Option<ServerMsg>, E> {
         let message = self.inbox.next().await.transpose()?;
-        Ok(message.map(|message| self.client.receive(message)))
+        if let Some(message) = &message {
+            self.client.receive(message);
+        }
+        Ok(message)
     }
 
-    pub async fn detach(mut self) -> Result<(), E> {
+    pub async fn send_and_detach(mut self, text: &str) -> Result<(), E> {
+        self.request(text).await?;
         self.outbox.send(ClientMsg::Detach).await?;
         self.outbox.close().await
     }
 
     async fn wait_until_synced(&mut self) -> Result<(), E> {
         loop {
-            if let Event::Synced { .. } = self.expect_event().await? {
+            if let ServerMsg::History { .. } = self.expect_message().await? {
                 return Ok(());
             }
         }
     }
 
+    // While our request awaits an answer, any error is the runner refusing it.
     async fn wait_until_accepted(&mut self) -> Result<(), E> {
         loop {
-            match self.expect_event().await? {
-                Event::TurnStarted { .. } => return Ok(()),
-                Event::Refused { message } => Err(Failure::RunnerRefused(message))?,
-                Event::Replaced => Err(Failure::Refused(Refusal::Replaced))?,
+            match self.expect_message().await? {
+                ServerMsg::TurnStarted { .. } => return Ok(()),
+                ServerMsg::Error { message } => Err(Failure::RunnerRefused(message))?,
+                ServerMsg::Replaced => Err(Failure::Refused(Refusal::Replaced))?,
                 _ => {}
             }
         }
     }
 
-    async fn expect_event(&mut self) -> Result<Event, E> {
-        Ok(self.next_event().await?.ok_or(Failure::Closed)?)
+    async fn expect_message(&mut self) -> Result<ServerMsg, E> {
+        Ok(self.next_message().await?.ok_or(Failure::Closed)?)
     }
 }
 
@@ -122,14 +127,17 @@ mod tests {
     struct Outbox {
         sent: Vec<ClientMsg>,
         closed: bool,
-        broken: bool,
+        broken_after: Option<usize>,
     }
 
     impl Sink<ClientMsg> for Outbox {
         type Error = TestError;
 
         fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), TestError>> {
-            Poll::Ready(if self.broken {
+            let broken = self
+                .broken_after
+                .is_some_and(|limit| self.sent.len() >= limit);
+            Poll::Ready(if broken {
                 Err(TestError::Broken)
             } else {
                 Ok(())
@@ -262,7 +270,7 @@ mod tests {
     #[test]
     fn submit_sends_when_ready() {
         let mut client = client(vec![history(false)]);
-        client.next_event().now_or_never().unwrap().unwrap();
+        client.next_message().now_or_never().unwrap().unwrap();
         let submitted = client.submit(" hi ").now_or_never().unwrap();
         assert_eq!(submitted, Ok(Ok(())));
         assert_eq!(client.outbox.sent, [user_message("hi")]);
@@ -277,24 +285,21 @@ mod tests {
     #[test]
     fn submit_reports_a_broken_outbox() {
         let mut client = client(vec![history(false)]);
-        client.outbox.broken = true;
-        client.next_event().now_or_never().unwrap().unwrap();
+        client.outbox.broken_after = Some(0);
+        client.next_message().now_or_never().unwrap().unwrap();
         let submitted = client.submit("hi").now_or_never().unwrap();
         assert_eq!(submitted, Err(TestError::Broken));
     }
 
     #[test]
-    fn events_come_from_the_state_machine() {
-        let mut client = client(vec![history(false), error("e")]);
-        client.next_event().now_or_never().unwrap().unwrap();
-        let event = client.next_event().now_or_never().unwrap();
-        assert_eq!(
-            event,
-            Ok(Some(Event::Error {
-                message: "e".into()
-            }))
-        );
-        assert_eq!(client.next_event().now_or_never().unwrap(), Ok(None));
+    fn messages_pass_through_the_state_machine() {
+        let mut client = client(vec![history(true), error("e")]);
+        let synced = client.next_message().now_or_never().unwrap();
+        assert_eq!(synced, Ok(Some(history(true))));
+        assert_eq!(client.state().phase(), Phase::Running);
+        let message = client.next_message().now_or_never().unwrap();
+        assert_eq!(message, Ok(Some(error("e"))));
+        assert_eq!(client.next_message().now_or_never().unwrap(), Ok(None));
     }
 
     #[test]
@@ -303,30 +308,47 @@ mod tests {
             Outbox::default(),
             futures_util::stream::iter([Err(TestError::Broken)]),
         );
-        let event = client.next_event().now_or_never().unwrap();
+        let event = client.next_message().now_or_never().unwrap();
         assert_eq!(event, Err(TestError::Broken));
     }
 
+    fn accepting() -> futures_util::stream::Iter<std::vec::IntoIter<Result<ServerMsg, TestError>>> {
+        futures_util::stream::iter(vec![Ok(history(false)), Ok(turn_started())])
+    }
+
     #[test]
-    fn detach_sends_detach_and_closes() {
+    fn send_and_detach_detaches_and_closes_once_accepted() {
         let mut outbox = Outbox::default();
-        let client = AsyncClient::new(&mut outbox, futures_util::stream::empty());
-        assert_eq!(client.detach().now_or_never().unwrap(), Ok(()));
-        assert_eq!(outbox.sent, [ClientMsg::Detach]);
+        let client = AsyncClient::new(
+            &mut outbox,
+            accepting().chain(futures_util::stream::pending()),
+        );
+        let sent = client.send_and_detach("hi").now_or_never().unwrap();
+        assert_eq!(sent, Ok(()));
+        assert_eq!(outbox.sent, [user_message("hi"), ClientMsg::Detach]);
         assert!(outbox.closed);
     }
 
     #[test]
-    fn detach_reports_a_broken_outbox() {
+    fn send_and_detach_does_not_detach_after_a_refusal() {
+        let mut outbox = Outbox::default();
+        let replies = futures_util::stream::iter(vec![Ok(history(false)), Ok(error("busy"))]);
+        let client = AsyncClient::new(&mut outbox, replies);
+        let sent = client.send_and_detach("hi").now_or_never().unwrap();
+        assert_eq!(sent, failure(Failure::RunnerRefused("busy".into())));
+        assert_eq!(outbox.sent, [user_message("hi")]);
+        assert!(!outbox.closed);
+    }
+
+    #[test]
+    fn send_and_detach_reports_an_outbox_broken_before_detaching() {
         let mut outbox = Outbox {
-            broken: true,
+            broken_after: Some(1),
             ..Outbox::default()
         };
-        let client = AsyncClient::new(&mut outbox, futures_util::stream::empty());
-        assert_eq!(
-            client.detach().now_or_never().unwrap(),
-            Err(TestError::Broken)
-        );
+        let client = AsyncClient::new(&mut outbox, accepting());
+        let sent = client.send_and_detach("hi").now_or_never().unwrap();
+        assert_eq!(sent, Err(TestError::Broken));
         assert!(!outbox.closed);
     }
 

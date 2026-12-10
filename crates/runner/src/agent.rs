@@ -20,7 +20,7 @@ pub struct Agent {
 #[derive(Debug, PartialEq)]
 enum Step {
     Continue,
-    Stop(Option<StopReason>),
+    Stop,
 }
 
 #[derive(Debug, PartialEq)]
@@ -47,39 +47,38 @@ impl Agent {
     }
 
     async fn serve_turn(&self) {
-        let stop_reason = self.run_turn().await;
-        self.hub.lock().await.finish_turn(stop_reason);
+        self.run_turn().await;
+        self.hub.lock().await.finish_turn();
     }
 
-    async fn run_turn(&self) -> Option<StopReason> {
-        match self.run_steps().await {
-            Ok(stop_reason) => stop_reason,
-            Err(error) => self.fail(error).await,
+    async fn run_turn(&self) {
+        if let Err(error) = self.run_steps().await {
+            self.fail(error).await;
         }
     }
 
-    async fn run_steps(&self) -> anyhow::Result<Option<StopReason>> {
+    async fn run_steps(&self) -> anyhow::Result<()> {
         for _ in 0..self.max_steps {
-            if let Step::Stop(stop_reason) = self.step().await? {
-                return Ok(stop_reason);
+            if self.step().await? == Step::Stop {
+                return Ok(());
             }
         }
-        Ok(self.stop_at_step_limit().await)
+        self.stop_at_step_limit().await;
+        Ok(())
     }
 
-    async fn stop_at_step_limit(&self) -> Option<StopReason> {
+    async fn stop_at_step_limit(&self) {
         self.hub.lock().await.notice(format!(
             "Stopped after {} model calls in one turn.",
             self.max_steps
         ));
-        None
     }
 
     async fn step(&self) -> anyhow::Result<Step> {
         let response = self.call_model().await?;
         if let Some(StopReason::Refusal { category }) = &response.stop_reason {
             self.announce_discarded_refusal(category.as_deref()).await;
-            return Ok(Step::Stop(response.stop_reason));
+            return Ok(Step::Stop);
         }
         self.handle_response(response).await
     }
@@ -100,7 +99,7 @@ impl Agent {
         Ok(match action {
             Action::RunTools(calls) => self.run_tools(&calls).await?,
             Action::ResumePausedTurn => Step::Continue,
-            Action::Stop => Step::Stop(response.stop_reason),
+            Action::Stop => Step::Stop,
         })
     }
 
@@ -137,10 +136,9 @@ impl Agent {
         ));
     }
 
-    async fn fail(&self, error: anyhow::Error) -> Option<StopReason> {
+    async fn fail(&self, error: anyhow::Error) {
         log::error!("{error:#}");
         self.hub.lock().await.report_error(format!("{error:#}"));
-        None
     }
 }
 
@@ -297,7 +295,7 @@ mod tests {
             .stream
             .returns
             .set([reply(StopReason::EndTurn, vec![text("hello")])]);
-        assert_eq!(harness.agent.run_turn().await, Some(StopReason::EndTurn));
+        harness.agent.run_turn().await;
         assert_eq!(
             messages(&harness).await[1],
             Message::assistant(vec![text("hello")])
@@ -347,7 +345,7 @@ mod tests {
             reply(StopReason::EndTurn, vec![text("done")]),
         ]);
         harness.tools.run.returns.set([Ok("out".into())]);
-        assert_eq!(harness.agent.run_turn().await, Some(StopReason::EndTurn));
+        harness.agent.run_turn().await;
         assert_eq!(harness.tools.run.arguments, [json!({"x": 1})]);
         assert_eq!(
             messages(&harness).await[2],
@@ -428,7 +426,7 @@ mod tests {
             StopReason::MaxTokens,
             vec![text("checking"), tool_call("t1", parse_tool_input("{\"a"))],
         )]);
-        assert_eq!(harness.agent.run_turn().await, Some(StopReason::MaxTokens));
+        harness.agent.run_turn().await;
         assert!(harness.tools.run.arguments.is_empty());
         assert_eq!(
             messages(&harness).await[1],
@@ -454,7 +452,7 @@ mod tests {
             reply(StopReason::PauseTurn, vec![text("a")]),
             reply(StopReason::EndTurn, vec![text("b")]),
         ]);
-        assert_eq!(harness.agent.run_turn().await, Some(StopReason::EndTurn));
+        harness.agent.run_turn().await;
         assert_eq!(harness.model.stream.arguments.len(), 2);
     }
 
@@ -468,8 +466,8 @@ mod tests {
             .model
             .stream
             .returns
-            .set([reply(refusal.clone(), vec![text("partial")])]);
-        assert_eq!(harness.agent.run_turn().await, Some(refusal));
+            .set([reply(refusal, vec![text("partial")])]);
+        harness.agent.run_turn().await;
         assert_eq!(messages(&harness).await.len(), 1);
         assert_eq!(
             drain(&mut harness.events),
@@ -511,7 +509,7 @@ mod tests {
             .stream
             .returns
             .set([reply(StopReason::EndTurn, vec![text("hello")])]);
-        assert_eq!(harness.agent.run_turn().await, None);
+        harness.agent.run_turn().await;
         assert_eq!(
             drain(&mut harness.events),
             [ServerMsg::Error {
@@ -530,7 +528,7 @@ mod tests {
             .returns
             .set([reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))])]);
         harness.tools.run.returns.set([Ok("out".into())]);
-        assert_eq!(harness.agent.run_turn().await, None);
+        harness.agent.run_turn().await;
         assert_eq!(harness.model.stream.arguments.len(), 1);
         assert_eq!(
             drain(&mut harness.events),
@@ -561,7 +559,7 @@ mod tests {
             .stream
             .returns
             .set([Err(anyhow::anyhow!("overloaded"))]);
-        assert_eq!(harness.agent.run_turn().await, None);
+        harness.agent.run_turn().await;
         assert_eq!(
             drain(&mut harness.events),
             [ServerMsg::Error {
@@ -584,9 +582,7 @@ mod tests {
             drain(&mut harness.events),
             [
                 ServerMsg::TurnStarted { text: "go".into() },
-                ServerMsg::TurnDone {
-                    stop_reason: Some("end_turn".into())
-                }
+                ServerMsg::TurnDone
             ]
         );
     }
@@ -605,9 +601,7 @@ mod tests {
         assert_eq!(harness.tools.run.arguments.len(), 1);
         assert_eq!(
             drain(&mut harness.events).last(),
-            Some(&ServerMsg::TurnDone {
-                stop_reason: Some("end_turn".into())
-            })
+            Some(&ServerMsg::TurnDone)
         );
     }
 
@@ -627,7 +621,7 @@ mod tests {
             .stream
             .returns
             .set_fn(|_| reply(StopReason::PauseTurn, vec![]));
-        assert_eq!(harness.agent.run_turn().await, None);
+        harness.agent.run_turn().await;
         assert_eq!(harness.model.stream.arguments.len(), 3);
         assert_eq!(
             drain(&mut harness.events),
@@ -639,13 +633,15 @@ mod tests {
 
     #[tokio::test]
     async fn turn_may_use_every_step() {
-        let harness = harness().await;
+        let mut harness = harness().await;
         harness.model.stream.returns.set([
             reply(StopReason::PauseTurn, vec![]),
             reply(StopReason::PauseTurn, vec![]),
             reply(StopReason::EndTurn, vec![]),
         ]);
-        assert_eq!(harness.agent.run_turn().await, Some(StopReason::EndTurn));
+        harness.agent.run_turn().await;
+        assert_eq!(harness.model.stream.arguments.len(), 3);
+        assert_eq!(drain(&mut harness.events), []);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use anyhow::Context;
 
 use crate::broadcast::{Broadcast, Receiver};
 use crate::conversation::{Content, Message};
-use crate::model::{EventSink, StopReason, StreamEvent};
+use crate::model::{EventSink, StreamEvent};
 use crate::session::Session;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
@@ -44,9 +44,8 @@ impl Hub {
     }
 
     pub async fn submit(&self, text: &str) -> anyhow::Result<()> {
-        if self.lock().await.begin_turn(text).await? == TurnRequest::Started {
-            self.wake_agent.signal(());
-        }
+        self.lock().await.begin_turn(text).await?;
+        self.wake_agent.signal(());
         Ok(())
     }
 
@@ -80,18 +79,9 @@ pub struct Connected {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Replaced;
-
-#[derive(Debug, PartialEq)]
 pub enum Work {
     Turn,
     Stop,
-}
-
-#[derive(Debug, PartialEq)]
-pub enum TurnRequest {
-    Started,
-    IgnoredBlank,
 }
 
 pub struct HubState {
@@ -123,27 +113,23 @@ impl HubState {
         }
     }
 
-    pub fn resync(
-        &self,
-        client_id: u64,
-    ) -> Result<(ServerMsg, Receiver<'static, Event>), Replaced> {
-        if !self.server.is_current(client_id) {
-            return Err(Replaced);
-        }
-        Ok((self.history(), self.events.subscribe()))
+    pub fn resync(&self, client_id: u64) -> Option<Connected> {
+        self.server.is_current(client_id).then(|| Connected {
+            history: self.history(),
+            events: self.events.subscribe(),
+            client_id,
+        })
     }
 
-    pub async fn begin_turn(&mut self, text: &str) -> anyhow::Result<TurnRequest> {
-        let Some(text) = self.server.check_submit(text)? else {
-            return Ok(TurnRequest::IgnoredBlank);
-        };
+    pub async fn begin_turn(&mut self, text: &str) -> anyhow::Result<()> {
+        let text = self.server.check_submit(text)?;
         self.session
             .push_or_undo(Message::user_text(text))
             .await
             .context("saving session")?;
         let started = self.server.start_turn(text);
         self.emit(started);
-        Ok(TurnRequest::Started)
+        Ok(())
     }
 
     pub fn apply_stream_event(&mut self, event: StreamEvent) {
@@ -167,10 +153,8 @@ impl HubState {
         self.session.push(message).await.context("saving session")
     }
 
-    pub fn finish_turn(&mut self, stop_reason: Option<StopReason>) {
-        let done = self
-            .server
-            .finish_turn(stop_reason.as_ref().map(StopReason::name));
+    pub fn finish_turn(&mut self) {
+        let done = self.server.finish_turn();
         self.emit(done);
     }
 
@@ -265,9 +249,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_ignores_blank_text() {
+    async fn submit_refuses_blank_text() {
         let (hub, _store) = test_hub(vec![]);
-        hub.submit("   ").await.unwrap();
+        let error = hub.submit("   ").await.unwrap_err();
+        assert_eq!(error.to_string(), "The message is empty.");
         assert!(hub.lock().await.messages().is_empty());
         assert_eq!(next_work_soon(hub).await, None);
     }
@@ -330,7 +315,7 @@ mod tests {
         let (hub, _store, _) = busy_hub().await;
         hub.detach().await;
         assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
-        hub.lock().await.finish_turn(None);
+        hub.lock().await.finish_turn();
         assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
     }
 
@@ -482,13 +467,8 @@ mod tests {
     #[tokio::test]
     async fn finish_turn_makes_hub_idle() {
         let (hub, _, mut events) = busy_hub().await;
-        hub.lock().await.finish_turn(Some(StopReason::EndTurn));
-        assert_eq!(
-            drain(&mut events),
-            [ServerMsg::TurnDone {
-                stop_reason: Some("end_turn".into())
-            }]
-        );
+        hub.lock().await.finish_turn();
+        assert_eq!(drain(&mut events), [ServerMsg::TurnDone]);
         assert!(matches!(
             history_of(hub).await,
             ServerMsg::History { busy: false, .. }
@@ -516,11 +496,15 @@ mod tests {
         let (hub, _, _) = busy_hub().await;
         let client_id = hub.lock().await.connect_client().client_id;
         hub.lock().await.notice("before".into());
-        let (history, mut events) = hub.lock().await.resync(client_id).unwrap();
+        let mut resynced = hub.lock().await.resync(client_id).unwrap();
         hub.lock().await.notice("after".into());
-        assert!(matches!(history, ServerMsg::History { busy: true, .. }));
+        assert_eq!(resynced.client_id, client_id);
+        assert!(matches!(
+            resynced.history,
+            ServerMsg::History { busy: true, .. }
+        ));
         assert_eq!(
-            drain(&mut events),
+            drain(&mut resynced.events),
             [ServerMsg::Notice {
                 text: "after".into()
             }]
@@ -532,7 +516,7 @@ mod tests {
         let (hub, _) = test_hub(vec![]);
         let first = hub.lock().await.connect_client().client_id;
         let _second = hub.lock().await.connect_client();
-        assert!(matches!(hub.lock().await.resync(first), Err(Replaced)));
+        assert!(hub.lock().await.resync(first).is_none());
     }
 
     #[tokio::test]
