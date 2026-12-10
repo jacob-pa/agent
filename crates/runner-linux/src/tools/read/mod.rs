@@ -18,12 +18,12 @@ use super::lines::LineWindow;
 const READ: &str = "read";
 const DEFAULT_LIMIT: usize = 2000;
 
-pub struct ReadTool {
-    folder: Arc<dyn Folder>,
+pub struct ReadTool<F> {
+    folder: Arc<F>,
 }
 
 #[async_trait::async_trait]
-impl Tool for ReadTool {
+impl<F: Folder> Tool for ReadTool<F> {
     fn spec(&self) -> ToolSpec {
         read_spec()
     }
@@ -37,9 +37,11 @@ impl Tool for ReadTool {
     }
 }
 
-impl ReadTool {
-    pub fn new(folder: Arc<dyn Folder>) -> Self {
-        Self { folder }
+impl<F: Folder> ReadTool<F> {
+    pub fn new(folder: F) -> Self {
+        Self {
+            folder: Arc::new(folder),
+        }
     }
 }
 
@@ -78,10 +80,10 @@ mod tests {
 
     use super::*;
 
-    fn tool() -> (ReadTool, FolderSpy) {
+    fn tool() -> (ReadTool<FolderSpy>, FolderSpy) {
         let folder = FolderSpy::default();
         folder.read.returns.set_fn(|_| Ok("contents".into()));
-        (ReadTool::new(Arc::new(folder.clone())), folder)
+        (ReadTool::new(folder.clone()), folder)
     }
 
     fn window(offset: usize, limit: usize) -> LineWindow {

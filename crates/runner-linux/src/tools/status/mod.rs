@@ -16,12 +16,12 @@ use super::input::string;
 
 const SERVICE_STATUS: &str = "service_status";
 
-pub struct ServiceStatusTool {
-    services: Arc<dyn Services>,
+pub struct ServiceStatusTool<S> {
+    services: Arc<S>,
 }
 
 #[async_trait::async_trait]
-impl Tool for ServiceStatusTool {
+impl<S: Services> Tool for ServiceStatusTool<S> {
     fn spec(&self) -> ToolSpec {
         service_status_spec()
     }
@@ -35,9 +35,11 @@ impl Tool for ServiceStatusTool {
     }
 }
 
-impl ServiceStatusTool {
-    pub fn new(services: Arc<dyn Services>) -> Self {
-        Self { services }
+impl<S: Services> ServiceStatusTool<S> {
+    pub fn new(services: S) -> Self {
+        Self {
+            services: Arc::new(services),
+        }
     }
 }
 
@@ -65,10 +67,10 @@ mod tests {
 
     use super::*;
 
-    fn tool() -> (ServiceStatusTool, ServicesSpy) {
+    fn tool() -> (ServiceStatusTool<ServicesSpy>, ServicesSpy) {
         let services = ServicesSpy::default();
         services.status.returns.set_fn(|_| Ok("active".into()));
-        (ServiceStatusTool::new(Arc::new(services.clone())), services)
+        (ServiceStatusTool::new(services.clone()), services)
     }
 
     async fn error_for(input: Value) -> String {

@@ -27,12 +27,12 @@ pub trait AccessPoints {
     async fn scan(&self) -> anyhow::Result<Vec<AccessPoint>>;
 }
 
-pub struct ScanTool {
-    radio: Box<dyn AccessPoints>,
+pub struct ScanTool<A> {
+    radio: A,
 }
 
 #[async_trait::async_trait(?Send)]
-impl Tool for ScanTool {
+impl<A: AccessPoints> Tool for ScanTool<A> {
     fn spec(&self) -> ToolSpec {
         scan_spec()
     }
@@ -43,8 +43,8 @@ impl Tool for ScanTool {
     }
 }
 
-impl ScanTool {
-    pub fn new(radio: Box<dyn AccessPoints>) -> Self {
+impl<A: AccessPoints> ScanTool<A> {
+    pub fn new(radio: A) -> Self {
         Self { radio }
     }
 }
@@ -121,15 +121,12 @@ mod tests {
     async fn output_for(access_points: Vec<AccessPoint>) -> String {
         let radio = AccessPointsSpy::default();
         radio.scan.returns.set([Ok(access_points)]);
-        ScanTool::new(Box::new(radio))
-            .run(&json!({}))
-            .await
-            .unwrap()
+        ScanTool::new(radio).run(&json!({})).await.unwrap()
     }
 
     #[test]
     fn is_named_scan_wifi_and_takes_no_input() {
-        let spec = ScanTool::new(Box::new(AccessPointsSpy::default())).spec();
+        let spec = ScanTool::new(AccessPointsSpy::default()).spec();
         assert_eq!(spec.name, "scan_wifi");
         assert_eq!(spec.input_schema["properties"], json!({}));
     }
@@ -177,7 +174,7 @@ mod tests {
     async fn scan_errors_are_returned() {
         let radio = AccessPointsSpy::default();
         radio.scan.returns.set([Err(anyhow!("radio busy"))]);
-        let error = ScanTool::new(Box::new(radio)).run(&json!({})).await;
+        let error = ScanTool::new(radio).run(&json!({})).await;
         assert_eq!(error.unwrap_err().to_string(), "radio busy");
     }
 }

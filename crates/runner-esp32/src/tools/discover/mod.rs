@@ -44,12 +44,12 @@ pub trait Multicast {
     async fn exchange(&self, exchange: Exchange) -> anyhow::Result<Vec<Datagram>>;
 }
 
-pub struct DiscoverTool {
-    lan: Box<dyn Multicast>,
+pub struct DiscoverTool<M> {
+    lan: M,
 }
 
 #[async_trait::async_trait(?Send)]
-impl Tool for DiscoverTool {
+impl<M: Multicast> Tool for DiscoverTool<M> {
     fn spec(&self) -> ToolSpec {
         discover_spec()
     }
@@ -69,8 +69,8 @@ impl Tool for DiscoverTool {
     }
 }
 
-impl DiscoverTool {
-    pub fn new(lan: Box<dyn Multicast>) -> Self {
+impl<M: Multicast> DiscoverTool<M> {
+    pub fn new(lan: M) -> Self {
         Self { lan }
     }
 
@@ -173,12 +173,12 @@ mod tests {
     }
 
     async fn run(lan: &MulticastSpy, input: Value) -> anyhow::Result<String> {
-        DiscoverTool::new(Box::new(lan.clone())).run(&input).await
+        DiscoverTool::new(lan.clone()).run(&input).await
     }
 
     #[test]
     fn is_named_discover_devices() {
-        let tool = DiscoverTool::new(Box::new(MulticastSpy::default()));
+        let tool = DiscoverTool::new(MulticastSpy::default());
         assert_eq!(tool.spec().name, "discover_devices");
         assert_eq!(
             discover_spec().input_schema["properties"]["seconds"]["maximum"],

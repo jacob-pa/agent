@@ -134,10 +134,10 @@ fn device_tools(
     chip: EspChip,
 ) -> Toolbox {
     Toolbox::new(vec![
-        Box::new(DiscoverTool::new(Box::new(EspMulticast::new(stack)))),
-        Box::new(ScanTool::new(Box::new(RadioScanner::new(&radio.scans)))),
-        Box::new(SniffTool::new(Box::new(sniffer))),
-        Box::new(StatusTool::new(Box::new(chip))),
+        Box::new(DiscoverTool::new(EspMulticast::new(stack))),
+        Box::new(ScanTool::new(RadioScanner::new(&radio.scans))),
+        Box::new(SniffTool::new(sniffer)),
+        Box::new(StatusTool::new(chip)),
     ])
 }
 

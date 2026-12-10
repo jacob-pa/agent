@@ -31,12 +31,12 @@ pub trait Sniffer {
     async fn listen(&self, window: Duration) -> anyhow::Result<Box<Census>>;
 }
 
-pub struct SniffTool {
-    sniffer: Box<dyn Sniffer>,
+pub struct SniffTool<S> {
+    sniffer: S,
 }
 
 #[async_trait::async_trait(?Send)]
-impl Tool for SniffTool {
+impl<S: Sniffer> Tool for SniffTool<S> {
     fn spec(&self) -> ToolSpec {
         sniff_spec()
     }
@@ -48,8 +48,8 @@ impl Tool for SniffTool {
     }
 }
 
-impl SniffTool {
-    pub fn new(sniffer: Box<dyn Sniffer>) -> Self {
+impl<S: Sniffer> SniffTool<S> {
+    pub fn new(sniffer: S) -> Self {
         Self { sniffer }
     }
 }
@@ -168,13 +168,13 @@ mod tests {
     }
 
     async fn output_for(census: Census) -> String {
-        let tool = SniffTool::new(Box::new(sniffer_returning(census)));
+        let tool = SniffTool::new(sniffer_returning(census));
         tool.run(&json!({})).await.unwrap()
     }
 
     #[test]
     fn is_named_sniff_stations() {
-        let tool = SniffTool::new(Box::new(SnifferSpy::default()));
+        let tool = SniffTool::new(SnifferSpy::default());
         assert_eq!(tool.spec().name, "sniff_stations");
         assert_eq!(
             sniff_spec().input_schema["properties"]["seconds"]["maximum"],
@@ -185,7 +185,7 @@ mod tests {
     #[tokio::test]
     async fn listens_for_ten_seconds_by_default() {
         let sniffer = sniffer_returning(Census::new());
-        SniffTool::new(Box::new(sniffer.clone()))
+        SniffTool::new(sniffer.clone())
             .run(&json!({}))
             .await
             .unwrap();
@@ -195,7 +195,7 @@ mod tests {
     #[tokio::test]
     async fn listens_for_the_seconds_asked() {
         let sniffer = sniffer_returning(Census::new());
-        let tool = SniffTool::new(Box::new(sniffer.clone()));
+        let tool = SniffTool::new(sniffer.clone());
         tool.run(&json!({"seconds": 30})).await.unwrap();
         assert_eq!(sniffer.listen.arguments, [Duration::from_secs(30)]);
     }
@@ -203,7 +203,7 @@ mod tests {
     #[tokio::test]
     async fn bad_seconds_are_rejected_without_listening() {
         let sniffer = SnifferSpy::default();
-        let tool = SniffTool::new(Box::new(sniffer.clone()));
+        let tool = SniffTool::new(sniffer.clone());
         let error = tool.run(&json!({"seconds": 61})).await.unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -216,7 +216,7 @@ mod tests {
     async fn sniffer_errors_are_returned() {
         let sniffer = SnifferSpy::default();
         sniffer.listen.returns.set([Err(anyhow!("no radio"))]);
-        let error = SniffTool::new(Box::new(sniffer)).run(&json!({})).await;
+        let error = SniffTool::new(sniffer).run(&json!({})).await;
         assert_eq!(error.unwrap_err().to_string(), "no radio");
     }
 

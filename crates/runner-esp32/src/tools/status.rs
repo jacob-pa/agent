@@ -45,12 +45,12 @@ pub trait Chip {
     async fn status(&self) -> ChipStatus;
 }
 
-pub struct StatusTool {
-    chip: Box<dyn Chip>,
+pub struct StatusTool<C> {
+    chip: C,
 }
 
 #[async_trait::async_trait(?Send)]
-impl Tool for StatusTool {
+impl<C: Chip> Tool for StatusTool<C> {
     fn spec(&self) -> ToolSpec {
         status_spec()
     }
@@ -60,8 +60,8 @@ impl Tool for StatusTool {
     }
 }
 
-impl StatusTool {
-    pub fn new(chip: Box<dyn Chip>) -> Self {
+impl<C: Chip> StatusTool<C> {
+    pub fn new(chip: C) -> Self {
         Self { chip }
     }
 }
@@ -206,10 +206,7 @@ mod tests {
     async fn output_for(status: ChipStatus) -> String {
         let chip = ChipSpy::default();
         chip.status.returns.set([status]);
-        StatusTool::new(Box::new(chip))
-            .run(&json!({}))
-            .await
-            .unwrap()
+        StatusTool::new(chip).run(&json!({})).await.unwrap()
     }
 
     async fn line_for(status: ChipStatus, label: &str) -> String {
@@ -220,7 +217,7 @@ mod tests {
 
     #[test]
     fn is_named_chip_status_and_takes_no_input() {
-        let spec = StatusTool::new(Box::new(ChipSpy::default())).spec();
+        let spec = StatusTool::new(ChipSpy::default()).spec();
         assert_eq!(spec.name, "chip_status");
         assert_eq!(spec.input_schema["properties"], json!({}));
     }

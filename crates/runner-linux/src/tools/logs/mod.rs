@@ -18,12 +18,12 @@ use journal::{LogEnd, LogRequest};
 const SERVICE_LOGS: &str = "service_logs";
 const DEFAULT_LIMIT: usize = 200;
 
-pub struct ServiceLogsTool {
-    journal: Arc<dyn Journal>,
+pub struct ServiceLogsTool<J> {
+    journal: Arc<J>,
 }
 
 #[async_trait::async_trait]
-impl Tool for ServiceLogsTool {
+impl<J: Journal> Tool for ServiceLogsTool<J> {
     fn spec(&self) -> ToolSpec {
         service_logs_spec()
     }
@@ -37,9 +37,11 @@ impl Tool for ServiceLogsTool {
     }
 }
 
-impl ServiceLogsTool {
-    pub fn new(journal: Arc<dyn Journal>) -> Self {
-        Self { journal }
+impl<J: Journal> ServiceLogsTool<J> {
+    pub fn new(journal: J) -> Self {
+        Self {
+            journal: Arc::new(journal),
+        }
     }
 }
 
@@ -87,10 +89,10 @@ mod tests {
 
     use super::*;
 
-    fn tool() -> (ServiceLogsTool, JournalSpy) {
+    fn tool() -> (ServiceLogsTool<JournalSpy>, JournalSpy) {
         let journal = JournalSpy::default();
         journal.read.returns.set_fn(|_| Ok("logs".into()));
-        (ServiceLogsTool::new(Arc::new(journal.clone())), journal)
+        (ServiceLogsTool::new(journal.clone()), journal)
     }
 
     fn request(service: &str, from: LogEnd, limit: usize) -> LogRequest {

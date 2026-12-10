@@ -96,6 +96,9 @@ They need a file system, a journal or systemd, which the ESP32 lacks. Each imple
 **Each tool implements `Tool` (one spec, one `run`); the agent holds a `Toolbox`, a plain collection that finds a tool by name.**
 A tool then only knows about itself, and name lookup and the unknown-tool error live in one place. Each platform fills the toolbox with the tools it can offer.
 
+**A tool is generic over the trait that hides its hardware or OS access (`SniffTool<S: Sniffer>`), rather than holding a `Box<dyn …>`.**
+All of the tool's logic sits in the one `impl<S: Sniffer> Tool for SniffTool<S>`, which the tests run with a spy and the platform runs with the real port. A blanket `impl<S: Sniffer> Tool for S` is not possible: `Tool` belongs to `runner`, so the orphan rule forbids it, and two such impls would overlap. Each tool has one real port, so the generic costs no code size and saves a box and a vtable call per tool.
+
 **`service_logs` runs `journalctl` rather than reading journal files itself.**
 journalctl already knows the journal format and enforces who may read what, so the agent sees no more than the runner's user could. The unit name is passed as one `--unit=` argument and restricted to systemd's unit-name characters, so it cannot become an option or a glob. To read from the end it runs `--reverse` and puts the lines back in time order, keeping indented continuation lines with their entry. Either way the runner stops reading after `limit` lines or 256 KiB and kills journalctl, so a large journal is never read whole.
 

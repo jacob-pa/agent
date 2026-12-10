@@ -6,7 +6,6 @@ mod tools;
 mod websocket;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::anyhow;
 use axum::Router;
@@ -129,7 +128,7 @@ fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn Tool>>> {
         return Ok(None);
     };
     tracing::info!(folder = %folder.display(), "the agent may read this folder");
-    let folder = Arc::new(ConfinedFolder::open(folder)?);
+    let folder = ConfinedFolder::open(folder)?;
     Ok(Some(Box::new(ReadTool::new(folder))))
 }
 
@@ -138,7 +137,7 @@ fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
         return None;
     }
     tracing::info!("the agent may read the logs of any service");
-    Some(Box::new(ServiceLogsTool::new(Arc::new(Journalctl::new()))))
+    Some(Box::new(ServiceLogsTool::new(Journalctl::new())))
 }
 
 fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
@@ -146,7 +145,7 @@ fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
         return None;
     }
     tracing::info!("the agent may read the status of any service");
-    Some(Box::new(ServiceStatusTool::new(Arc::new(Systemctl::new()))))
+    Some(Box::new(ServiceStatusTool::new(Systemctl::new())))
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
