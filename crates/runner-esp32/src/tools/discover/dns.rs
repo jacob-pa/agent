@@ -1,21 +1,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
+use simple_dns::rdata::{RData, TXT};
+use simple_dns::{CLASS, Label, Packet, PacketFlag, Question, ResourceRecord, TYPE};
 
 pub type Name = Vec<String>;
 
-pub const TYPE_A: u16 = 1;
-pub const TYPE_PTR: u16 = 12;
-pub const TYPE_TXT: u16 = 16;
-pub const TYPE_SRV: u16 = 33;
-const CLASS_IN: u16 = 1;
-const HEADER_BYTES: usize = 12;
-const RESPONSE_FLAG: u8 = 0x80;
-const POINTER_TAG: u8 = 0xc0;
 const MAX_LABEL_BYTES: usize = 63;
-const MAX_NAME_BYTES: usize = 255;
-const SRV_FIXED_BYTES: usize = 6;
 pub const MAX_QUESTIONS: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,33 +25,28 @@ pub struct Record {
     pub data: Data,
 }
 
-pub fn query(names: &[Name], record_type: u16) -> Vec<u8> {
-    let questions = &names[..names.len().min(MAX_QUESTIONS)];
-    let mut packet = Vec::from([0, 0, 0, 0, 0, questions.len() as u8, 0, 0, 0, 0, 0, 0]);
-    for name in questions {
-        encode_name(&mut packet, name);
-        packet.extend_from_slice(&record_type.to_be_bytes());
-        packet.extend_from_slice(&CLASS_IN.to_be_bytes());
+pub fn query(names: &[Name], record_type: TYPE) -> anyhow::Result<Vec<u8>> {
+    let mut packet = Packet::new_query(0);
+    for name in names.iter().take(MAX_QUESTIONS) {
+        packet.questions.push(question(name, record_type));
     }
     packet
+        .build_bytes_vec()
+        .map_err(|error| anyhow!("building a DNS query: {error}"))
 }
 
 pub fn records(packet: &[u8]) -> anyhow::Result<Vec<Record>> {
-    let mut reader = Reader {
-        packet,
-        position: 0,
-    };
-    let header = reader.take(HEADER_BYTES)?;
-    if header[2] & RESPONSE_FLAG == 0 {
+    let packet =
+        Packet::parse(packet).map_err(|error| anyhow!("unreadable DNS message: {error}"))?;
+    if !packet.has_flags(PacketFlag::RESPONSE) {
         return Ok(Vec::new());
     }
-    let count = |at: usize| usize::from(u16::from_be_bytes([header[at], header[at + 1]]));
-    for _ in 0..count(4) {
-        reader.skip_question()?;
-    }
-    (0..count(6) + count(8) + count(10))
-        .map(|_| reader.record())
-        .collect()
+    let sections = [
+        &packet.answers,
+        &packet.name_servers,
+        &packet.additional_records,
+    ];
+    Ok(sections.into_iter().flatten().map(record).collect())
 }
 
 pub fn same_name(left: &[String], right: &[&str]) -> bool {
@@ -70,149 +57,55 @@ pub fn same_name(left: &[String], right: &[&str]) -> bool {
             .all(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
-fn encode_name(packet: &mut Vec<u8>, name: &[String]) {
-    for label in name.iter().filter(|label| !label.is_empty()) {
-        let bytes = &label.as_bytes()[..label.len().min(MAX_LABEL_BYTES)];
-        packet.push(bytes.len() as u8);
-        packet.extend_from_slice(bytes);
-    }
-    packet.push(0);
+fn question(name: &[String], record_type: TYPE) -> Question<'_> {
+    let labels: Vec<Label<'_>> = name
+        .iter()
+        .filter(|label| !label.is_empty())
+        .map(|label| Label::new_unchecked(&label.as_bytes()[..label.len().min(MAX_LABEL_BYTES)]))
+        .collect();
+    Question::new(
+        simple_dns::Name::new_with_labels(&labels),
+        record_type.into(),
+        CLASS::IN.into(),
+        false,
+    )
 }
 
-struct Reader<'a> {
-    packet: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn record(&mut self) -> anyhow::Result<Record> {
-        let name = self.name()?;
-        let record_type = self.u16()?;
-        self.take(6)?;
-        let length = usize::from(self.u16()?);
-        let start = self.position;
-        let rdata = self.take(length)?;
-        let data = decode_data(self.packet, record_type, start, rdata)?;
-        Ok(Record { name, data })
-    }
-
-    fn skip_question(&mut self) -> anyhow::Result<()> {
-        self.name()?;
-        self.take(4)?;
-        Ok(())
-    }
-
-    fn name(&mut self) -> anyhow::Result<Name> {
-        let (name, end) = read_name(self.packet, self.position)?;
-        self.position = end;
-        Ok(name)
-    }
-
-    fn u16(&mut self) -> anyhow::Result<u16> {
-        let bytes = self.take(2)?;
-        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
-    }
-
-    fn take(&mut self, count: usize) -> anyhow::Result<&'a [u8]> {
-        let bytes = slice(self.packet, self.position, count)?;
-        self.position += count;
-        Ok(bytes)
+fn record(record: &ResourceRecord<'_>) -> Record {
+    Record {
+        name: labels(&record.name),
+        data: data(&record.rdata),
     }
 }
 
-fn decode_data(
-    packet: &[u8],
-    record_type: u16,
-    start: usize,
-    rdata: &[u8],
-) -> anyhow::Result<Data> {
-    Ok(match record_type {
-        TYPE_A => rdata.try_into().map_or(Data::Other, Data::A),
-        TYPE_PTR => Data::Ptr(read_name(packet, start)?.0),
-        TYPE_SRV if rdata.len() > SRV_FIXED_BYTES => {
-            Data::Srv(read_name(packet, start + SRV_FIXED_BYTES)?.0)
-        }
-        TYPE_TXT => Data::Txt(txt_strings(rdata)),
+fn data(rdata: &RData<'_>) -> Data {
+    match rdata {
+        RData::A(a) => Data::A(a.address.to_be_bytes()),
+        RData::PTR(ptr) => Data::Ptr(labels(&ptr.0)),
+        RData::SRV(srv) => Data::Srv(labels(&srv.target)),
+        RData::TXT(txt) => Data::Txt(txt_strings(txt)),
         _ => Data::Other,
-    })
+    }
 }
 
-fn read_name(packet: &[u8], start: usize) -> anyhow::Result<(Name, usize)> {
-    let mut name = NameReader {
-        packet,
-        position: start,
-        end: None,
-        labels: Vec::new(),
-        bytes: 0,
-    };
-    while !name.step()? {}
-    Ok((name.labels, name.end.unwrap_or(name.position)))
+fn labels(name: &simple_dns::Name<'_>) -> Name {
+    name.get_labels()
+        .iter()
+        .map(|label| String::from_utf8_lossy(label.as_ref()).into_owned())
+        .collect()
 }
 
-struct NameReader<'a> {
-    packet: &'a [u8],
-    position: usize,
-    end: Option<usize>,
-    labels: Name,
-    bytes: usize,
-}
-
-impl NameReader<'_> {
-    fn step(&mut self) -> anyhow::Result<bool> {
-        let length = *slice(self.packet, self.position, 1)?.first().unwrap_or(&0);
-        match length {
-            0 => {
-                self.position += 1;
-                Ok(true)
+fn txt_strings(txt: &TXT<'_>) -> Vec<String> {
+    txt.iter_raw()
+        .map(|(key, value)| {
+            let mut text = String::from_utf8_lossy(key).into_owned();
+            if let Some(value) = value {
+                text.push('=');
+                text.push_str(&String::from_utf8_lossy(value));
             }
-            length if length & POINTER_TAG == POINTER_TAG => self.jump(length).map(|()| false),
-            length if length & POINTER_TAG != 0 => bail!("unknown DNS label type"),
-            length => self.label(usize::from(length)).map(|()| false),
-        }
-    }
-
-    // Pointers may only point backwards, so a chain of them always ends; the name length cap
-    // ends any loop that runs through labels.
-    fn jump(&mut self, high: u8) -> anyhow::Result<()> {
-        let low = slice(self.packet, self.position + 1, 1)?[0];
-        let target = (usize::from(high & !POINTER_TAG) << 8) | usize::from(low);
-        if target >= self.position {
-            bail!("DNS name pointer does not point backwards");
-        }
-        self.end.get_or_insert(self.position + 2);
-        self.position = target;
-        Ok(())
-    }
-
-    fn label(&mut self, length: usize) -> anyhow::Result<()> {
-        let label = slice(self.packet, self.position + 1, length)?;
-        self.bytes += length + 1;
-        if self.bytes > MAX_NAME_BYTES {
-            bail!("DNS name is too long");
-        }
-        self.labels
-            .push(String::from_utf8_lossy(label).into_owned());
-        self.position += length + 1;
-        Ok(())
-    }
-}
-
-fn txt_strings(mut rdata: &[u8]) -> Vec<String> {
-    let mut strings = Vec::new();
-    while let [length, rest @ ..] = rdata {
-        let Some(text) = rest.get(..usize::from(*length)) else {
-            break;
-        };
-        strings.push(String::from_utf8_lossy(text).into_owned());
-        rdata = &rest[text.len()..];
-    }
-    strings
-}
-
-fn slice(packet: &[u8], start: usize, count: usize) -> anyhow::Result<&[u8]> {
-    packet
-        .get(start..start + count)
-        .ok_or_else(|| anyhow!("DNS message is truncated"))
+            text
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -220,6 +113,14 @@ pub mod tests {
     use alloc::vec;
 
     use super::*;
+
+    const TYPE_A: u16 = 1;
+    const TYPE_PTR: u16 = 12;
+    const TYPE_TXT: u16 = 16;
+    const TYPE_SRV: u16 = 33;
+    const TYPE_AAAA: u16 = 28;
+    const HEADER_BYTES: usize = 12;
+    const POINTER_TAG: u8 = 0xc0;
 
     pub fn name(labels: &[&str]) -> Name {
         labels.iter().map(|&label| label.into()).collect()
@@ -281,13 +182,22 @@ pub mod tests {
 
     fn encoded(labels: &[&str]) -> Vec<u8> {
         let mut bytes = Vec::new();
-        encode_name(&mut bytes, &name(labels));
+        for label in labels {
+            bytes.push(label.len() as u8);
+            bytes.extend_from_slice(label.as_bytes());
+        }
+        bytes.push(0);
         bytes
+    }
+
+    fn unreadable(packet: &[u8]) -> bool {
+        records(packet)
+            .is_err_and(|error| error.to_string().starts_with("unreadable DNS message: "))
     }
 
     #[test]
     fn query_asks_each_name_for_the_type() {
-        let packet = query(&[name(&["a", "local"]), name(&["b"])], TYPE_PTR);
+        let packet = query(&[name(&["a", "local"]), name(&["b"])], TYPE::PTR).unwrap();
         assert_eq!(
             packet,
             [
@@ -301,15 +211,21 @@ pub mod tests {
     #[test]
     fn query_asks_at_most_sixteen_questions() {
         let names = vec![name(&["x"]); 20];
-        assert_eq!(query(&names, TYPE_PTR)[5], 16);
+        assert_eq!(query(&names, TYPE::PTR).unwrap()[5], 16);
     }
 
     #[test]
     fn query_cuts_labels_to_sixty_three_bytes() {
         let long = "x".repeat(70);
-        let packet = query(&[name(&[&long])], TYPE_A);
+        let packet = query(&[name(&[&long])], TYPE::A).unwrap();
         assert_eq!(packet[12], 63);
         assert_eq!(packet[12 + 64], 0);
+    }
+
+    #[test]
+    fn query_skips_empty_labels() {
+        let packet = query(&[name(&["a", ""])], TYPE::A).unwrap();
+        assert_eq!(&packet[12..], [1, b'a', 0, 0, 1, 0, 1]);
     }
 
     #[test]
@@ -321,8 +237,11 @@ pub mod tests {
                 &["TV", "_http", "_tcp", "local"],
             )
             .srv(&["TV", "_http", "_tcp", "local"], &["tv", "local"])
-            .txt(&["TV", "_http", "_tcp", "local"], &["md=Box", "fn=TV"])
-            .record(&["tv", "local"], 28, &[0; 16])
+            .txt(
+                &["TV", "_http", "_tcp", "local"],
+                &["md=Box", "fn=TV", "flag"],
+            )
+            .record(&["tv", "local"], TYPE_AAAA, &[0; 16])
             .build();
         let data: Vec<Data> = records(&packet)
             .unwrap()
@@ -335,7 +254,7 @@ pub mod tests {
                 Data::A([192, 168, 1, 20]),
                 Data::Ptr(name(&["TV", "_http", "_tcp", "local"])),
                 Data::Srv(name(&["tv", "local"])),
-                Data::Txt(vec!["md=Box".into(), "fn=TV".into()]),
+                Data::Txt(vec!["md=Box".into(), "fn=TV".into(), "flag".into()]),
                 Data::Other,
             ]
         );
@@ -360,7 +279,7 @@ pub mod tests {
         packet.extend_from_slice(&answers[HEADER_BYTES..]);
         assert_eq!(records(&packet).unwrap().len(), 3);
         for length in 0..packet.len() {
-            assert!(records(&packet[..length]).is_err(), "length {length}");
+            assert!(unreadable(&packet[..length]), "length {length}");
         }
     }
 
@@ -368,8 +287,8 @@ pub mod tests {
     fn name_cut_off_inside_a_pointer_is_an_error() {
         let mut packet = Response::new().build();
         packet[7] = 1;
-        packet.push(0xc0);
-        assert!(records(&packet).is_err());
+        packet.push(POINTER_TAG);
+        assert!(unreadable(&packet));
     }
 
     #[test]
@@ -379,8 +298,8 @@ pub mod tests {
         let mut srv_rdata = vec![0, 0, 0, 0, 0x1f, 0x49];
         srv_rdata.extend_from_slice(&bad_name);
         let srv = Response::new().record(&["s"], TYPE_SRV, &srv_rdata).build();
-        assert!(records(&ptr).is_err());
-        assert!(records(&srv).is_err());
+        assert!(unreadable(&ptr));
+        assert!(unreadable(&srv));
     }
 
     #[test]
@@ -415,8 +334,7 @@ pub mod tests {
         let mut packet = Response::new().build();
         packet[7] = 1;
         packet.extend_from_slice(&[POINTER_TAG, HEADER_BYTES as u8]);
-        let error = records(&packet).unwrap_err().to_string();
-        assert_eq!(error, "DNS name pointer does not point backwards");
+        assert!(unreadable(&packet));
     }
 
     #[test]
@@ -424,10 +342,7 @@ pub mod tests {
         let mut packet = Response::new().build();
         packet[7] = 1;
         packet.extend_from_slice(&[1, b'x', POINTER_TAG, HEADER_BYTES as u8]);
-        assert_eq!(
-            records(&packet).unwrap_err().to_string(),
-            "DNS name is too long"
-        );
+        assert!(unreadable(&packet));
     }
 
     #[test]
@@ -435,26 +350,14 @@ pub mod tests {
         let mut packet = Response::new().build();
         packet[7] = 1;
         packet.extend_from_slice(&[0x40, 0]);
-        assert_eq!(
-            records(&packet).unwrap_err().to_string(),
-            "unknown DNS label type"
-        );
-    }
-
-    #[test]
-    fn truncated_messages_are_rejected() {
-        let packet = Response::new().a(&["tv"], [10, 0, 0, 1]).build();
-        for cut in [5, HEADER_BYTES + 2, packet.len() - 1] {
-            let error = records(&packet[..cut]).unwrap_err().to_string();
-            assert_eq!(error, "DNS message is truncated");
-        }
+        assert!(unreadable(&packet));
     }
 
     #[test]
     fn a_record_count_beyond_the_data_is_rejected() {
         let mut packet = Response::new().a(&["tv"], [10, 0, 0, 1]).build();
         packet[7] = 2;
-        assert!(records(&packet).is_err());
+        assert!(unreadable(&packet));
     }
 
     #[test]
@@ -465,26 +368,21 @@ pub mod tests {
     }
 
     #[test]
-    fn an_a_record_of_the_wrong_size_is_other() {
-        let packet = Response::new().record(&["tv"], TYPE_A, &[1, 2, 3]).build();
+    fn a_record_with_empty_data_is_other() {
+        let packet = Response::new().record(&["tv"], TYPE_A, &[]).build();
         assert_eq!(records(&packet).unwrap()[0].data, Data::Other);
     }
 
     #[test]
-    fn an_srv_record_without_a_target_is_other() {
-        let packet = Response::new().record(&["tv"], TYPE_SRV, &[0; 6]).build();
-        assert_eq!(records(&packet).unwrap()[0].data, Data::Other);
-    }
-
-    #[test]
-    fn a_truncated_txt_string_ends_the_list() {
-        let packet = Response::new()
+    fn malformed_record_data_rejects_the_message() {
+        let short_a = Response::new().record(&["tv"], TYPE_A, &[1, 2, 3]).build();
+        let srv_without_target = Response::new().record(&["tv"], TYPE_SRV, &[0; 6]).build();
+        let truncated_txt = Response::new()
             .record(&["tv"], TYPE_TXT, &[2, b'o', b'k', 9, b'x'])
             .build();
-        assert_eq!(
-            records(&packet).unwrap()[0].data,
-            Data::Txt(vec!["ok".into()])
-        );
+        assert!(unreadable(&short_a));
+        assert!(unreadable(&srv_without_target));
+        assert!(unreadable(&truncated_txt));
     }
 
     #[test]

@@ -58,10 +58,10 @@ impl Tool for DiscoverTool {
         let round = Duration::from_secs(SECONDS.read(input)?) / ROUNDS;
         let mut devices = Devices::default();
         let service_types = self
-            .ask_mdns(mdns::service_types_query(), round, &mut devices)
+            .ask_mdns(mdns::service_types_query()?, round, &mut devices)
             .await?;
         if !service_types.is_empty() {
-            self.ask_mdns(mdns::instances_query(&service_types), round, &mut devices)
+            self.ask_mdns(mdns::instances_query(&service_types)?, round, &mut devices)
                 .await?;
         }
         self.ask_ssdp(round, &mut devices).await?;
@@ -202,13 +202,13 @@ mod tests {
                 Exchange {
                     group: mdns::GROUP,
                     port: 5353,
-                    request: mdns::service_types_query(),
+                    request: mdns::service_types_query().unwrap(),
                     listen: second
                 },
                 Exchange {
                     group: mdns::GROUP,
                     port: 5353,
-                    request: mdns::instances_query(&types),
+                    request: mdns::instances_query(&types).unwrap(),
                     listen: second
                 },
                 Exchange {

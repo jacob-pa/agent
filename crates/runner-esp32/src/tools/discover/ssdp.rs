@@ -3,6 +3,8 @@ use alloc::vec::Vec;
 
 pub const GROUP: [u8; 4] = [239, 255, 255, 250];
 pub const PORT: u16 = 1900;
+const MAX_HEADERS: usize = 32;
+const OK: u16 = 200;
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\n\
     HOST: 239.255.255.250:1900\r\n\
     MAN: \"ssdp:discover\"\r\n\
@@ -21,19 +23,21 @@ pub fn search_request() -> Vec<u8> {
 }
 
 pub fn reply(payload: &[u8]) -> Option<Reply> {
-    let mut lines = core::str::from_utf8(payload).ok()?.lines();
-    if !lines.next()?.starts_with("HTTP/1.1 200") {
+    let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
+    let mut response = httparse::Response::new(&mut headers);
+    let complete = response.parse(payload).ok()?.is_complete();
+    if !complete || response.code != Some(OK) {
         return None;
     }
     let mut reply = Reply::default();
-    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-        reply.note(name.trim(), value.trim());
+    for header in response.headers.iter() {
+        reply.note(header.name, header.value);
     }
     Some(reply)
 }
 
 impl Reply {
-    fn note(&mut self, name: &str, value: &str) {
+    fn note(&mut self, name: &str, value: &[u8]) {
         let field = match name {
             name if name.eq_ignore_ascii_case("server") => &mut self.server,
             name if name.eq_ignore_ascii_case("location") => &mut self.location,
@@ -41,7 +45,7 @@ impl Reply {
             _ => return,
         };
         if !value.is_empty() {
-            *field = Some(value.into());
+            *field = Some(String::from_utf8_lossy(value).into_owned());
         }
     }
 }
@@ -75,7 +79,7 @@ mod tests {
 
     #[test]
     fn accepts_bare_newlines_and_missing_headers() {
-        let payload = b"HTTP/1.1 200 OK\nSERVER: x\n";
+        let payload = b"HTTP/1.1 200 OK\nSERVER: x\n\n";
         let found = reply(payload).unwrap();
         assert_eq!(found.server.as_deref(), Some("x"));
         assert_eq!((found.location, found.search_target), (None, None));
@@ -84,7 +88,7 @@ mod tests {
     #[test]
     fn empty_values_are_ignored() {
         assert_eq!(
-            reply(b"HTTP/1.1 200 OK\r\nSERVER:\r\n").unwrap().server,
+            reply(b"HTTP/1.1 200 OK\r\nSERVER:\r\n\r\n").unwrap().server,
             None
         );
     }
@@ -97,7 +101,28 @@ mod tests {
     }
 
     #[test]
-    fn non_utf8_payloads_are_ignored() {
-        assert_eq!(reply(b"HTTP/1.1 200 OK\r\n\xff\r\n"), None);
+    fn a_reply_without_its_closing_blank_line_is_ignored() {
+        assert_eq!(reply(b"HTTP/1.1 200 OK\r\nSERVER: x\r\n"), None);
+    }
+
+    #[test]
+    fn malformed_header_lines_are_ignored() {
+        assert_eq!(reply(b"HTTP/1.1 200 OK\r\n\xff\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn non_utf8_values_are_replaced() {
+        let found = reply(b"HTTP/1.1 200 OK\r\nSERVER: a\xffb\r\n\r\n").unwrap();
+        assert_eq!(found.server.as_deref(), Some("a\u{fffd}b"));
+    }
+
+    #[test]
+    fn too_many_headers_are_ignored() {
+        let mut payload = String::from("HTTP/1.1 200 OK\r\n");
+        for n in 0..=MAX_HEADERS {
+            payload += &alloc::format!("X-{n}: y\r\n");
+        }
+        payload += "\r\n";
+        assert_eq!(reply(payload.as_bytes()), None);
     }
 }

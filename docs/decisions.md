@@ -105,6 +105,9 @@ The full IEEE list is about 1 MB, too much flash for what it adds. The sniff too
 **Discovery queries actively from an ephemeral port and never joins a multicast group.**
 mDNS treats a query from a port other than 5353 as a legacy unicast query and answers it straight back, and SSDP always answers an `M-SEARCH` that way, so one ordinary UDP socket is enough and no multicast feature is needed. Passive announcements are missed, which is fine for an on-demand tool.
 
+**Discovery reads DNS with `simple-dns` and SSDP replies with `httparse`, not parsers of our own.**
+Both are `no_std`, widely used and already handle the wire formats' edge cases (name compression and pointer loops, header syntax). They are stricter than the old parsers: a reply with one malformed record, or an SSDP reply without its closing blank line, is skipped whole. The cost is about 60 KB of flash.
+
 **The radio tools take no lock.**
 The agent runs a turn's tool calls one after another, so a scan can never move the channel during a sniff. The Wi-Fi task owns the controller and runs scans when asked over a `Signal`, between its waits for a disconnect.
 

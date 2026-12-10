@@ -1,18 +1,20 @@
 use alloc::vec::Vec;
 
-use super::dns::{Data, MAX_QUESTIONS, Name, Record, TYPE_PTR, query, same_name};
+use simple_dns::TYPE;
+
+use super::dns::{Data, MAX_QUESTIONS, Name, Record, query, same_name};
 
 pub const GROUP: [u8; 4] = [224, 0, 0, 251];
 pub const PORT: u16 = 5353;
 const SERVICE_TYPES: [&str; 4] = ["_services", "_dns-sd", "_udp", "local"];
 
-pub fn service_types_query() -> Vec<u8> {
+pub fn service_types_query() -> anyhow::Result<Vec<u8>> {
     let name = SERVICE_TYPES.iter().map(|&label| label.into()).collect();
-    query(&[name], TYPE_PTR)
+    query(&[name], TYPE::PTR)
 }
 
-pub fn instances_query(service_types: &[Name]) -> Vec<u8> {
-    query(service_types, TYPE_PTR)
+pub fn instances_query(service_types: &[Name]) -> anyhow::Result<Vec<u8>> {
+    query(service_types, TYPE::PTR)
 }
 
 pub fn is_service_type_listing(owner: &[alloc::string::String]) -> bool {
@@ -52,7 +54,7 @@ mod tests {
 
     #[test]
     fn asks_for_the_service_type_listing() {
-        let packet = service_types_query();
+        let packet = service_types_query().unwrap();
         assert_eq!(&packet[4..6], [0, 1]);
         assert!(packet.ends_with(b"\x09_services\x07_dns-sd\x04_udp\x05local\x00\x00\x0c\x00\x01"));
     }
@@ -63,7 +65,10 @@ mod tests {
             name(&["_ipp", "_tcp", "local"]),
             name(&["_http", "_tcp", "local"]),
         ];
-        assert_eq!(instances_query(&types), query(&types, TYPE_PTR));
+        assert_eq!(
+            instances_query(&types).unwrap(),
+            query(&types, TYPE::PTR).unwrap()
+        );
     }
 
     #[test]
