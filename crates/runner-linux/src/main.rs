@@ -364,7 +364,8 @@ mod tests {
             next_server_message(&mut client).await,
             ServerMsg::History {
                 entries: Vec::new(),
-                busy: false
+                busy: false,
+                queued: vec![]
             }
         );
         let detach = ClientMsg::Detach.encode();

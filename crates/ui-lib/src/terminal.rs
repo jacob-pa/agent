@@ -30,7 +30,11 @@ impl Renderer {
 
     pub fn render(&mut self, message: &ServerMsg) -> String {
         match message {
-            ServerMsg::History { entries, busy } => self.history(entries, *busy),
+            ServerMsg::History {
+                entries,
+                busy,
+                queued,
+            } => self.history(entries, *busy, queued),
             ServerMsg::TurnStarted { text } => {
                 self.blocks_in_message = 0;
                 if self.interactive {
@@ -57,23 +61,41 @@ impl Renderer {
                 self.blocks_in_message = 0;
                 format!("{}\n\n{}", self.style(RESET), self.prompt())
             }
+            ServerMsg::Queued { text } => self.queued(text),
+            ServerMsg::Inserted { text } => self.inserted(text),
             ServerMsg::Notice { text } => self.note(DIM, text),
-            ServerMsg::Error { message } => self.note(RED, message),
+            ServerMsg::Error { message } | ServerMsg::Refused { message } => {
+                self.note(RED, message)
+            }
             ServerMsg::Replaced => self.note(DIM, REPLACED),
         }
     }
 
-    fn history(&mut self, entries: &[Entry], busy: bool) -> String {
+    // Queued messages are listed before the streaming reply, whose last block the next Delta continues.
+    fn history(&mut self, entries: &[Entry], busy: bool, queued: &[String]) -> String {
         let streaming = if busy { streaming_entry(entries) } else { None };
         self.blocks_in_message = streaming.map_or(0, |entry| entry.blocks.len());
         let finished = &entries[..entries.len() - usize::from(streaming.is_some())];
         let mut out: String = finished.iter().map(|entry| self.entry(entry)).collect();
+        out.extend(queued.iter().map(|text| self.queued(text)));
         match streaming {
             Some(entry) => out.push_str(&self.open_blocks(&entry.blocks)),
             None if !busy => out.push_str(self.prompt()),
             None => {}
         }
         out
+    }
+
+    fn queued(&self, text: &str) -> String {
+        self.note(
+            DIM,
+            &format!("Queued until the agent is ready to read it: {text}"),
+        )
+    }
+
+    fn inserted(&mut self, text: &str) -> String {
+        self.blocks_in_message = 0;
+        format!("{}\n{}\n", self.style(RESET), self.user_line(text))
     }
 
     fn entry(&self, entry: &Entry) -> String {
@@ -126,8 +148,11 @@ impl Renderer {
         )
     }
 
-    pub fn busy(&self) -> String {
-        self.note(DIM, "The agent is still working; that line was not sent.")
+    pub fn waiting(&self) -> String {
+        self.note(
+            DIM,
+            "The runner has not yet taken your previous line; that line was not sent.",
+        )
     }
 
     pub fn disconnected(&self) -> String {
@@ -215,6 +240,7 @@ mod tests {
         let event = ServerMsg::History {
             entries: vec![],
             busy: false,
+            queued: vec![],
         };
         assert_eq!(plain().render(&event), "> ");
     }
@@ -233,6 +259,7 @@ mod tests {
                 },
             ],
             busy: false,
+            queued: vec![],
         };
         assert_eq!(plain().render(&event), "> hi\n\nhello\n\n> ");
     }
@@ -252,6 +279,7 @@ mod tests {
                 }],
             }],
             busy: true,
+            queued: vec![],
         };
         let out = render_all(
             &mut r,
@@ -280,6 +308,7 @@ mod tests {
                 blocks: vec![Block::text("one"), Block::text("two\n\n")],
             }],
             busy: true,
+            queued: vec![],
         };
         assert_eq!(plain().render(&history), "\none\n\ntwo\n\n");
     }
@@ -292,6 +321,7 @@ mod tests {
                 blocks: vec![Block::text("hi")],
             }],
             busy: true,
+            queued: vec![],
         };
         let mut r = plain();
         assert_eq!(r.render(&history), "> hi\n");
@@ -317,6 +347,7 @@ mod tests {
                 },
             ],
             busy: true,
+            queued: vec![],
         };
         let mut r = plain();
         assert_eq!(r.render(&history), "> hi\n");
@@ -336,8 +367,68 @@ mod tests {
                 blocks: vec![Block::text("a"), Block::text("b")],
             }],
             busy: false,
+            queued: vec![],
         };
         assert_eq!(plain().render(&history), "> a\nb\n> ");
+    }
+
+    #[test]
+    fn a_queued_message_is_a_note() {
+        assert_eq!(
+            plain().render(&ServerMsg::Queued { text: "q".into() }),
+            "\n[Queued until the agent is ready to read it: q]\n"
+        );
+    }
+
+    #[test]
+    fn an_inserted_message_is_a_user_line_and_starts_a_new_reply() {
+        let mut r = plain();
+        r.render(&ServerMsg::BlockStart {
+            kind: BlockKind::Text,
+        });
+        let out = render_all(
+            &mut r,
+            &[
+                ServerMsg::Inserted { text: "q".into() },
+                ServerMsg::BlockStart {
+                    kind: BlockKind::Text,
+                },
+            ],
+        );
+        assert_eq!(out, "\n> q\n\n");
+    }
+
+    #[test]
+    fn history_lists_queued_messages_before_the_streaming_reply() {
+        let history = ServerMsg::History {
+            entries: vec![Entry {
+                role: Role::Assistant,
+                blocks: vec![Block::text("work")],
+            }],
+            busy: true,
+            queued: vec!["q".into()],
+        };
+        assert_eq!(
+            plain().render(&history),
+            "\n[Queued until the agent is ready to read it: q]\n\nwork"
+        );
+    }
+
+    #[test]
+    fn a_refusal_is_a_red_note() {
+        let mut r = Renderer {
+            color: true,
+            ..plain()
+        };
+        let refused = ServerMsg::Refused {
+            message: "no".into(),
+        };
+        assert_eq!(r.render(&refused), format!("{RESET}\n{RED}[no]{RESET}\n"));
+    }
+
+    #[test]
+    fn waiting_says_the_line_was_not_sent() {
+        assert!(plain().waiting().contains("not sent"));
     }
 
     #[test]

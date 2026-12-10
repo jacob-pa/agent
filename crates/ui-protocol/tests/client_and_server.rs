@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use ui_protocol::client::{Client, Phase};
-use ui_protocol::server::Server;
+use ui_protocol::server::{Admission, Server};
 use ui_protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg, push_entry};
 
 #[test]
@@ -55,11 +55,78 @@ fn a_detached_runner_refuses_the_next_client() {
     world.check();
     assert_eq!(
         world.connections[next].received.last(),
-        Some(&ServerMsg::Error {
+        Some(&ServerMsg::Refused {
             message: "The runner is finishing its last turn and will then stop.".into()
         })
     );
     assert_eq!(world.connections[next].client.phase(), Phase::Idle);
+}
+
+#[test]
+fn a_message_sent_mid_turn_waits_in_the_queue_then_joins_the_turn() {
+    let mut world = World::default();
+    let alice = world.connect();
+    world.deliver_all(alice);
+    world.submit(alice, "hi");
+    world.server_reads(alice);
+    world.agent(Agent::Block(BlockKind::Text));
+    world.agent(Agent::Delta);
+    world.deliver_all(alice);
+    world.submit(alice, "also");
+    world.server_reads(alice);
+    world.deliver_all(alice);
+    world.check();
+    assert_eq!(world.connections[alice].client.queued(), ["also"]);
+    world.agent(Agent::TakeQueued);
+    world.agent(Agent::Finish);
+    world.deliver_all(alice);
+    world.check();
+    let texts: Vec<&str> = world
+        .saved
+        .iter()
+        .map(|entry| entry.blocks[0].text.as_str())
+        .collect();
+    assert_eq!(texts, ["hi", "x1", "also"]);
+}
+
+#[test]
+fn a_client_joining_while_messages_wait_sees_them_queued() {
+    let mut world = World::default();
+    let alice = world.connect();
+    world.deliver_all(alice);
+    world.submit(alice, "hi");
+    world.server_reads(alice);
+    world.submit(alice, "ignored while waiting");
+    world.deliver_all(alice);
+    world.submit(alice, "later");
+    world.server_reads(alice);
+    let bob = world.connect();
+    world.deliver_all(bob);
+    world.check();
+    assert_eq!(world.connections[bob].client.queued(), ["later"]);
+}
+
+#[test]
+fn messages_left_queued_when_a_turn_stops_start_the_next_turn() {
+    let mut world = World::default();
+    let alice = world.connect();
+    world.deliver_all(alice);
+    world.submit(alice, "hi");
+    world.server_reads(alice);
+    world.deliver_all(alice);
+    world.submit(alice, "next");
+    world.server_reads(alice);
+    world.agent(Agent::Finish);
+    world.deliver_all(alice);
+    world.check();
+    assert!(!world.server.is_busy());
+    world.submit(alice, "after");
+    world.server_reads(alice);
+    world.agent(Agent::TakeQueued);
+    world.deliver_all(alice);
+    world.check();
+    assert!(world.connections[alice].client.is_busy());
+    assert_eq!(world.entered, ["hi", "next", "after"]);
 }
 
 #[test]
@@ -111,6 +178,7 @@ enum Agent {
     Block(BlockKind),
     Delta,
     Save,
+    TakeQueued,
     Finish,
     Error,
 }
@@ -131,6 +199,9 @@ struct World {
     saved: Vec<Entry>,
     unsaved: Vec<Block>,
     deltas: usize,
+    submissions: usize,
+    accepted: Vec<String>,
+    entered: Vec<String>,
     connections: Vec<Connection>,
     steps: Vec<Step>,
 }
@@ -140,7 +211,7 @@ impl World {
         match step {
             Step::Connect => drop(self.connect()),
             Step::Reconnect(index) => self.reconnect(index),
-            Step::Submit(index) => self.submit(index, "hi"),
+            Step::Submit(index) => self.submit_next(index),
             Step::ServerReads(index) => self.server_reads(index),
             Step::Deliver(index) => self.deliver(index),
             Step::Lag(index) => self.lag(index),
@@ -155,7 +226,7 @@ impl World {
             return Step::Connect;
         }
         let index = rng.below(count);
-        match rng.below(20) {
+        match rng.below(21) {
             0 => Step::Connect,
             1 => Step::Reconnect(index),
             2 | 3 => Step::Submit(index),
@@ -168,6 +239,7 @@ impl World {
             16 => Step::Agent(Agent::Delta),
             17 => Step::Agent(Agent::Save),
             18 if rng.below(4) == 0 => Step::Agent(Agent::Finish),
+            19 => Step::Agent(Agent::TakeQueued),
             _ => Step::Agent(Agent::Error),
         }
     }
@@ -209,6 +281,12 @@ impl World {
         connection.to_client.push_back(history);
     }
 
+    fn submit_next(&mut self, index: usize) {
+        self.submissions += 1;
+        let text = format!("m{}", self.submissions);
+        self.submit(index, &text);
+    }
+
     fn submit(&mut self, index: usize, text: &str) {
         let connection = &mut self.connections[index];
         if let Ok(message) = connection.client.submit(text) {
@@ -241,23 +319,31 @@ impl World {
 
     fn server_takes(&mut self, index: usize, text: &str) {
         match self.server.check_submit(text) {
-            Ok(text) => {
-                push_entry(&mut self.saved, Role::User, vec![Block::text(text)]);
+            Ok(Admission::Start(text)) => {
+                self.accepted.push(text.into());
+                self.enter(text);
                 let started = self.server.start_turn(text);
                 self.broadcast(started);
+            }
+            Ok(Admission::Queue(text)) => {
+                self.accepted.push(text.into());
+                let queued = self.server.queue(text);
+                self.broadcast(queued);
             }
             Err(refusal) => {
                 let message = refusal.to_string();
                 self.connections[index]
                     .to_client
-                    .push_back(ServerMsg::Error { message });
+                    .push_back(ServerMsg::Refused { message });
             }
         }
     }
 
-    // The agent only acts during a turn, and only adds text to a block it started.
+    // The agent acts during a turn, or starts one from messages a stopped turn left queued.
+    // It only adds text to a block it started, and takes queued messages between model calls.
     fn agent(&mut self, agent: Agent) {
-        if !self.server.is_busy() {
+        let starts_from_queue = matches!(agent, Agent::TakeQueued) && self.server.has_queued();
+        if !self.server.is_busy() && !starts_from_queue {
             return;
         }
         match agent {
@@ -268,6 +354,7 @@ impl World {
             }
             Agent::Delta => self.agent_delta(),
             Agent::Save => self.save(),
+            Agent::TakeQueued => self.take_queued(),
             Agent::Finish => {
                 self.save();
                 let done = self.server.finish_turn();
@@ -296,6 +383,19 @@ impl World {
             push_entry(&mut self.saved, Role::Assistant, blocks);
         }
         self.server.output_saved();
+    }
+
+    fn take_queued(&mut self) {
+        self.save();
+        while let Some((text, inserted)) = self.server.take_queued() {
+            self.enter(&text);
+            self.broadcast(inserted);
+        }
+    }
+
+    fn enter(&mut self, text: &str) {
+        push_entry(&mut self.saved, Role::User, vec![Block::text(text)]);
+        self.entered.push(text.into());
     }
 
     fn broadcast(&mut self, message: ServerMsg) {
@@ -338,14 +438,28 @@ impl World {
     }
 
     fn check(&self) -> usize {
-        let ServerMsg::History { entries, busy } = self.server.history(self.saved.clone()) else {
+        let history = self.server.history(self.saved.clone());
+        let ServerMsg::History {
+            entries,
+            busy,
+            queued,
+        } = history
+        else {
             unreachable!("the server answers history with History")
         };
+        let in_order = self.accepted.starts_with(&self.entered);
+        assert!(
+            in_order,
+            "messages read out of order after {:?}",
+            self.steps
+        );
         let mut settled = 0;
         for connection in &self.connections {
             if connection.is_settled() {
                 settled += 1;
                 assert_eq!(connection.view, entries, "view after {:?}", self.steps);
+                let client_queue = connection.client.queued();
+                assert_eq!(client_queue, queued, "queue after {:?}", self.steps);
                 assert_eq!(
                     connection.client.is_busy(),
                     busy,
@@ -387,7 +501,9 @@ impl Connection {
 fn show(view: &mut Vec<Entry>, message: &ServerMsg, steps: &str) {
     match message {
         ServerMsg::History { entries, .. } => *view = entries.clone(),
-        ServerMsg::TurnStarted { text } => push_entry(view, Role::User, vec![Block::text(text)]),
+        ServerMsg::TurnStarted { text } | ServerMsg::Inserted { text } => {
+            push_entry(view, Role::User, vec![Block::text(text)])
+        }
         ServerMsg::BlockStart { kind } => {
             push_entry(view, Role::Assistant, vec![Block::empty(*kind)])
         }

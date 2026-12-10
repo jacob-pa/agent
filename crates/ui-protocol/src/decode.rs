@@ -59,8 +59,16 @@ impl TryFrom<ServerKind> for ServerMsg {
             ServerKind::History(history) => Self::History {
                 entries: collect(history.entries)?,
                 busy: history.busy,
+                queued: history.queued,
             },
             ServerKind::TurnStarted(started) => Self::TurnStarted { text: started.text },
+            ServerKind::Queued(queued) => Self::Queued { text: queued.text },
+            ServerKind::Inserted(inserted) => Self::Inserted {
+                text: inserted.text,
+            },
+            ServerKind::Refused(refused) => Self::Refused {
+                message: refused.message,
+            },
             ServerKind::BlockStart(start) => Self::BlockStart {
                 kind: start.kind.try_into()?,
             },
@@ -159,6 +167,7 @@ mod tests {
         server_bytes(ServerKind::History(crate::wire::History {
             entries: vec![entry],
             busy: false,
+            queued: vec![],
         }))
     }
 
@@ -205,6 +214,7 @@ mod tests {
                 },
             ],
             busy: true,
+            queued: vec!["next".into(), "after".into()],
         });
     }
 
@@ -215,6 +225,15 @@ mod tests {
             kind: BlockKind::Text,
         });
         assert_round_trips(ServerMsg::Delta { text: "x".into() });
+    }
+
+    #[test]
+    fn queue_messages_round_trip() {
+        assert_round_trips(ServerMsg::Queued { text: "q".into() });
+        assert_round_trips(ServerMsg::Inserted { text: "q".into() });
+        assert_round_trips(ServerMsg::Refused {
+            message: "r".into(),
+        });
     }
 
     #[test]

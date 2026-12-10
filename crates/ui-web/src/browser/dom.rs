@@ -7,16 +7,18 @@ use crate::page::{NoteKind, View};
 pub struct DomView {
     document: Document,
     log: Element,
+    queued: Element,
     status: Element,
     current_entry: Option<Element>,
     current_block: Option<Element>,
 }
 
 impl DomView {
-    pub fn new(document: Document, log: Element, status: Element) -> Self {
+    pub fn new(document: Document, log: Element, queued: Element, status: Element) -> Self {
         Self {
             document,
             log,
+            queued,
             status,
             current_entry: None,
             current_block: None,
@@ -69,6 +71,15 @@ impl DomView {
         }
     }
 
+    fn try_show_queued(&self, queued: &[String]) -> Result<(), JsValue> {
+        self.queued.set_inner_html("");
+        for text in queued {
+            let message = self.element(QUEUED_CLASS, text)?;
+            self.queued.append_child(&message)?;
+        }
+        Ok(())
+    }
+
     fn try_add_note(&self, kind: NoteKind, text: &str) -> Result<(), JsValue> {
         let note = self.element(kind.class_name(), text)?;
         self.log.append_child(&note)?;
@@ -118,6 +129,10 @@ impl View for DomView {
         report(self.try_add_note(kind, text));
     }
 
+    fn show_queued(&mut self, queued: &[String]) {
+        report(self.try_show_queued(queued));
+    }
+
     fn set_status(&mut self, text: &str) {
         self.status.set_text_content(Some(text));
     }
@@ -126,6 +141,8 @@ impl View for DomView {
         self.log.set_scroll_top(self.log.scroll_height());
     }
 }
+
+const QUEUED_CLASS: &str = "entry user queued";
 
 fn entry_class(role: Role) -> &'static str {
     match role {

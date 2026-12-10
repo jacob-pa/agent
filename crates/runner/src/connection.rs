@@ -119,7 +119,7 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
     async fn submit(&mut self, text: &str) -> anyhow::Result<Flow> {
         if let Err(error) = self.hub.submit(text).await {
             let message = format!("{error:#}");
-            self.send(ServerMsg::Error { message }).await?;
+            self.send(ServerMsg::Refused { message }).await?;
         }
         Ok(Flow::Continue)
     }
@@ -196,7 +196,8 @@ mod tests {
             serve_with(hub, vec![]).await,
             [ServerMsg::History {
                 entries: vec![],
-                busy: false
+                busy: false,
+                queued: vec![],
             }]
         );
     }
@@ -211,14 +212,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejected_message_reports_error() {
+    async fn message_while_busy_is_queued() {
         let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
         let sent = serve_with(hub, vec![user_message("one"), user_message("two")]).await;
+        assert_eq!(sent[2], ServerMsg::Queued { text: "two".into() });
+    }
+
+    #[tokio::test]
+    async fn refused_message_is_answered_with_the_reason() {
+        let (hub, _) = test_hub(vec![]);
+        hub.detach().await;
+        let sent = serve_with(hub, vec![user_message("late")]).await;
         assert_eq!(
-            sent[2],
-            ServerMsg::Error {
-                message: "The agent is still working on the previous message.".into()
+            sent[1],
+            ServerMsg::Refused {
+                message: "The runner is finishing its last turn and will then stop.".into()
             }
         );
     }
@@ -283,6 +292,7 @@ mod tests {
         let idle_history = ServerMsg::History {
             entries: vec![],
             busy: false,
+            queued: vec![],
         };
         assert_eq!(
             relay_after_lagging(hub, connected).await,

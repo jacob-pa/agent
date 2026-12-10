@@ -32,11 +32,19 @@ impl From<ClientMsg> for ClientKind {
 impl From<ServerMsg> for ServerKind {
     fn from(message: ServerMsg) -> Self {
         match message {
-            ServerMsg::History { entries, busy } => Self::History(crate::wire::History {
+            ServerMsg::History {
+                entries,
+                busy,
+                queued,
+            } => Self::History(crate::wire::History {
                 entries: entries.into_iter().map(Into::into).collect(),
                 busy,
+                queued,
             }),
             ServerMsg::TurnStarted { text } => Self::TurnStarted(crate::wire::TurnStarted { text }),
+            ServerMsg::Queued { text } => Self::Queued(crate::wire::Queued { text }),
+            ServerMsg::Inserted { text } => Self::Inserted(crate::wire::Inserted { text }),
+            ServerMsg::Refused { message } => Self::Refused(crate::wire::Refused { message }),
             ServerMsg::BlockStart { kind } => {
                 Self::BlockStart(crate::wire::BlockStart { kind: kind.into() })
             }
@@ -116,11 +124,12 @@ mod tests {
                 blocks: vec![Block::empty(BlockKind::Thinking)],
             }],
             busy: true,
+            queued: vec!["q".into()],
         };
         let entry = [0x08, 0x02, 0x12, 0x02, 0x08, 0x02];
-        let mut expected = vec![0x0a, 10, 0x0a, entry.len() as u8];
+        let mut expected = vec![0x0a, 13, 0x0a, entry.len() as u8];
         expected.extend(entry);
-        expected.extend([0x10, 0x01]);
+        expected.extend([0x10, 0x01, 0x1a, 0x01, b'q']);
         assert_eq!(message.encode(), expected);
     }
 }

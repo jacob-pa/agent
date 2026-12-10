@@ -1,3 +1,4 @@
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
@@ -7,6 +8,7 @@ use crate::{Block, BlockKind, Entry, Role, ServerMsg};
 #[derive(Debug, Default)]
 pub struct Server {
     streaming: Option<Vec<Block>>,
+    queue: VecDeque<String>,
     detached: bool,
     current_client: u64,
 }
@@ -14,13 +16,22 @@ pub struct Server {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Blank,
-    Busy,
     Detached,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission<'a> {
+    Start(&'a str),
+    Queue(&'a str),
 }
 
 impl Server {
     pub fn is_busy(&self) -> bool {
         self.streaming.is_some()
+    }
+
+    pub fn has_queued(&self) -> bool {
+        !self.queue.is_empty()
     }
 
     pub fn is_detached(&self) -> bool {
@@ -37,7 +48,8 @@ impl Server {
     }
 
     // Checking is apart from starting so the runner can save the message in between, and start no turn it failed to save.
-    pub fn check_submit<'a>(&self, text: &'a str) -> Result<&'a str, Refusal> {
+    // While anything is queued a new message queues behind it, so messages are read in the order they came.
+    pub fn check_submit<'a>(&self, text: &'a str) -> Result<Admission<'a>, Refusal> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Refusal::Blank);
@@ -45,10 +57,23 @@ impl Server {
         if self.detached {
             return Err(Refusal::Detached);
         }
-        if self.is_busy() {
-            return Err(Refusal::Busy);
+        if self.is_busy() || self.has_queued() {
+            return Ok(Admission::Queue(text));
         }
-        Ok(text)
+        Ok(Admission::Start(text))
+    }
+
+    pub fn queue(&mut self, text: &str) -> ServerMsg {
+        self.queue.push_back(text.into());
+        ServerMsg::Queued { text: text.into() }
+    }
+
+    // The runner saves the returned text into the conversation; if no turn is running, this starts one.
+    pub fn take_queued(&mut self) -> Option<(String, ServerMsg)> {
+        let text = self.queue.pop_front()?;
+        self.streaming.get_or_insert_with(Vec::new);
+        let inserted = ServerMsg::Inserted { text: text.clone() };
+        Some((text, inserted))
     }
 
     pub fn start_turn(&mut self, text: &str) -> ServerMsg {
@@ -92,6 +117,7 @@ impl Server {
         ServerMsg::History {
             entries: saved,
             busy: self.is_busy(),
+            queued: self.queue.iter().cloned().collect(),
         }
     }
 }
@@ -100,7 +126,6 @@ impl Display for Refusal {
     fn fmt(&self, f: &mut Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::Blank => "The message is empty.",
-            Self::Busy => "The agent is still working on the previous message.",
             Self::Detached => "The runner is finishing its last turn and will then stop.",
         })
     }
@@ -126,10 +151,17 @@ mod tests {
     }
 
     fn history(server: &Server, saved: Vec<Entry>) -> (Vec<Entry>, bool) {
-        let ServerMsg::History { entries, busy } = server.history(saved) else {
+        let ServerMsg::History { entries, busy, .. } = server.history(saved) else {
             unreachable!("history always answers with History")
         };
         (entries, busy)
+    }
+
+    fn queued(server: &Server) -> Vec<String> {
+        let ServerMsg::History { queued, .. } = server.history(vec![]) else {
+            unreachable!("history always answers with History")
+        };
+        queued
     }
 
     #[test]
@@ -141,7 +173,10 @@ mod tests {
 
     #[test]
     fn submissions_are_trimmed() {
-        assert_eq!(Server::default().check_submit("  hi \n"), Ok("hi"));
+        assert_eq!(
+            Server::default().check_submit("  hi \n"),
+            Ok(Admission::Start("hi"))
+        );
     }
 
     #[test]
@@ -151,8 +186,61 @@ mod tests {
     }
 
     #[test]
-    fn submissions_while_busy_are_refused() {
-        assert_eq!(busy().check_submit("again"), Err(Refusal::Busy));
+    fn submissions_while_busy_are_queued() {
+        assert_eq!(busy().check_submit("again"), Ok(Admission::Queue("again")));
+    }
+
+    #[test]
+    fn submissions_behind_a_queue_are_queued_even_when_idle() {
+        let mut server = busy();
+        server.queue("first");
+        server.finish_turn();
+        assert_eq!(server.check_submit("next"), Ok(Admission::Queue("next")));
+    }
+
+    #[test]
+    fn queueing_announces_the_message_and_keeps_it_in_order() {
+        let mut server = busy();
+        assert_eq!(server.queue("a"), ServerMsg::Queued { text: "a".into() });
+        server.queue("b");
+        assert!(server.has_queued());
+        assert_eq!(queued(&server), ["a", "b"]);
+    }
+
+    #[test]
+    fn queued_messages_are_taken_first_in_first_out() {
+        let mut server = busy();
+        server.queue("a");
+        server.queue("b");
+        let taken = server.take_queued();
+        assert_eq!(
+            taken,
+            Some(("a".into(), ServerMsg::Inserted { text: "a".into() }))
+        );
+        assert_eq!(queued(&server), ["b"]);
+        assert!(server.take_queued().is_some());
+        assert_eq!(server.take_queued(), None);
+        assert!(!server.has_queued());
+    }
+
+    #[test]
+    fn taking_a_queued_message_while_idle_starts_a_turn() {
+        let mut server = busy();
+        server.queue("a");
+        server.finish_turn();
+        assert!(!server.is_busy());
+        server.take_queued();
+        assert!(server.is_busy());
+    }
+
+    #[test]
+    fn taking_a_queued_message_mid_turn_keeps_the_streamed_output() {
+        let mut server = busy();
+        server.block_started(BlockKind::Text);
+        server.queue("a");
+        server.take_queued();
+        let (entries, _) = history(&server, vec![]);
+        assert_eq!(entries[0].blocks, [Block::empty(BlockKind::Text)]);
     }
 
     #[test]
@@ -281,10 +369,6 @@ mod tests {
     #[test]
     fn refusals_explain_themselves() {
         assert_eq!(Refusal::Blank.to_string(), "The message is empty.");
-        assert_eq!(
-            Refusal::Busy.to_string(),
-            "The agent is still working on the previous message."
-        );
         assert_eq!(
             Refusal::Detached.to_string(),
             "The runner is finishing its last turn and will then stop."

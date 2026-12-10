@@ -25,12 +25,16 @@ message ServerMsg {
     Notice notice = 6;
     Error error = 7;
     Replaced replaced = 8;
+    Queued queued = 9;
+    Inserted inserted = 10;
+    Refused refused = 11;
   }
 }
 
 message History {
   repeated Entry entries = 1;
   bool busy = 2;
+  repeated string queued = 3;
 }
 
 message TurnStarted {
@@ -59,6 +63,18 @@ message Error {
 }
 
 message Replaced {}
+
+message Queued {
+  string text = 1;
+}
+
+message Inserted {
+  string text = 1;
+}
+
+message Refused {
+  string message = 1;
+}
 
 message Entry {
   Role role = 1;

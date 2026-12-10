@@ -1,3 +1,5 @@
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
 
 use crate::{ClientMsg, ServerMsg};
@@ -5,6 +7,8 @@ use crate::{ClientMsg, ServerMsg};
 #[derive(Debug, Default)]
 pub struct Client {
     phase: Phase,
+    waiting: bool,
+    queued: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +16,6 @@ pub enum Phase {
     #[default]
     Connecting,
     Idle,
-    Requested,
     Running,
     Replaced,
 }
@@ -21,7 +24,7 @@ pub enum Phase {
 pub enum Refusal {
     Blank,
     NotConnected,
-    Busy,
+    Waiting,
     Replaced,
 }
 
@@ -30,8 +33,16 @@ impl Client {
         self.phase
     }
 
+    pub fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+
     pub fn is_busy(&self) -> bool {
-        matches!(self.phase, Phase::Requested | Phase::Running)
+        self.waiting || self.phase == Phase::Running
+    }
+
+    pub fn queued(&self) -> &[String] {
+        &self.queued
     }
 
     pub fn submit(&mut self, text: &str) -> Result<ClientMsg, Refusal> {
@@ -40,40 +51,67 @@ impl Client {
             return Err(Refusal::Blank);
         }
         self.check_ready()?;
-        self.phase = Phase::Requested;
+        self.waiting = true;
         Ok(ClientMsg::UserMessage { text: text.into() })
     }
 
     pub fn receive(&mut self, message: &ServerMsg) {
         match message {
-            ServerMsg::History { busy: true, .. } | ServerMsg::TurnStarted { .. } => {
-                self.enter(Phase::Running)
-            }
-            ServerMsg::History { busy: false, .. } | ServerMsg::TurnDone => self.enter(Phase::Idle),
-            ServerMsg::Error { .. } => self.refused(),
-            ServerMsg::Replaced => self.phase = Phase::Replaced,
-            ServerMsg::BlockStart { .. } | ServerMsg::Delta { .. } | ServerMsg::Notice { .. } => {}
+            ServerMsg::History { busy, queued, .. } => self.synced(*busy, queued),
+            ServerMsg::TurnStarted { .. } => self.turn_started(),
+            ServerMsg::Queued { text } => self.queue(text),
+            ServerMsg::Inserted { .. } => self.inserted(),
+            ServerMsg::Refused { .. } => self.waiting = false,
+            ServerMsg::TurnDone => self.enter(Phase::Idle),
+            ServerMsg::Replaced => self.replaced(),
+            ServerMsg::BlockStart { .. }
+            | ServerMsg::Delta { .. }
+            | ServerMsg::Notice { .. }
+            | ServerMsg::Error { .. } => {}
         }
     }
 
     pub fn disconnected(&mut self) {
         self.enter(Phase::Connecting);
+        self.waiting = false;
     }
 
     fn check_ready(&self) -> Result<(), Refusal> {
         match self.phase {
-            Phase::Idle => Ok(()),
             Phase::Connecting => Err(Refusal::NotConnected),
-            Phase::Requested | Phase::Running => Err(Refusal::Busy),
             Phase::Replaced => Err(Refusal::Replaced),
+            Phase::Idle | Phase::Running if self.waiting => Err(Refusal::Waiting),
+            Phase::Idle | Phase::Running => Ok(()),
         }
     }
 
-    // An error mid-turn (say, a failed save) does not end the turn; only the answer to our own request does.
-    fn refused(&mut self) {
-        if self.phase == Phase::Requested {
-            self.phase = Phase::Idle;
+    // A resent history holds any request of ours the runner took, so nothing is left waiting.
+    fn synced(&mut self, busy: bool, queued: &[String]) {
+        self.enter(if busy { Phase::Running } else { Phase::Idle });
+        self.waiting = false;
+        self.queued = queued.to_vec();
+    }
+
+    fn turn_started(&mut self) {
+        self.enter(Phase::Running);
+        self.waiting = false;
+    }
+
+    fn queue(&mut self, text: &str) {
+        self.queued.push(text.into());
+        self.waiting = false;
+    }
+
+    fn inserted(&mut self) {
+        if !self.queued.is_empty() {
+            self.queued.remove(0);
         }
+        self.enter(Phase::Running);
+    }
+
+    fn replaced(&mut self) {
+        self.phase = Phase::Replaced;
+        self.waiting = false;
     }
 
     fn enter(&mut self, phase: Phase) {
@@ -88,7 +126,7 @@ impl Display for Refusal {
         f.write_str(match self {
             Self::Blank => "the message is empty",
             Self::NotConnected => "not connected to the runner yet",
-            Self::Busy => "the agent is still working on the previous message",
+            Self::Waiting => "the runner has not yet taken the previous message",
             Self::Replaced => "another client took over the session",
         })
     }
@@ -103,17 +141,20 @@ mod tests {
     use super::*;
     use crate::BlockKind;
 
-    fn history(busy: bool) -> ServerMsg {
+    fn history(busy: bool, queued: &[&str]) -> ServerMsg {
         ServerMsg::History {
             entries: vec![],
             busy,
+            queued: queued.iter().map(|text| String::from(*text)).collect(),
         }
     }
 
-    fn error() -> ServerMsg {
-        ServerMsg::Error {
-            message: "e".into(),
-        }
+    fn queued(text: &str) -> ServerMsg {
+        ServerMsg::Queued { text: text.into() }
+    }
+
+    fn inserted(text: &str) -> ServerMsg {
+        ServerMsg::Inserted { text: text.into() }
     }
 
     fn after(mut client: Client, messages: &[ServerMsg]) -> Client {
@@ -122,17 +163,20 @@ mod tests {
     }
 
     fn idle() -> Client {
-        after(Client::default(), &[history(false)])
+        after(Client::default(), &[history(false, &[])])
     }
 
-    fn requested() -> Client {
-        let mut client = idle();
+    fn waiting(client: Client) -> Client {
+        let mut client = client;
         client.submit("hi").unwrap();
         client
     }
 
     fn running() -> Client {
-        after(requested(), &[ServerMsg::TurnStarted { text: "hi".into() }])
+        after(
+            waiting(idle()),
+            &[ServerMsg::TurnStarted { text: "hi".into() }],
+        )
     }
 
     fn replaced() -> Client {
@@ -147,31 +191,40 @@ mod tests {
     }
 
     #[test]
-    fn history_syncs_idle_or_running() {
+    fn history_syncs_idle_or_running_with_the_queue() {
         assert_eq!(idle().phase(), Phase::Idle);
-        let synced_busy = after(Client::default(), &[history(true)]);
+        let synced_busy = after(Client::default(), &[history(true, &["a", "b"])]);
         assert_eq!(synced_busy.phase(), Phase::Running);
+        assert_eq!(synced_busy.queued(), ["a", "b"]);
     }
 
     #[test]
-    fn submitting_trims_the_text_and_waits_for_the_runner() {
+    fn submitting_trims_the_text_and_waits_for_an_answer() {
         let mut client = idle();
         let message = client.submit("  hi \n");
         assert_eq!(message, Ok(ClientMsg::UserMessage { text: "hi".into() }));
-        assert_eq!(client.phase(), Phase::Requested);
-    }
-
-    #[test]
-    fn blank_text_is_refused_without_changing_phase() {
-        let mut client = idle();
-        assert_eq!(client.submit(" \n"), Err(Refusal::Blank));
+        assert!(client.is_waiting());
         assert_eq!(client.phase(), Phase::Idle);
     }
 
     #[test]
-    fn busy_clients_refuse_to_submit() {
-        assert_eq!(requested().submit("again"), Err(Refusal::Busy));
-        assert_eq!(running().submit("again"), Err(Refusal::Busy));
+    fn blank_text_is_refused_without_waiting() {
+        let mut client = idle();
+        assert_eq!(client.submit(" \n"), Err(Refusal::Blank));
+        assert!(!client.is_waiting());
+    }
+
+    #[test]
+    fn a_running_turn_does_not_stop_a_submission() {
+        let mut client = running();
+        assert!(client.submit("more").is_ok());
+        assert!(client.is_waiting());
+    }
+
+    #[test]
+    fn one_request_waits_for_its_answer_before_the_next() {
+        assert_eq!(waiting(idle()).submit("again"), Err(Refusal::Waiting));
+        assert_eq!(waiting(running()).submit("again"), Err(Refusal::Waiting));
     }
 
     #[test]
@@ -180,25 +233,70 @@ mod tests {
     }
 
     #[test]
+    fn a_started_turn_answers_the_request() {
+        let client = running();
+        assert_eq!(client.phase(), Phase::Running);
+        assert!(!client.is_waiting());
+    }
+
+    #[test]
+    fn a_queued_message_answers_the_request_and_joins_the_queue() {
+        let client = after(waiting(running()), &[queued("more")]);
+        assert!(!client.is_waiting());
+        assert_eq!(client.queued(), ["more"]);
+        assert_eq!(client.phase(), Phase::Running);
+    }
+
+    #[test]
+    fn an_inserted_message_leaves_the_queue() {
+        let client = after(running(), &[queued("a"), queued("b"), inserted("a")]);
+        assert_eq!(client.queued(), ["b"]);
+    }
+
+    #[test]
+    fn an_inserted_message_can_start_a_turn() {
+        let done = after(running(), &[queued("a"), ServerMsg::TurnDone]);
+        assert_eq!(done.phase(), Phase::Idle);
+        let started = after(done, &[inserted("a")]);
+        assert_eq!(started.phase(), Phase::Running);
+        assert!(started.queued().is_empty());
+    }
+
+    #[test]
+    fn an_insertion_with_nothing_queued_still_runs_the_turn() {
+        assert_eq!(after(idle(), &[inserted("a")]).phase(), Phase::Running);
+    }
+
+    #[test]
     fn a_turn_runs_from_start_to_done() {
-        assert_eq!(running().phase(), Phase::Running);
         let done = after(running(), &[ServerMsg::TurnDone]);
         assert_eq!(done.phase(), Phase::Idle);
+        assert!(!done.is_busy());
     }
 
     #[test]
-    fn error_answering_our_request_is_a_refusal() {
-        assert_eq!(after(requested(), &[error()]).phase(), Phase::Idle);
+    fn a_refusal_ends_the_wait_but_not_the_turn() {
+        let refused = ServerMsg::Refused {
+            message: "r".into(),
+        };
+        let client = after(waiting(running()), &[refused]);
+        assert!(!client.is_waiting());
+        assert_eq!(client.phase(), Phase::Running);
     }
 
     #[test]
-    fn error_mid_turn_keeps_the_turn_running() {
-        assert_eq!(after(running(), &[error()]).phase(), Phase::Running);
+    fn an_error_while_waiting_is_not_an_answer() {
+        let error = ServerMsg::Error {
+            message: "saving session".into(),
+        };
+        assert!(after(waiting(running()), &[error]).is_waiting());
     }
 
     #[test]
-    fn error_after_replacement_keeps_it_replaced() {
-        assert_eq!(after(replaced(), &[error()]).phase(), Phase::Replaced);
+    fn a_resent_history_ends_the_wait() {
+        let client = after(waiting(running()), &[history(true, &["hi"])]);
+        assert!(!client.is_waiting());
+        assert_eq!(client.queued(), ["hi"]);
     }
 
     #[test]
@@ -214,25 +312,27 @@ mod tests {
     }
 
     #[test]
-    fn replacement_is_final() {
-        let messages = [ServerMsg::Replaced, history(true), ServerMsg::TurnDone];
-        let mut client = after(running(), &messages);
+    fn replacement_is_final_and_ends_the_wait() {
+        let messages = [ServerMsg::Replaced, history(true, &[]), ServerMsg::TurnDone];
+        let mut client = after(waiting(running()), &messages);
         client.disconnected();
         assert_eq!(client.phase(), Phase::Replaced);
+        assert!(!client.is_waiting());
     }
 
     #[test]
     fn disconnecting_waits_for_fresh_history() {
-        let mut client = running();
+        let mut client = waiting(running());
         client.disconnected();
         assert_eq!(client.phase(), Phase::Connecting);
+        assert!(!client.is_waiting());
     }
 
     #[test]
-    fn only_requested_and_running_are_busy() {
+    fn busy_means_waiting_or_running() {
         assert!(!Client::default().is_busy());
         assert!(!idle().is_busy());
-        assert!(requested().is_busy());
+        assert!(waiting(idle()).is_busy());
         assert!(running().is_busy());
         assert!(!replaced().is_busy());
     }
@@ -246,8 +346,8 @@ mod tests {
             "not connected to the runner yet"
         );
         assert_eq!(
-            text(Refusal::Busy),
-            "the agent is still working on the previous message"
+            text(Refusal::Waiting),
+            "the runner has not yet taken the previous message"
         );
         assert_eq!(
             text(Refusal::Replaced),

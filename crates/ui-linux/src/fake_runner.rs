@@ -34,6 +34,7 @@ pub fn idle_history() -> ServerMsg {
     ServerMsg::History {
         entries: Vec::new(),
         busy: false,
+        queued: Vec::new(),
     }
 }
 

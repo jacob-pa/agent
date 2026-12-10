@@ -72,12 +72,11 @@ where
         }
     }
 
-    // While our request awaits an answer, any error is the runner refusing it.
     async fn wait_until_accepted(&mut self) -> Result<(), E> {
         loop {
             match self.expect_message().await? {
-                ServerMsg::TurnStarted { .. } => return Ok(()),
-                ServerMsg::Error { message } => Err(Failure::RunnerRefused(message))?,
+                ServerMsg::TurnStarted { .. } | ServerMsg::Queued { .. } => return Ok(()),
+                ServerMsg::Refused { message } => Err(Failure::RunnerRefused(message))?,
                 ServerMsg::Replaced => Err(Failure::Refused(Refusal::Replaced))?,
                 _ => {}
             }
@@ -173,6 +172,7 @@ mod tests {
         ServerMsg::History {
             entries: vec![],
             busy,
+            queued: vec![],
         }
     }
 
@@ -182,6 +182,12 @@ mod tests {
 
     fn error(message: &str) -> ServerMsg {
         ServerMsg::Error {
+            message: message.into(),
+        }
+    }
+
+    fn refused(message: &str) -> ServerMsg {
+        ServerMsg::Refused {
             message: message.into(),
         }
     }
@@ -215,25 +221,24 @@ mod tests {
     }
 
     #[test]
-    fn request_skips_other_events_while_waiting_to_be_accepted() {
+    fn request_skips_other_events_and_errors_while_waiting_to_be_accepted() {
         let notice = ServerMsg::Notice { text: "n".into() };
-        let mut client = client(vec![history(false), notice, turn_started()]);
+        let mut client = client(vec![history(false), notice, error("e"), turn_started()]);
         assert_eq!(request(&mut client), Ok(()));
     }
 
     #[test]
-    fn request_to_a_busy_agent_is_refused_without_sending() {
-        let mut client = client(vec![history(true)]);
-        assert_eq!(
-            request(&mut client),
-            failure(Failure::Refused(Refusal::Busy))
-        );
-        assert!(client.outbox.sent.is_empty());
+    fn request_to_a_busy_agent_is_accepted_once_queued() {
+        let queued = ServerMsg::Queued { text: "hi".into() };
+        let mut client = client(vec![history(true), queued]);
+        assert_eq!(request(&mut client), Ok(()));
+        assert_eq!(client.outbox.sent, [user_message("hi")]);
+        assert_eq!(client.state().queued(), ["hi"]);
     }
 
     #[test]
     fn request_refused_by_the_runner() {
-        let mut client = client(vec![history(false), error("disk full")]);
+        let mut client = client(vec![history(false), refused("disk full")]);
         assert_eq!(
             request(&mut client),
             failure(Failure::RunnerRefused("disk full".into()))
@@ -332,7 +337,7 @@ mod tests {
     #[test]
     fn send_and_detach_does_not_detach_after_a_refusal() {
         let mut outbox = Outbox::default();
-        let replies = futures_util::stream::iter(vec![Ok(history(false)), Ok(error("busy"))]);
+        let replies = futures_util::stream::iter(vec![Ok(history(false)), Ok(refused("busy"))]);
         let client = AsyncClient::new(&mut outbox, replies);
         let sent = client.send_and_detach("hi").now_or_never().unwrap();
         assert_eq!(sent, failure(Failure::RunnerRefused("busy".into())));
@@ -357,8 +362,8 @@ mod tests {
         let text = |failure: Failure| failure.to_string();
         assert_eq!(text(Failure::Closed), "the runner closed the connection");
         assert_eq!(
-            text(Failure::Refused(Refusal::Busy)),
-            "the agent is still working on the previous message"
+            text(Failure::Refused(Refusal::Blank)),
+            Refusal::Blank.to_string()
         );
         assert_eq!(
             text(Failure::RunnerRefused("busy".into())),

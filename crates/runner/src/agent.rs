@@ -60,9 +60,11 @@ impl Agent {
         }
     }
 
+    // Messages that arrive mid-turn are read before the next model call, and keep the turn going.
     async fn run_steps(&self) -> anyhow::Result<()> {
         for _ in 0..self.max_steps {
-            if self.step().await?.is_break() {
+            self.hub.lock().await.insert_queued().await?;
+            if self.step().await?.is_break() && !self.hub.lock().await.has_queued() {
                 return Ok(());
             }
         }
@@ -252,6 +254,45 @@ mod tests {
             events.emit(StreamEvent::Delta("hel".into())).await;
             reply(StopReason::EndTurn, vec![text("hel")])
         }
+    }
+
+    struct InterruptedModel {
+        hub: &'static Hub,
+        spy: ModelSpy,
+        interrupted: core::sync::atomic::AtomicBool,
+    }
+
+    #[cfg_attr(feature = "send", async_trait::async_trait)]
+    #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+    impl Model for InterruptedModel {
+        async fn stream(
+            &self,
+            messages: &[Message],
+            tools: &[ToolSpec],
+            events: &dyn EventSink,
+        ) -> anyhow::Result<Response> {
+            if !self
+                .interrupted
+                .swap(true, core::sync::atomic::Ordering::Relaxed)
+            {
+                self.hub.submit("also").await.unwrap();
+            }
+            self.spy.stream(messages, tools, events).await
+        }
+    }
+
+    fn interrupted_agent(harness: &Harness) -> Agent {
+        let model = InterruptedModel {
+            hub: harness.agent.hub,
+            spy: harness.model.clone(),
+            interrupted: core::sync::atomic::AtomicBool::new(false),
+        };
+        Agent::new(
+            harness.agent.hub,
+            Box::new(model),
+            toolbox(&harness.tools),
+            3,
+        )
     }
 
     fn reply(stop_reason: StopReason, content: Vec<Content>) -> anyhow::Result<Response> {
@@ -606,6 +647,58 @@ mod tests {
         assert_eq!(
             drain(&mut harness.events).last(),
             Some(&ServerMsg::TurnDone)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_mid_turn_reaches_the_next_model_call() {
+        let harness = harness().await;
+        harness.model.stream.returns.set([
+            reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
+            reply(StopReason::EndTurn, vec![]),
+        ]);
+        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.agent.hub.submit("go").await.unwrap();
+        interrupted_agent(&harness).serve_turn().await;
+        let (seen, _) = harness.model.stream.arguments.take().remove(1);
+        assert_eq!(
+            seen[3..],
+            [
+                Message::user(vec![tool_result("t1", "out", false)]),
+                Message::user_text("also")
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_message_waiting_when_the_model_stops_keeps_the_turn_going() {
+        let mut harness = harness().await;
+        harness.model.stream.returns.set([
+            reply(StopReason::EndTurn, vec![text("first")]),
+            reply(StopReason::EndTurn, vec![text("second")]),
+        ]);
+        harness.agent.hub.submit("go").await.unwrap();
+        interrupted_agent(&harness).serve_turn().await;
+        assert_eq!(
+            messages(&harness).await[2..],
+            [
+                Message::assistant(vec![text("first")]),
+                Message::user_text("also"),
+                Message::assistant(vec![text("second")])
+            ]
+        );
+        assert_eq!(
+            drain(&mut harness.events),
+            [
+                ServerMsg::TurnStarted { text: "go".into() },
+                ServerMsg::Queued {
+                    text: "also".into()
+                },
+                ServerMsg::Inserted {
+                    text: "also".into()
+                },
+                ServerMsg::TurnDone
+            ]
         );
     }
 

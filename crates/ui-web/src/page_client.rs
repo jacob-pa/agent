@@ -77,6 +77,7 @@ mod tests {
         ServerMsg::History {
             entries: vec![],
             busy: false,
+            queued: vec![],
         }
         .encode()
     }
@@ -95,7 +96,7 @@ mod tests {
         assert_eq!(client.submit(" hi "), Ok(Ok(())));
         let sent = ClientMsg::UserMessage { text: "hi".into() }.encode();
         assert_eq!(socket.send.arguments, [sent]);
-        assert_eq!(client.state().phase(), Phase::Requested);
+        assert!(client.state().is_waiting());
     }
 
     #[test]
@@ -136,7 +137,8 @@ mod tests {
             message,
             Ok(ServerMsg::History {
                 entries: vec![],
-                busy: false
+                busy: false,
+                queued: vec![]
             })
         );
         assert_eq!(client.state().phase(), Phase::Idle);

@@ -47,16 +47,16 @@ The session is stored in a provider-neutral format (`crates/runner/src/conversat
 
 Both binaries read `package/agent.toml` (relative to the working directory) by default. To use another file, pass the path as the runner's first argument, or `-c <path>` to `ui-linux`.
 
-In `ui-linux chat`, a line entered while the agent is working is not sent. Piped input waits instead: each line is sent once the previous turn finishes, and the client exits when the input ends. That makes it handy for scripted tests, for example `printf 'hello\n' | cargo run --bin ui-linux -- chat`.
+In `ui-linux chat`, a line entered while the agent is working is queued: the chat says so, and the agent reads it before its next model call, so you can steer it mid-turn. Piped input waits instead: each line is sent once the previous turn finishes, and the client exits when the input ends. That makes it handy for scripted tests, for example `printf 'hello\n' | cargo run --bin ui-linux -- chat`.
 
-`ui-linux ask "<message>"` sends one message, prints the text of the reply to stdout without the thinking, and exits when the turn is done. Notices and errors during the turn go to stderr. The runner keeps running, so this is the one to use from scripts.
+`ui-linux ask "<message>"` sends one message, prints the text of the reply to stdout without the thinking, and exits when the turn is done. If the agent is busy, the message waits in the queue and only the reply to it is printed. Notices and errors during the turn go to stderr. The runner keeps running, so this is the one to use from scripts.
 
-`ui-linux send "<message>"` sends one message and exits once the runner has accepted it, without waiting for the reply. It then tells the runner it has detached and won't come back. The runner refuses any further messages, finishes the turn, including every tool call, saves it to the session, and exits. On the ESP32 the chip restarts instead. The client exits with an error, and the runner keeps running, if the message is refused, for example because the agent is still busy.
+`ui-linux send "<message>"` sends one message and exits once the runner has accepted it, without waiting for the reply. It then tells the runner it has detached and won't come back. The runner refuses any further messages, finishes the turn, including every tool call, saves it to the session, and exits. On the ESP32 the chip restarts instead. A message sent while the agent is busy is queued, and counts as accepted. The client exits with an error, and the runner keeps running, if the message is refused, for example because another client already detached.
 
 ## Behaviour
 
 - Replies stream token by token. The model's summarised thinking appears in grey italics.
-- While the agent is working, pressing Enter does nothing, so you can keep typing.
+- While the agent is working, a message you send is queued: the page shows it waiting under the conversation until the agent reads it, before its next model call.
 - There is one client at a time: a new window takes over the session and the old one is told so. Reloading or reopening the page replays the history, including a reply that is still streaming.
 - Requests use adaptive thinking, automatic prompt caching, and server-side `fallbacks: "default"`, which retries on another model if a request is declined. A refusal that can't fall back is discarded and shown as a notice.
 

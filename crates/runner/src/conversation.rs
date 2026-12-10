@@ -88,6 +88,21 @@ impl Message {
     }
 }
 
+// A message read mid-turn lands right after the tool results, so two user messages can follow each
+// other. Some APIs reject that, so each request sees them as one; the session keeps them apart.
+pub fn with_user_messages_joined(messages: &[Message]) -> Vec<Message> {
+    let mut joined: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages {
+        match joined.last_mut() {
+            Some(last) if last.role == Role::User && message.role == Role::User => {
+                last.content.extend(message.content.iter().cloned())
+            }
+            _ => joined.push(message.clone()),
+        }
+    }
+    joined
+}
+
 impl Content {
     pub fn text(text: impl Into<String>) -> Self {
         Content::Text {
@@ -155,6 +170,38 @@ pub fn parse_tool_input(json: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_user_messages_are_joined_in_order() {
+        let result = Content::ToolResult(ToolResult {
+            call_id: "c".into(),
+            name: "t".into(),
+            is_error: false,
+            output: "out".into(),
+        });
+        let messages = [
+            Message::assistant(vec![Content::text("calling")]),
+            Message::user(vec![result.clone()]),
+            Message::user_text("also"),
+            Message::user_text("and"),
+        ];
+        assert_eq!(
+            with_user_messages_joined(&messages),
+            [
+                Message::assistant(vec![Content::text("calling")]),
+                Message::user(vec![result, Content::text("also"), Content::text("and")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn consecutive_assistant_messages_stay_apart() {
+        let messages = [
+            Message::assistant(vec![Content::text("a")]),
+            Message::assistant(vec![Content::text("b")]),
+        ];
+        assert_eq!(with_user_messages_joined(&messages), messages);
+    }
 
     fn object(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()

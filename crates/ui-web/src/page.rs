@@ -27,11 +27,14 @@ pub trait View {
     fn end_current_entry(&mut self);
     fn resume_last_entry(&mut self);
     fn add_note(&mut self, kind: NoteKind, text: &str);
+    fn show_queued(&mut self, queued: &[String]);
     fn set_status(&mut self, text: &str);
     fn scroll_to_bottom(&mut self);
 }
 
 pub const WORKING: &str = "Working…";
+pub const WORKING_WITH_QUEUE: &str =
+    "Working… Queued messages will be read when the agent is ready.";
 pub const RECONNECTING: &str = "Disconnected, reconnecting…";
 pub const REPLACED: &str = "This session was opened in another window. Reload to continue here.";
 
@@ -92,13 +95,16 @@ impl<V: View, S: Socket> Chat<V, S> {
 
     fn show(&mut self, message: ServerMsg) {
         match message {
-            ServerMsg::History { entries, busy } => self.show_history(&entries, busy),
-            ServerMsg::TurnStarted { text } => self.start_turn(text),
+            ServerMsg::History { entries, busy, .. } => self.show_history(&entries, busy),
+            ServerMsg::TurnStarted { text } | ServerMsg::Inserted { text } => self.start_turn(text),
+            ServerMsg::Queued { .. } => self.show_queue(),
             ServerMsg::BlockStart { kind } => self.view.begin_assistant_block(kind),
             ServerMsg::Delta { text } => self.view.append_to_current_block(&text),
             ServerMsg::TurnDone => self.finish_turn(),
             ServerMsg::Notice { text } => self.view.add_note(NoteKind::Notice, &text),
-            ServerMsg::Error { message } => self.view.add_note(NoteKind::Error, &message),
+            ServerMsg::Error { message } | ServerMsg::Refused { message } => {
+                self.view.add_note(NoteKind::Error, &message)
+            }
             ServerMsg::Replaced => self.give_way(),
         }
     }
@@ -108,7 +114,7 @@ impl<V: View, S: Socket> Chat<V, S> {
         entries
             .iter()
             .for_each(|entry| self.view.render_entry(entry));
-        self.set_busy(busy);
+        self.show_queue();
         if busy
             && entries
                 .last()
@@ -119,17 +125,23 @@ impl<V: View, S: Socket> Chat<V, S> {
     }
 
     fn start_turn(&mut self, text: String) {
+        self.view.end_current_entry();
         self.view.render_entry(&Entry {
             role: Role::User,
             blocks: vec![Block::text(text)],
         });
         self.view.end_current_entry();
-        self.set_busy(true);
+        self.show_queue();
     }
 
     fn finish_turn(&mut self) {
         self.view.end_current_entry();
-        self.set_busy(false);
+        self.show_status();
+    }
+
+    fn show_queue(&mut self) {
+        self.view.show_queued(self.client.state().queued());
+        self.show_status();
     }
 
     fn give_way(&mut self) {
@@ -137,8 +149,14 @@ impl<V: View, S: Socket> Chat<V, S> {
         self.view.set_status(REPLACED);
     }
 
-    fn set_busy(&mut self, busy: bool) {
-        self.view.set_status(if busy { WORKING } else { "" });
+    fn show_status(&mut self) {
+        let client = self.client.state();
+        let status = match (client.phase(), client.queued().is_empty()) {
+            (Phase::Running, true) => WORKING,
+            (Phase::Running, false) => WORKING_WITH_QUEUE,
+            _ => "",
+        };
+        self.view.set_status(status);
     }
 }
 
@@ -177,6 +195,7 @@ mod tests {
         view.end_current_entry.returns.set_fn(|_| ());
         view.resume_last_entry.returns.set_fn(|_| ());
         view.add_note.returns.set_fn(|_| ());
+        view.show_queued.returns.set_fn(|_| ());
         view.set_status.returns.set_fn(|_| ());
         view.scroll_to_bottom.returns.set_fn(|_| ());
         view
@@ -197,7 +216,11 @@ mod tests {
     }
 
     fn history(entries: Vec<Entry>, busy: bool) -> ServerMsg {
-        ServerMsg::History { entries, busy }
+        ServerMsg::History {
+            entries,
+            busy,
+            queued: vec![],
+        }
     }
 
     #[test]
@@ -242,8 +265,69 @@ mod tests {
         let (mut chat, view) = chat();
         chat.handle(ServerMsg::TurnStarted { text: "hi".into() });
         assert_eq!(view.render_entry.arguments, [entry(Role::User, "hi")]);
-        assert_eq!(view.end_current_entry.arguments.len(), 1);
+        assert_eq!(view.end_current_entry.arguments.len(), 2);
         assert_eq!(view.set_status.arguments, [WORKING]);
+    }
+
+    fn queued(text: &str) -> ServerMsg {
+        ServerMsg::Queued { text: text.into() }
+    }
+
+    fn queues(view: &ViewSpy) -> Vec<Vec<String>> {
+        view.show_queued.arguments.take()
+    }
+
+    #[test]
+    fn a_queued_message_is_shown_waiting_and_the_status_says_so() {
+        let (mut chat, view) = synced_chat();
+        chat.handle(ServerMsg::TurnStarted { text: "a".into() });
+        chat.handle(queued("b"));
+        assert_eq!(queues(&view).last().unwrap(), &["b"]);
+        assert_eq!(
+            view.set_status.arguments.take().last().unwrap(),
+            WORKING_WITH_QUEUE
+        );
+    }
+
+    #[test]
+    fn an_inserted_message_leaves_the_queue_for_the_log() {
+        let (mut chat, view) = synced_chat();
+        chat.handle(ServerMsg::TurnStarted { text: "a".into() });
+        chat.handle(ServerMsg::BlockStart {
+            kind: BlockKind::Text,
+        });
+        chat.handle(queued("b"));
+        chat.handle(ServerMsg::Inserted { text: "b".into() });
+        assert_eq!(queues(&view).last().unwrap(), &[] as &[String]);
+        assert_eq!(
+            view.render_entry.arguments.take().last().unwrap(),
+            &entry(Role::User, "b")
+        );
+        assert_eq!(view.end_current_entry.arguments.len(), 4);
+        assert_eq!(view.set_status.arguments.take().last().unwrap(), WORKING);
+    }
+
+    #[test]
+    fn history_shows_its_queue() {
+        let (mut chat, view) = chat();
+        chat.handle(ServerMsg::History {
+            entries: vec![],
+            busy: true,
+            queued: vec!["q".into()],
+        });
+        assert_eq!(queues(&view), [["q"]]);
+        assert_eq!(view.set_status.arguments, [WORKING_WITH_QUEUE]);
+    }
+
+    #[test]
+    fn a_queue_left_after_the_turn_shows_no_status() {
+        let (mut chat, view) = chat();
+        chat.handle(ServerMsg::History {
+            entries: vec![],
+            busy: false,
+            queued: vec!["q".into()],
+        });
+        assert_eq!(view.set_status.arguments, [""]);
     }
 
     #[test]
@@ -267,7 +351,7 @@ mod tests {
         let (mut chat, view) = chat();
         chat.handle(ServerMsg::TurnStarted { text: "hi".into() });
         chat.handle(ServerMsg::TurnDone);
-        assert_eq!(view.end_current_entry.arguments.len(), 2);
+        assert_eq!(view.end_current_entry.arguments.len(), 3);
         assert_eq!(view.set_status.arguments, [WORKING, ""]);
     }
 
@@ -354,10 +438,10 @@ mod tests {
     }
 
     #[test]
-    fn no_submission_while_busy() {
+    fn submission_while_busy_is_sent_to_be_queued() {
         let (mut chat, _) = synced_chat();
         chat.handle(ServerMsg::TurnStarted { text: "a".into() });
-        assert!(!chat.submit("b"));
+        assert!(chat.submit("b"));
     }
 
     #[test]
@@ -371,7 +455,7 @@ mod tests {
     fn a_refusal_is_noted_and_allows_another_try() {
         let (mut chat, view) = synced_chat();
         chat.submit("a");
-        chat.handle(ServerMsg::Error {
+        chat.handle(ServerMsg::Refused {
             message: "disk full".into(),
         });
         assert_eq!(

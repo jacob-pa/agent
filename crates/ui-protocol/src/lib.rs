@@ -30,13 +30,36 @@ pub enum ClientMsgRef<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMsg {
-    History { entries: Vec<Entry>, busy: bool },
-    TurnStarted { text: String },
-    BlockStart { kind: BlockKind },
-    Delta { text: String },
+    History {
+        entries: Vec<Entry>,
+        busy: bool,
+        queued: Vec<String>,
+    },
+    TurnStarted {
+        text: String,
+    },
+    Queued {
+        text: String,
+    },
+    Inserted {
+        text: String,
+    },
+    Refused {
+        message: String,
+    },
+    BlockStart {
+        kind: BlockKind,
+    },
+    Delta {
+        text: String,
+    },
     TurnDone,
-    Notice { text: String },
-    Error { message: String },
+    Notice {
+        text: String,
+    },
+    Error {
+        message: String,
+    },
     Replaced,
 }
 

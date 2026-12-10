@@ -7,7 +7,7 @@ use core::marker::PhantomData;
 use serde_json::Value;
 
 use crate::config::AgentConfig;
-use crate::conversation::{Message, ToolSpec};
+use crate::conversation::{Message, ToolSpec, with_user_messages_joined};
 use crate::model::{EventSink, Model, Response};
 use crate::platform::credentials::Credential;
 use crate::transport::{ApiRequest, StreamDecoder, Transport};
@@ -45,7 +45,7 @@ impl<A: Api> ApiModel<A> {
             url: self.url(),
             headers: A::headers(&self.config),
             auth_header: A::auth_header,
-            body: A::body(&self.config, messages, tools),
+            body: A::body(&self.config, &with_user_messages_joined(messages), tools),
         }
     }
 
@@ -151,6 +151,16 @@ mod tests {
             ]
         );
         assert_eq!(request.body, json!({"model": "test-model", "messages": 1}));
+    }
+
+    #[tokio::test]
+    async fn the_api_sees_consecutive_user_messages_as_one() {
+        let http = ScriptedHttp::replying([streaming("")]);
+        let model = ApiModel::<TestApi>::boxed(config("https://api.test"), transport(&http));
+        let messages = [Message::user_text("a"), Message::user_text("b")];
+        let sink = RecordingSink::default();
+        model.stream(&messages, &[], &sink).await.unwrap();
+        assert_eq!(http.requests()[0].body["messages"], 1);
     }
 
     #[tokio::test]

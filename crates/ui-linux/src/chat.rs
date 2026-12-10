@@ -1,6 +1,7 @@
 //! Type a line and press Enter to send it. While the agent is working, lines
-//! are not sent. When stdin is piped, each line waits for the previous turn to
-//! finish, and the client exits once stdin ends and the last turn is done.
+//! are queued and read when it is ready. When stdin is piped, each line waits
+//! for the previous turn to finish, and the client exits once stdin ends and
+//! the last turn is done.
 
 use std::io::{IsTerminal, Write};
 
@@ -92,10 +93,10 @@ impl<W: Write> Chat<W> {
     }
 
     fn refused(&mut self, refusal: Refusal) -> anyhow::Result<()> {
-        if refusal != Refusal::Busy {
+        if refusal != Refusal::Waiting {
             return Ok(());
         }
-        self.print(&self.renderer.busy())
+        self.print(&self.renderer.waiting())
     }
 
     fn is_finished(&self, client: &Client) -> bool {
@@ -130,6 +131,7 @@ mod tests {
         ServerMsg::History {
             entries: vec![],
             busy: false,
+            queued: vec![],
         }
     }
 
@@ -236,10 +238,10 @@ mod tests {
     }
 
     #[test]
-    fn a_line_refused_while_busy_says_so() {
+    fn a_line_refused_while_the_previous_one_is_unanswered_says_so() {
         let mut chat = chat(true);
-        chat.refused(Refusal::Busy).unwrap();
-        assert!(printed(&chat).contains("still working"));
+        chat.refused(Refusal::Waiting).unwrap();
+        assert!(printed(&chat).contains("not sent"));
     }
 
     #[test]
@@ -276,7 +278,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_line_typed_while_busy_is_not_sent() {
+    async fn a_line_typed_while_busy_is_sent_to_be_queued() {
         let mut sent = Vec::new();
         let mut client = AsyncClient::new(
             futures_util::SinkExt::sink_map_err(&mut sent, anyhow::Error::from),
@@ -291,9 +293,29 @@ mod tests {
         typed(&mut chat, &mut client, Some("b".into()))
             .await
             .unwrap();
-        assert!(printed(&chat).contains("still working"));
+        assert_eq!(printed(&chat), "");
         drop(client);
-        assert!(sent.is_empty());
+        assert_eq!(sent, [user_message("b")]);
+    }
+
+    #[tokio::test]
+    async fn a_line_typed_before_the_previous_one_is_answered_is_not_sent() {
+        let mut sent = Vec::new();
+        let mut client = AsyncClient::new(
+            futures_util::SinkExt::sink_map_err(&mut sent, anyhow::Error::from),
+            futures_util::stream::iter([Ok(history())]),
+        );
+        client.next_message().await.unwrap();
+        let mut chat = chat(true);
+        typed(&mut chat, &mut client, Some("a".into()))
+            .await
+            .unwrap();
+        typed(&mut chat, &mut client, Some("b".into()))
+            .await
+            .unwrap();
+        assert!(printed(&chat).contains("not sent"));
+        drop(client);
+        assert_eq!(sent, [user_message("a")]);
     }
 
     #[tokio::test]

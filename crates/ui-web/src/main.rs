@@ -70,7 +70,12 @@ fn build_page(document: &Document) -> Result<Page, JsValue> {
             .get_element_by_id(id)
             .ok_or_else(|| JsValue::from(format!("#{id} missing")))
     };
-    let view = DomView::new(document.clone(), by_id("log")?, by_id("status")?);
+    let view = DomView::new(
+        document.clone(),
+        by_id("log")?,
+        by_id("queued")?,
+        by_id("status")?,
+    );
     let input = by_id("input")?
         .dyn_into()
         .map_err(|_| JsValue::from("#input is not a text area"))?;

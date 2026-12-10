@@ -12,7 +12,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
 use ui_protocol::ServerMsg;
-use ui_protocol::server::Server;
+use ui_protocol::server::{Admission, Server};
 
 pub const EVENT_BACKLOG: usize = 4096;
 
@@ -39,7 +39,7 @@ impl Hub {
     }
 
     pub async fn submit(&self, text: &str) -> anyhow::Result<()> {
-        self.lock().await.begin_turn(text).await?;
+        self.lock().await.admit(text).await?;
         self.wake_agent.signal(());
         Ok(())
     }
@@ -116,8 +116,32 @@ impl HubState {
         })
     }
 
-    pub async fn begin_turn(&mut self, text: &str) -> anyhow::Result<()> {
-        let text = self.server.check_submit(text)?;
+    pub async fn admit(&mut self, text: &str) -> anyhow::Result<()> {
+        match self.server.check_submit(text)? {
+            Admission::Start(text) => self.begin_turn(text).await,
+            Admission::Queue(text) => {
+                let queued = self.server.queue(text);
+                self.emit(queued);
+                Ok(())
+            }
+        }
+    }
+
+    pub fn has_queued(&self) -> bool {
+        self.server.has_queued()
+    }
+
+    // A queued message joins the conversation even if saving it fails, like the agent's own output.
+    pub async fn insert_queued(&mut self) -> anyhow::Result<()> {
+        while let Some((text, inserted)) = self.server.take_queued() {
+            let saved = self.session.push(Message::user_text(text)).await;
+            self.emit(inserted);
+            saved.context("saving session")?;
+        }
+        Ok(())
+    }
+
+    async fn begin_turn(&mut self, text: &str) -> anyhow::Result<()> {
         self.session
             .push_or_undo(Message::user_text(text))
             .await
@@ -161,9 +185,9 @@ impl HubState {
         self.emit(ServerMsg::Notice { text });
     }
 
-    // Only the agent asks, and only between turns, so a busy hub means a turn is waiting to run.
+    // Only the agent asks, and only between turns, so a busy hub or a queued message means a turn is waiting to run.
     fn pending_work(&self) -> Option<Work> {
-        if self.server.is_busy() {
+        if self.server.is_busy() || self.server.has_queued() {
             Some(Work::Turn)
         } else if self.server.is_detached() {
             Some(Work::Stop)
@@ -249,13 +273,69 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_rejected_while_busy() {
-        let (hub, _store, _) = busy_hub().await;
-        let error = hub.submit("again").await.unwrap_err();
+    async fn submit_while_busy_queues_the_message_unsaved() {
+        let (hub, _store, mut events) = busy_hub().await;
+        hub.submit(" again ").await.unwrap();
         assert_eq!(
-            error.to_string(),
-            "The agent is still working on the previous message."
+            drain(&mut events),
+            [ServerMsg::Queued {
+                text: "again".into()
+            }]
         );
+        assert_eq!(hub.lock().await.messages().len(), 1);
+        let ServerMsg::History { queued, .. } = history_of(hub).await else {
+            panic!()
+        };
+        assert_eq!(queued, ["again"]);
+    }
+
+    #[tokio::test]
+    async fn queued_messages_are_inserted_in_order_and_saved() {
+        let (hub, _store, mut events) = busy_hub().await;
+        hub.submit("a").await.unwrap();
+        hub.submit("b").await.unwrap();
+        drain(&mut events);
+        hub.lock().await.insert_queued().await.unwrap();
+        assert_eq!(
+            drain(&mut events),
+            [
+                ServerMsg::Inserted { text: "a".into() },
+                ServerMsg::Inserted { text: "b".into() }
+            ]
+        );
+        let texts = [
+            Message::user_text("go"),
+            Message::user_text("a"),
+            Message::user_text("b"),
+        ];
+        assert_eq!(hub.lock().await.messages(), texts);
+        assert!(!hub.lock().await.has_queued());
+    }
+
+    #[tokio::test]
+    async fn a_queued_message_that_fails_to_save_still_joins_the_conversation() {
+        let (hub, store, mut events) = busy_hub().await;
+        hub.submit("a").await.unwrap();
+        drain(&mut events);
+        store
+            .append
+            .returns
+            .set([Err(anyhow::anyhow!("disk full"))]);
+        let error = hub.lock().await.insert_queued().await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "saving session: disk full");
+        assert_eq!(
+            drain(&mut events),
+            [ServerMsg::Inserted { text: "a".into() }]
+        );
+        assert_eq!(hub.lock().await.messages().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn messages_left_queued_after_a_turn_are_work() {
+        let (hub, _store, _) = busy_hub().await;
+        hub.submit("next").await.unwrap();
+        hub.lock().await.finish_turn();
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
     }
 
     #[tokio::test]
@@ -333,7 +413,8 @@ mod tests {
                     role: Role::User,
                     blocks: vec![Block::text("q")]
                 }],
-                busy: false
+                busy: false,
+                queued: vec![],
             }
         );
     }
@@ -343,7 +424,7 @@ mod tests {
         let (hub, _, _) = busy_hub().await;
         hub.emit(StreamEvent::BlockStart(BlockKind::Text)).await;
         hub.emit(StreamEvent::Delta("par".into())).await;
-        let ServerMsg::History { entries, busy } = history_of(hub).await else {
+        let ServerMsg::History { entries, busy, .. } = history_of(hub).await else {
             panic!()
         };
         assert!(busy);
@@ -359,7 +440,7 @@ mod tests {
     #[tokio::test]
     async fn history_while_busy_without_output_has_no_empty_entry() {
         let (hub, _, _) = busy_hub().await;
-        let ServerMsg::History { entries, busy } = history_of(hub).await else {
+        let ServerMsg::History { entries, busy, .. } = history_of(hub).await else {
             panic!()
         };
         assert!(busy);
@@ -401,7 +482,7 @@ mod tests {
             .commit_assistant_output(vec![Content::text("a")])
             .await
             .unwrap();
-        let ServerMsg::History { entries, busy } = history_of(hub).await else {
+        let ServerMsg::History { entries, busy, .. } = history_of(hub).await else {
             panic!()
         };
         assert!(busy);

@@ -3,7 +3,7 @@ use std::io::Write;
 use crate::async_client::AsyncClient;
 use anyhow::{Context, bail};
 use futures_util::{Sink, Stream};
-use ui_protocol::client::Refusal;
+use ui_protocol::client::{Phase, Refusal};
 use ui_protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg};
 
 const TEXT_BLOCK_SEPARATOR: &str = "\n\n";
@@ -25,11 +25,34 @@ where
     N: Write,
 {
     client.request(text).await?;
-    print_reply(client, output).await
+    let resync = wait_until_entered(client).await?;
+    print_reply(client, resync, output).await
+}
+
+// Our message is the newest one queued, so it has entered once the queue is empty.
+// A history that lets it in may already hold part of the reply, so it is handed on.
+async fn wait_until_entered<S, I>(
+    client: &mut AsyncClient<S, I>,
+) -> anyhow::Result<Option<ServerMsg>>
+where
+    S: Sink<ClientMsg, Error = anyhow::Error> + Unpin,
+    I: Stream<Item = anyhow::Result<ServerMsg>> + Unpin,
+{
+    let mut last = None;
+    while !client.state().queued().is_empty() {
+        let message = client.next_message().await?;
+        last =
+            Some(message.context("the runner closed the connection before reading the message")?);
+        if client.state().phase() == Phase::Replaced {
+            bail!(Refusal::Replaced);
+        }
+    }
+    Ok(last.filter(|message| matches!(message, ServerMsg::History { .. })))
 }
 
 async fn print_reply<S, I, R, N>(
     client: &mut AsyncClient<S, I>,
+    resync: Option<ServerMsg>,
     output: &mut Output<R, N>,
 ) -> anyhow::Result<()>
 where
@@ -39,14 +62,27 @@ where
     N: Write,
 {
     let mut reply = Reply::default();
+    if let Some(history) = resync
+        && show(&mut reply, history, output)?
+    {
+        return Ok(());
+    }
     while let Some(message) = client.next_message().await? {
-        let step = reply.step(message)?;
-        write(output, &step).context("writing the reply")?;
-        if let Step::Done(_) = step {
+        if show(&mut reply, message, output)? {
             return Ok(());
         }
     }
     bail!("the runner closed the connection before the reply was finished")
+}
+
+fn show<R: Write, N: Write>(
+    reply: &mut Reply,
+    message: ServerMsg,
+    output: &mut Output<R, N>,
+) -> anyhow::Result<bool> {
+    let step = reply.step(message)?;
+    write(output, &step).context("writing the reply")?;
+    Ok(matches!(step, Step::Done(_)))
 }
 
 fn write<R: Write, N: Write>(output: &mut Output<R, N>, step: &Step) -> std::io::Result<()> {
@@ -80,12 +116,13 @@ impl Reply {
         Ok(match message {
             ServerMsg::BlockStart { kind } => self.block_started(kind),
             ServerMsg::Delta { text } => self.delta(&text),
-            ServerMsg::TurnDone => Step::Done(String::new()),
-            ServerMsg::History { entries, busy } => self.resynced(&entries, busy),
+            // A message entering after ours starts the answer to that one.
+            ServerMsg::TurnDone | ServerMsg::Inserted { .. } => Step::Done(String::new()),
+            ServerMsg::History { entries, busy, .. } => self.resynced(&entries, busy),
             ServerMsg::Notice { text } => Step::Note(text),
-            ServerMsg::Error { message } => Step::Note(message),
+            ServerMsg::Error { message } | ServerMsg::Refused { message } => Step::Note(message),
             ServerMsg::Replaced => bail!(Refusal::Replaced),
-            ServerMsg::TurnStarted { .. } => Step::Reply(String::new()),
+            ServerMsg::TurnStarted { .. } | ServerMsg::Queued { .. } => Step::Reply(String::new()),
         })
     }
 
@@ -164,7 +201,23 @@ mod tests {
     }
 
     fn history(entries: Vec<Entry>, busy: bool) -> ServerMsg {
-        ServerMsg::History { entries, busy }
+        queued_history(entries, busy, vec![])
+    }
+
+    fn queued_history(entries: Vec<Entry>, busy: bool, queued: Vec<String>) -> ServerMsg {
+        ServerMsg::History {
+            entries,
+            busy,
+            queued,
+        }
+    }
+
+    fn queued(text: &str) -> ServerMsg {
+        ServerMsg::Queued { text: text.into() }
+    }
+
+    fn inserted(text: &str) -> ServerMsg {
+        ServerMsg::Inserted { text: text.into() }
     }
 
     fn idle_history() -> ServerMsg {
@@ -385,11 +438,123 @@ mod tests {
     #[tokio::test]
     async fn refusal_is_reported() {
         let mut sent = Vec::new();
-        let replies = vec![idle_history(), error("busy")];
+        let replies = vec![
+            idle_history(),
+            ServerMsg::Refused {
+                message: "busy".into(),
+            },
+        ];
         let mut output = buffers();
         let result = ask(&mut client(&mut sent, replies), "hi", &mut output).await;
         assert!(result.unwrap_err().to_string().contains("busy"));
         assert!(output.reply.is_empty());
+    }
+
+    async fn ask_while_busy(replies: Vec<ServerMsg>) -> Asked {
+        let mut sent = Vec::new();
+        let mut output = buffers();
+        let replies = [vec![history(vec![], true), queued("hi")], replies].concat();
+        let result = ask(&mut client(&mut sent, replies), "hi", &mut output).await;
+        Asked {
+            result,
+            sent,
+            reply: String::from_utf8(output.reply).unwrap(),
+            notes: String::from_utf8(output.notes).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queued_message_prints_only_the_reply_after_it_enters() {
+        let asked = ask_while_busy(vec![
+            block_start(BlockKind::Text),
+            delta("earlier"),
+            error("earlier trouble"),
+            ServerMsg::TurnDone,
+            inserted("hi"),
+            block_start(BlockKind::Text),
+            delta("mine"),
+            ServerMsg::TurnDone,
+        ])
+        .await;
+        asked.result.unwrap();
+        assert_eq!(asked.reply, "mine\n");
+        assert_eq!(asked.notes, "");
+    }
+
+    #[tokio::test]
+    async fn messages_queued_behind_ours_do_not_hide_our_reply() {
+        let asked = ask_while_busy(vec![
+            inserted("hi"),
+            queued("later"),
+            block_start(BlockKind::Text),
+            delta("mine"),
+            inserted("later"),
+            delta("theirs"),
+        ])
+        .await;
+        asked.result.unwrap();
+        assert_eq!(asked.reply, "mine\n");
+    }
+
+    #[tokio::test]
+    async fn closed_connection_while_queued_is_an_error() {
+        let asked = ask_while_busy(vec![]).await;
+        assert!(
+            asked
+                .result
+                .unwrap_err()
+                .to_string()
+                .contains("before reading")
+        );
+    }
+
+    #[tokio::test]
+    async fn replacement_while_queued_is_an_error() {
+        let asked = ask_while_busy(vec![ServerMsg::Replaced]).await;
+        assert!(asked.result.unwrap_err().to_string().contains("took over"));
+        assert_eq!(asked.reply, "");
+    }
+
+    #[tokio::test]
+    async fn a_resync_that_still_holds_our_message_keeps_waiting() {
+        let still_queued = queued_history(vec![], true, vec!["hi".into()]);
+        let asked = ask_while_busy(vec![
+            still_queued,
+            inserted("hi"),
+            delta("mine"),
+            ServerMsg::TurnDone,
+        ])
+        .await;
+        assert_eq!(asked.reply, "mine\n");
+    }
+
+    #[tokio::test]
+    async fn a_resync_that_lets_our_message_in_prints_its_reply_so_far() {
+        let entered = history(vec![question(), answer(vec![Block::text("Hel")])], true);
+        let asked = ask_while_busy(vec![entered, delta("lo"), ServerMsg::TurnDone]).await;
+        assert_eq!(asked.reply, "Hello\n");
+    }
+
+    #[tokio::test]
+    async fn a_resync_that_lets_our_message_in_after_its_turn_ended_finishes() {
+        let finished = history(vec![question(), answer(vec![Block::text("Bye")])], false);
+        let asked = ask_while_busy(vec![finished]).await;
+        asked.result.unwrap();
+        assert_eq!(asked.reply, "Bye\n");
+    }
+
+    #[tokio::test]
+    async fn queue_and_refusal_messages_mid_reply_print_nothing_but_notes() {
+        let asked = ask_with(vec![
+            queued("later"),
+            ServerMsg::Refused {
+                message: "no".into(),
+            },
+            ServerMsg::TurnDone,
+        ])
+        .await;
+        assert_eq!(asked.reply, "\n");
+        assert_eq!(asked.notes, "[no]\n");
     }
 
     #[tokio::test]
