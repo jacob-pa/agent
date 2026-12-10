@@ -9,7 +9,7 @@ use embassy_sync::signal::Signal;
 use esp_radio::wifi::WifiController;
 use esp_radio::wifi::ap::AccessPointInfo;
 use esp_radio::wifi::scan::ScanConfig;
-use lan_tools::scan::{AccessPoint, AccessPoints};
+use runner_esp32::tools::scan::{AccessPoint, AccessPoints};
 
 const MAX_SCANNED: usize = 32;
 

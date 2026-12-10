@@ -15,12 +15,15 @@ bench = false
 [dependencies]
 anyhow = { version = "1.0.105", default-features = false }
 async-trait = "0.1.92"
+runner = { path = "../runner", default-features = false }
+serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
+
+# Only the chip can build these, so the tools and their tests also build on the host.
+[target.'cfg(target_arch = "riscv32")'.dependencies]
 critical-section = "1.2.0"
 embedded-io-async = "0.7.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
-runner = { path = "../runner", default-features = false }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
-serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
 der = { version = "0.8.3", default-features = false, features = ["heapless"] }
 embassy-executor = "0.10.0"
 embassy-futures = "0.1.2"
@@ -34,11 +37,14 @@ esp-hal = { version = "~1.2.3", features = ["esp32c3", "log-04", "unstable"] }
 esp-println = { version = "0.18.0", features = ["esp32c3", "log-04"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["esp32c3", "log-04", "unstable", "wifi", "sniffer"] }
 esp-rtos = { version = "0.4.0", features = ["esp32c3", "esp-radio", "embassy", "log-04"] }
-lan-tools = { path = "../lan-tools", default-features = false }
 log = "0.4.35"
 picoserve = { version = "0.21.0", features = ["embassy", "ws"] }
 reqwless = { version = "0.14.0", features = ["alloc", "rsa"] }
 spin = { version = "0.9.9", default-features = false, features = ["portable_atomic"] }
+
+[dev-dependencies]
+autospy = "1.6.1"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
 runner = { path = "../runner" }

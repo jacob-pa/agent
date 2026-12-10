@@ -5,7 +5,7 @@ use core::time::Duration;
 use anyhow::anyhow;
 use critical_section::Mutex;
 use esp_radio::wifi::sniffer::{PromiscuousPkt, Sniffer as RadioSniffer};
-use lan_tools::sniff::{Census, Sniffer};
+use runner_esp32::tools::sniff::{Census, Sniffer};
 
 use crate::platform::timer::embassy_duration;
 

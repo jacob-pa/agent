@@ -1,4 +1,4 @@
-use crate::mac::Mac;
+use crate::tools::mac::Mac;
 
 const HEADER_BYTES: usize = 24;
 const BEACON_FIXED_FIELDS_BYTES: usize = 12;

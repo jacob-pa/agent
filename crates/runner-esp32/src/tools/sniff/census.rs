@@ -1,4 +1,4 @@
-use crate::mac::{Mac, is_group};
+use crate::tools::mac::{Mac, is_group};
 
 use super::frame::{Role, Sighting, sighting};
 

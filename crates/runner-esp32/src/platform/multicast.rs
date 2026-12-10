@@ -7,7 +7,7 @@ use anyhow::anyhow;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Ipv4Address, Stack};
 use embassy_time::Instant;
-use lan_tools::discover::{Datagram, Exchange, Multicast};
+use runner_esp32::tools::discover::{Datagram, Exchange, Multicast};
 
 use crate::platform::timer::embassy_duration;
 

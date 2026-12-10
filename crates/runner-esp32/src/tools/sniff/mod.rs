@@ -11,8 +11,8 @@ use runner::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::Value;
 
-use crate::mac::{Mac, MacAddress, is_locally_administered};
-use crate::seconds::SecondsRange;
+use crate::tools::mac::{Mac, MacAddress, is_locally_administered};
+use crate::tools::seconds::SecondsRange;
 
 pub use census::Census;
 pub use frame::Role;
@@ -26,9 +26,8 @@ const SECONDS: SecondsRange = SecondsRange {
 };
 
 #[cfg_attr(test, autospy::autospy)]
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-pub trait Sniffer: runner::MaybeSend + runner::MaybeSync {
+#[async_trait::async_trait(?Send)]
+pub trait Sniffer {
     async fn listen(&self, window: Duration) -> anyhow::Result<Box<Census>>;
 }
 
@@ -36,8 +35,7 @@ pub struct SniffTool {
     sniffer: Box<dyn Sniffer>,
 }
 
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+#[async_trait::async_trait(?Send)]
 impl Tool for SniffTool {
     fn spec(&self) -> ToolSpec {
         sniff_spec()

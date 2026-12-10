@@ -17,9 +17,6 @@ use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
-use lan_tools::discover::DiscoverTool;
-use lan_tools::scan::ScanTool;
-use lan_tools::sniff::SniffTool;
 use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::{Events, Hub};
@@ -27,6 +24,9 @@ use runner::platform::store::MemoryStore;
 use runner::session::Session;
 use runner::tools::Toolbox;
 use runner::transport::Transport;
+use runner_esp32::tools::discover::DiscoverTool;
+use runner_esp32::tools::scan::ScanTool;
+use runner_esp32::tools::sniff::SniffTool;
 
 use esp_backtrace as _;
 

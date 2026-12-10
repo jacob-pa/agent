@@ -12,7 +12,7 @@ use runner::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::Value;
 
-use crate::seconds::SecondsRange;
+use crate::tools::seconds::SecondsRange;
 
 use devices::Devices;
 use dns::Name;
@@ -39,9 +39,8 @@ pub struct Datagram {
 }
 
 #[cfg_attr(test, autospy::autospy)]
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-pub trait Multicast: runner::MaybeSend + runner::MaybeSync {
+#[async_trait::async_trait(?Send)]
+pub trait Multicast {
     async fn exchange(&self, exchange: Exchange) -> anyhow::Result<Vec<Datagram>>;
 }
 
@@ -49,8 +48,7 @@ pub struct DiscoverTool {
     lan: Box<dyn Multicast>,
 }
 
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+#[async_trait::async_trait(?Send)]
 impl Tool for DiscoverTool {
     fn spec(&self) -> ToolSpec {
         discover_spec()

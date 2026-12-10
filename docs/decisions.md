@@ -96,8 +96,8 @@ journalctl already knows the journal format and enforces who may read what, so t
 **A path is allowed if, once canonicalized, it lies inside the canonicalized folder.**
 The threat is the model asking for a path outside the folder, not someone changing the folder while it reads, so a plain `canonicalize` and prefix check is enough; races with symlinks or renames made by others are out of scope. Absolute paths and `..` steps that climb above the folder are refused from the text alone, before the disk is touched, so the agent can't probe whether files outside exist. Anything that is neither a regular file nor a folder is refused before it is opened, so a FIFO or device can't hang a read. The agent only sees relative paths and errors carry no absolute path, so it is never told where the folder is.
 
-**The ESP32's network tools live in their own `no_std` crate, `lan-tools`, with the socket and radio behind traits.**
-The firmware only builds for the chip and has no tests, so the packet parsers and reports go where they can be unit tested on the host. The firmware implements just the three ports.
+**The ESP32's network tools live in the firmware's `src/tools/`, with the socket and radio behind traits, and are unit tested on the host.**
+Only the chip can build the `esp-*` dependencies, so they are declared for `cfg(target_arch = "riscv32")` alone. The tools form the crate's `no_std` library, which then builds for the host too, and the check script runs its tests with an explicit host `--target`, overriding the chip target the crate's cargo config sets. This keeps the firmware laid out like `runner-linux` without losing the tests, as Espressif's Rust book recommends; on-device tests with `embedded-test` would need a board plugged in for every check. The firmware implements just the three ports.
 
 **There is no vendor (OUI) list.**
 The full IEEE list is about 1 MB, too much flash for what it adds. The sniff tool reports raw MACs, marks randomised ones, and tells the model that any vendor it names from a prefix is a guess.
@@ -131,7 +131,7 @@ It is the same Linux runner, with nothing extra to install on the Pi. Zig suppli
 These crates are pure Rust and async, and need no ESP-IDF. esp-hal stays on 1.2 until esp-radio supports 1.3.
 
 **The firmware crate sits outside the workspace.**
-It only builds for the chip, with its own target, linker script and dependencies. Keeping it separate stops it from breaking host builds and tests.
+Its binary only builds for the chip, with its own target, linker script and dependencies. Keeping it separate stops it from breaking host builds of the workspace; the check script tests its library on the host separately.
 
 **The firmware's secrets and config are fixed at build time.**
 The device has no file system or setup UI yet. `agent.toml` is converted to JSON in `build.rs`, because the `toml` crate needs atomics the C3 lacks, and this way a broken config fails the build, not the boot. The catch is that the API key is embedded in the image.

@@ -7,7 +7,7 @@ use runner::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::{Value, json};
 
-use crate::mac::MacAddress;
+use crate::tools::mac::MacAddress;
 
 const SCAN_WIFI: &str = "scan_wifi";
 const MAX_REPORTED: usize = 20;
@@ -22,9 +22,8 @@ pub struct AccessPoint {
 }
 
 #[cfg_attr(test, autospy::autospy)]
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
-pub trait AccessPoints: runner::MaybeSend + runner::MaybeSync {
+#[async_trait::async_trait(?Send)]
+pub trait AccessPoints {
     async fn scan(&self) -> anyhow::Result<Vec<AccessPoint>>;
 }
 
@@ -32,8 +31,7 @@ pub struct ScanTool {
     radio: Box<dyn AccessPoints>,
 }
 
-#[cfg_attr(feature = "send", async_trait::async_trait)]
-#[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
+#[async_trait::async_trait(?Send)]
 impl Tool for ScanTool {
     fn spec(&self) -> ToolSpec {
         scan_spec()
