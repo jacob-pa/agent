@@ -176,7 +176,8 @@ mod tests {
 
     #[test]
     fn is_named_sniff_stations() {
-        assert_eq!(sniff_spec().name, "sniff_stations");
+        let tool = SniffTool::new(Box::new(SnifferSpy::default()));
+        assert_eq!(tool.spec().name, "sniff_stations");
         assert_eq!(
             sniff_spec().input_schema["properties"]["seconds"]["maximum"],
             60

@@ -137,3 +137,12 @@ A whole reply is held in RAM, and the C3 has about 300 KiB in total.
 
 **The end-to-end test runs the real binaries against a fake Anthropic API.**
 So the chat client and web page are tested as a user would use them, without network access or cost.
+
+**`script/check.sh` fails when unit tests cover less than 99% of lines or regions.**
+Coverage is measured with `cargo llvm-cov` on the stable toolchain, because the esp toolchain has no LLVM tools. Regions count each branch, so the gate catches untested `match` arms and error paths that line coverage misses. The bar is 99% rather than 100% because some regions can't be reached usefully: each `tracing` macro's "logging is off" branch, `?` on calls that can't fail, a binary's `main`, and the `panic!` in a test's `let ... else`.
+
+**Coverage leaves out the e2e crate and the web page's DOM bindings (`crates/web/src/main.rs`, `dom.rs`).**
+The e2e crate is test code. The DOM bindings only run inside a browser, so native unit tests can't reach them. The end-to-end test drives them in headless Firefox. The page's logic sits in `crates/web/src/chat.rs`, which is covered.
+
+**Log output is asserted in tests through a capturing logger installed once per test binary.**
+A per-test scoped `tracing` subscriber misses events when tests run in parallel, because callsite interest is cached globally. So one global subscriber (or `log` logger in `runner`) writes into a thread-local buffer, and each test reads its own thread's lines.

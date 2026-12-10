@@ -174,6 +174,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pump_skips_what_it_cannot_forward_and_carries_on() {
+        let mut to_runner = Vec::new();
+        pump(
+            ok(vec![
+                BrowserMessage::Binary(vec![1].into()),
+                browser_text("after"),
+            ]),
+            &mut to_runner,
+            browser_to_runner,
+        )
+        .await;
+        assert_eq!(to_runner, [runner_text("after")]);
+    }
+
+    #[tokio::test]
     async fn pump_stops_at_close() {
         let mut out = Vec::new();
         let source = ok(vec![

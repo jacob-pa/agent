@@ -97,6 +97,37 @@ mod tests {
         read_window(Cursor::new(text), LineWindow { offset, limit }).unwrap()
     }
 
+    struct Broken;
+
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    fn broken() -> std::io::BufReader<Broken> {
+        std::io::BufReader::new(Broken)
+    }
+
+    fn read_broken(reader: impl BufRead, offset: usize) -> anyhow::Result<String> {
+        read_window(reader, LineWindow { offset, limit: 1 })
+    }
+
+    #[test]
+    fn read_error_while_skipping_is_returned() {
+        assert!(read_broken(broken(), 3).is_err());
+    }
+
+    #[test]
+    fn read_error_while_reading_a_line_is_returned() {
+        assert!(read_broken(broken(), 1).is_err());
+    }
+
+    #[test]
+    fn read_error_after_the_last_line_is_returned() {
+        assert!(read_broken(Cursor::new(b"a\n").chain(broken()), 1).is_err());
+    }
+
     #[test]
     fn numbers_every_line() {
         assert_eq!(read(b"a\nb\n", 1, 10), "     1\ta\n     2\tb\n");

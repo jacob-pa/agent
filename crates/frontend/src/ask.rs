@@ -155,6 +155,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blank_message_is_refused_before_connecting() {
+        let error = run("ws://127.0.0.1:1/ws", " ").await.unwrap_err();
+        assert_eq!(error.to_string(), "the message is empty");
+    }
+
+    #[tokio::test]
+    async fn unreachable_runner_is_an_error() {
+        let error = run("ws://127.0.0.1:1/ws", "hi").await.unwrap_err();
+        assert!(error.to_string().starts_with("connecting to the runner"));
+    }
+
+    #[tokio::test]
+    async fn unwritable_output_is_an_error() {
+        let mut output = Output {
+            reply: crate::request::fixtures::BrokenOutput,
+            notes: Vec::new(),
+        };
+        let replies = vec![turn_started(), block_start("text"), delta("hi")];
+        let mut frames = crate::request::fixtures::frames(replies);
+        let error = ask(&mut Vec::new(), &mut frames, "hi", &mut output)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("writing the reply"));
+    }
+
+    #[tokio::test]
+    async fn read_error_mid_reply_is_an_error() {
+        let mut frames = futures_util::stream::iter([Ok(turn_started()), Err("broken")]);
+        let mut output = Output {
+            reply: Vec::new(),
+            notes: Vec::new(),
+        };
+        let error = ask(&mut Vec::new(), &mut frames, "hi", &mut output)
+            .await
+            .unwrap_err();
+        assert_eq!(format!("{error:#}"), "reading from the runner: broken");
+    }
+
+    #[test]
+    fn history_and_turn_start_add_nothing_to_the_reply() {
+        let mut reply = Reply::default();
+        let history = ServerMsg::History {
+            entries: Vec::new(),
+            busy: true,
+        };
+        let started = ServerMsg::TurnStarted { text: "hi".into() };
+        assert_eq!(reply.step(history).unwrap(), Step::Reply(String::new()));
+        assert_eq!(reply.step(started).unwrap(), Step::Reply(String::new()));
+    }
+
+    #[tokio::test]
     async fn prints_the_reply_text_without_thinking() {
         let asked = ask_with(vec![
             history(),

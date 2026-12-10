@@ -127,6 +127,24 @@ mod tests {
     }
 
     #[test]
+    fn retryable_failure_is_logged() {
+        crate::test_log::capture();
+        after_failure(&failure(529, None), 2);
+        assert!(crate::test_log::logged(
+            "WARN retryable API error 529: busy (attempt 2)"
+        ));
+    }
+
+    #[test]
+    fn transient_send_error_is_logged() {
+        crate::test_log::capture();
+        after_send_error(&SendError::Transient("reset".into()), 1);
+        assert!(crate::test_log::logged(
+            "WARN connection error: reset (attempt 1)"
+        ));
+    }
+
+    #[test]
     fn retryable_failure_honours_retry_after() {
         assert_eq!(
             after_failure(&failure(429, Some(3)), 1),

@@ -350,6 +350,127 @@ mod tests {
         assert_eq!(parse_incoming(Some(Frame::Other)), Incoming::Ignored);
     }
 
+    fn sink_failing_after(successes: usize) -> impl Sink<String, Error = &'static str> + Unpin {
+        Box::pin(futures_util::sink::unfold(
+            successes,
+            |left, _: String| async move {
+                match left {
+                    0 => Err("gone"),
+                    left => Ok(left - 1),
+                }
+            },
+        ))
+    }
+
+    async fn relay_into(
+        sink: impl Sink<String, Error = &'static str> + Unpin,
+        hub: &'static Hub,
+        connected: Connected,
+        incoming: Vec<Frame>,
+    ) -> anyhow::Result<()> {
+        let mut connection = Connection { hub, sink };
+        connection
+            .relay(connected, futures_util::stream::iter(incoming))
+            .await
+    }
+
+    #[tokio::test]
+    async fn connection_is_logged() {
+        crate::test_log::capture();
+        let (hub, _) = test_hub(vec![]);
+        serve_with(hub, vec![text(json!({"type": "nope"}))]).await;
+        let records = crate::test_log::records();
+        assert_eq!(records[0], "INFO client connected");
+        assert!(records[1].starts_with("WARN bad client message: "));
+        assert_eq!(records[2], "INFO client disconnected");
+    }
+
+    #[tokio::test]
+    async fn detach_is_logged() {
+        crate::test_log::capture();
+        let (hub, _) = test_hub(vec![]);
+        serve_with(hub, vec![text(json!({"type": "detach"}))]).await;
+        assert!(crate::test_log::logged(
+            "INFO client detached; the runner stops once the agent is idle"
+        ));
+    }
+
+    #[tokio::test]
+    async fn lagging_is_logged() {
+        crate::test_log::capture();
+        let (hub, _) = test_hub(vec![]);
+        let connected = hub.lock().await.connect_client();
+        relay_after_lagging(hub, connected).await;
+        assert!(crate::test_log::logged(
+            "WARN client fell behind; resending history"
+        ));
+    }
+
+    #[tokio::test]
+    async fn failing_sink_is_logged() {
+        crate::test_log::capture();
+        let (hub, _) = test_hub(vec![]);
+        serve(hub, sink_failing_after(0), futures_util::stream::pending()).await;
+        assert!(crate::test_log::logged(
+            "WARN client connection failed: sending to the client: \"gone\""
+        ));
+    }
+
+    #[tokio::test]
+    async fn failing_to_relay_an_event_ends_the_relay() {
+        let (hub, _) = test_hub(vec![]);
+        let connected = hub.lock().await.connect_client();
+        hub.lock().await.notice("n".into());
+        assert!(
+            relay_into(sink_failing_after(1), hub, connected, vec![])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn failing_to_report_a_refusal_ends_the_relay() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        let connected = hub.lock().await.connect_client();
+        let incoming = vec![user_message("one"), user_message("two")];
+        assert!(
+            relay_into(sink_failing_after(1), hub, connected, incoming)
+                .await
+                .is_err()
+        );
+    }
+
+    async fn lag(hub: &'static Hub) {
+        for _ in 0..=EVENT_BACKLOG {
+            hub.lock().await.notice("n".into());
+        }
+    }
+
+    #[tokio::test]
+    async fn failing_to_resend_history_ends_the_relay() {
+        let (hub, _) = test_hub(vec![]);
+        let connected = hub.lock().await.connect_client();
+        lag(hub).await;
+        assert!(
+            relay_into(sink_failing_after(1), hub, connected, vec![])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn failing_to_say_the_client_was_replaced_ends_the_relay() {
+        let (hub, _) = test_hub(vec![]);
+        let connected = hub.lock().await.connect_client();
+        let _second = hub.lock().await.connect_client();
+        assert!(
+            relay_into(sink_failing_after(1), hub, connected, vec![])
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn failing_sink_ends_the_connection() {
         let (hub, _) = test_hub(vec![]);

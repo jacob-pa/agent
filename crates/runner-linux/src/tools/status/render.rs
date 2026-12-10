@@ -219,6 +219,14 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_status_without_its_code_shows_no_exit() {
+        assert_eq!(
+            render("web", "ExecMainStatus=3"),
+            "(systemctl showed nothing for web)"
+        );
+    }
+
+    #[test]
     fn a_process_that_has_not_ended_shows_no_exit() {
         assert_eq!(
             render("web", "ExecMainCode=0\nExecMainStatus=0"),

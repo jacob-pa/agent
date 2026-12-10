@@ -24,5 +24,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 autospy = "1.6.1"
+protocol = { version = "0.1.0", path = "../protocol" }
 tempfile = "3.27.0"
+tokio-tungstenite = "0.30.0"
 tokio = { version = "1.54.1", features = ["test-util", "macros", "rt-multi-thread"] }

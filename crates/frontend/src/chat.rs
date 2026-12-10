@@ -7,68 +7,125 @@
 use std::io::{IsTerminal, Write};
 
 use anyhow::Context;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, Stream, StreamExt};
 use protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader, Lines};
 use tokio_tungstenite::tungstenite::Message;
 
-pub async fn run(runner_url: &str) -> anyhow::Result<()> {
-    let (socket, _) = tokio_tungstenite::connect_async(runner_url)
-        .await
-        .with_context(|| format!("connecting to the runner at {runner_url}"))?;
-    let (mut sink, mut frames) = socket.split();
+use crate::request::BoxedError;
 
-    let interactive = std::io::stdin().is_terminal();
-    let mut renderer = Renderer {
+pub async fn run(runner_url: &str) -> anyhow::Result<()> {
+    let (mut sink, mut frames) = crate::request::connect(runner_url).await?.split();
+    let renderer = Renderer {
         color: std::io::stdout().is_terminal(),
-        interactive,
+        interactive: std::io::stdin().is_terminal(),
         ..Renderer::default()
     };
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = std::io::stdout();
+    Chat::new(renderer)
+        .run(&mut sink, &mut frames, &mut lines, &mut out)
+        .await
+}
 
-    let mut connected = false; // History received
-    let mut turn = TurnState::Idle;
-    let mut stdin_open = true;
+#[derive(Debug, PartialEq)]
+enum Flow {
+    Continue,
+    Stop,
+}
 
-    loop {
-        tokio::select! {
-            frame = frames.next() => {
-                let text = match frame {
-                    Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(Message::Close(_))) | None => {
-                        print(&mut out, &renderer.disconnected())?;
-                        return Ok(());
-                    }
-                    Some(Ok(_)) => continue,
-                    Some(Err(error)) => return Err(error).context("reading from the runner"),
-                };
-                let msg: ServerMsg = serde_json::from_str(&text).context("bad message from runner")?;
-                connected |= matches!(msg, ServerMsg::History { .. });
-                turn = turn.after(&msg);
-                print(&mut out, &renderer.render(&msg))?;
-                if !stdin_open && !turn.is_busy() {
-                    return Ok(());
+struct Chat {
+    renderer: Renderer,
+    has_history: bool,
+    turn: TurnState,
+    stdin_open: bool,
+}
+
+impl Chat {
+    fn new(renderer: Renderer) -> Self {
+        Self {
+            renderer,
+            has_history: false,
+            turn: TurnState::Idle,
+            stdin_open: true,
+        }
+    }
+
+    async fn run<S, F, E, R>(
+        mut self,
+        sink: &mut S,
+        frames: &mut F,
+        lines: &mut Lines<R>,
+        out: &mut impl Write,
+    ) -> anyhow::Result<()>
+    where
+        S: Sink<Message> + Unpin,
+        S::Error: Into<BoxedError>,
+        F: Stream<Item = Result<Message, E>> + Unpin,
+        E: Into<BoxedError>,
+        R: AsyncBufRead + Unpin,
+    {
+        loop {
+            let flow = tokio::select! {
+                biased;
+                message = crate::request::next_message(frames) => self.on_message(message?, out)?,
+                line = lines.next_line(), if self.reads_input() => {
+                    self.on_line(line.context("reading stdin")?, sink, out).await?
                 }
+            };
+            if flow == Flow::Stop {
+                return Ok(());
             }
-            // Piped input is only read between turns, so lines queue up in the pipe.
-            line = lines.next_line(), if connected && stdin_open && (interactive || !turn.is_busy()) => {
-                match line.context("reading stdin")? {
-                    None => {
-                        stdin_open = false;
-                        if !turn.is_busy() {
-                            return Ok(());
-                        }
-                    }
-                    Some(line) if line.trim().is_empty() => {}
-                    Some(_) if turn.is_busy() => print(&mut out, &renderer.busy())?,
-                    Some(text) => {
-                        let msg = serde_json::to_string(&ClientMsg::UserMessage { text })?;
-                        sink.send(Message::text(msg)).await.context("sending to the runner")?;
-                        turn = TurnState::Requested;
-                    }
-                }
+        }
+    }
+
+    // Piped input is only read between turns, so lines queue up in the pipe.
+    fn reads_input(&self) -> bool {
+        self.has_history && self.stdin_open && (self.renderer.interactive || !self.turn.is_busy())
+    }
+
+    fn on_message(
+        &mut self,
+        message: Option<ServerMsg>,
+        out: &mut impl Write,
+    ) -> anyhow::Result<Flow> {
+        let Some(message) = message else {
+            print(out, &self.renderer.disconnected())?;
+            return Ok(Flow::Stop);
+        };
+        self.has_history |= matches!(message, ServerMsg::History { .. });
+        self.turn = self.turn.after(&message);
+        print(out, &self.renderer.render(&message))?;
+        Ok(self.flow())
+    }
+
+    async fn on_line<S>(
+        &mut self,
+        line: Option<String>,
+        sink: &mut S,
+        out: &mut impl Write,
+    ) -> anyhow::Result<Flow>
+    where
+        S: Sink<Message> + Unpin,
+        S::Error: Into<BoxedError>,
+    {
+        match line {
+            None => self.stdin_open = false,
+            Some(line) if line.trim().is_empty() => {}
+            Some(_) if self.turn.is_busy() => print(out, &self.renderer.busy())?,
+            Some(text) => {
+                crate::request::send(sink, &ClientMsg::UserMessage { text }).await?;
+                self.turn = TurnState::Requested;
             }
+        }
+        Ok(self.flow())
+    }
+
+    fn flow(&self) -> Flow {
+        if self.stdin_open || self.turn.is_busy() {
+            Flow::Continue
+        } else {
+            Flow::Stop
         }
     }
 }
@@ -251,6 +308,262 @@ fn joined_text(entry: &Entry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::fake_runner::{FakeRunner, Script, echo, idle_history};
+    use crate::request::fixtures::{frames, history};
+
+    async fn chat_through(runner: &FakeRunner, renderer: Renderer, input: &'static [u8]) -> String {
+        let (mut sink, mut runner_frames) =
+            crate::request::connect(&runner.url).await.unwrap().split();
+        let mut out = Vec::new();
+        Chat::new(renderer)
+            .run(
+                &mut sink,
+                &mut runner_frames,
+                &mut BufReader::new(input).lines(),
+                &mut out,
+            )
+            .await
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn user_message(text: &str) -> ClientMsg {
+        ClientMsg::UserMessage { text: text.into() }
+    }
+
+    fn connected_chat(renderer: Renderer) -> Chat {
+        let mut chat = Chat::new(renderer);
+        chat.on_message(Some(idle_message()), &mut Vec::new())
+            .unwrap();
+        chat
+    }
+
+    fn idle_message() -> ServerMsg {
+        ServerMsg::History {
+            entries: Vec::new(),
+            busy: false,
+        }
+    }
+
+    fn piped() -> Renderer {
+        Renderer::default()
+    }
+
+    async fn line_into(chat: &mut Chat, line: Option<&str>) -> (Flow, Vec<Message>, String) {
+        let mut sent = Vec::new();
+        let mut out = Vec::new();
+        let flow = chat
+            .on_line(line.map(str::to_owned), &mut sent, &mut out)
+            .await
+            .unwrap();
+        (flow, sent, String::from_utf8(out).unwrap())
+    }
+
+    #[tokio::test]
+    async fn piped_lines_are_sent_one_turn_at_a_time_until_input_ends() {
+        let runner = FakeRunner::start(vec![idle_history()], Script::Answer(echo)).await;
+        let output = chat_through(&runner, piped(), b"hello\n\nagain\n").await;
+        assert_eq!(
+            runner.received().await,
+            [user_message("hello"), user_message("again")]
+        );
+        assert_eq!(
+            output,
+            "> hello\n\necho: hello\n\n> again\n\necho: again\n\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_hanging_up_ends_the_chat_with_a_note() {
+        let runner = FakeRunner::start(vec![idle_history()], Script::HangUp).await;
+        let (_typing, never_ending_input) = tokio::io::duplex(1);
+        let (mut sink, mut runner_frames) =
+            crate::request::connect(&runner.url).await.unwrap().split();
+        let mut out = Vec::new();
+        Chat::new(piped())
+            .run(
+                &mut sink,
+                &mut runner_frames,
+                &mut BufReader::new(never_ending_input).lines(),
+                &mut out,
+            )
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .ends_with("[Disconnected from the runner.]\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_connects_to_the_runner_and_stops_when_it_hangs_up() {
+        let runner = FakeRunner::start(Vec::new(), Script::HangUp).await;
+        run(&runner.url).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unreachable_runner_is_an_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        drop(listener);
+        let error = run(&url).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("connecting to the runner at ws://127.0.0.1:")
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_message_from_the_runner_is_an_error() {
+        let (_typing, input) = tokio::io::duplex(1);
+        let result = Chat::new(piped())
+            .run(
+                &mut Vec::new(),
+                &mut frames(vec![history(), Message::text("nope")]),
+                &mut BufReader::new(input).lines(),
+                &mut Vec::new(),
+            )
+            .await;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "bad message from the runner"
+        );
+    }
+
+    #[test]
+    fn input_waits_for_the_history() {
+        assert!(!Chat::new(piped()).reads_input());
+        assert!(connected_chat(piped()).reads_input());
+    }
+
+    #[test]
+    fn piped_input_waits_for_the_turn_but_typed_input_does_not() {
+        let mut piped_chat = connected_chat(piped());
+        let mut typed_chat = connected_chat(plain());
+        piped_chat.turn = TurnState::Running;
+        typed_chat.turn = TurnState::Running;
+        assert!(!piped_chat.reads_input());
+        assert!(typed_chat.reads_input());
+    }
+
+    #[tokio::test]
+    async fn ended_input_is_not_read_again() {
+        let mut chat = connected_chat(plain());
+        line_into(&mut chat, None).await;
+        assert!(!chat.reads_input());
+    }
+
+    #[tokio::test]
+    async fn ended_input_stops_an_idle_chat() {
+        let (flow, sent, _) = line_into(&mut connected_chat(piped()), None).await;
+        assert_eq!(flow, Flow::Stop);
+        assert!(sent.is_empty());
+    }
+
+    #[tokio::test]
+    async fn ended_input_waits_for_the_running_turn_to_finish() {
+        let mut chat = connected_chat(piped());
+        chat.turn = TurnState::Running;
+        let (flow, _, _) = line_into(&mut chat, None).await;
+        assert_eq!(flow, Flow::Continue);
+        let done = ServerMsg::TurnDone { stop_reason: None };
+        assert_eq!(
+            chat.on_message(Some(done), &mut Vec::new()).unwrap(),
+            Flow::Stop
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_line_is_not_sent() {
+        let (flow, sent, out) = line_into(&mut connected_chat(plain()), Some("  ")).await;
+        assert_eq!(flow, Flow::Continue);
+        assert!(sent.is_empty());
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn line_typed_while_busy_is_refused_with_a_note() {
+        let mut chat = connected_chat(plain());
+        chat.turn = TurnState::Running;
+        let (_, sent, out) = line_into(&mut chat, Some("more")).await;
+        assert!(sent.is_empty());
+        assert_eq!(
+            out,
+            "\n[The agent is still working; that line was not sent.]\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn line_is_sent_and_awaits_the_reply() {
+        let mut chat = connected_chat(plain());
+        let (flow, sent, _) = line_into(&mut chat, Some("hi")).await;
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(
+            sent,
+            [crate::request::fixtures::client(&user_message("hi"))]
+        );
+        assert_eq!(chat.turn, TurnState::Requested);
+    }
+
+    #[test]
+    fn unwritable_output_at_disconnect_is_an_error() {
+        let mut out = crate::request::fixtures::BrokenOutput;
+        assert!(Chat::new(plain()).on_message(None, &mut out).is_err());
+    }
+
+    #[test]
+    fn unwritable_output_is_an_error() {
+        let mut out = crate::request::fixtures::BrokenOutput;
+        assert!(
+            Chat::new(plain())
+                .on_message(Some(idle_message()), &mut out)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn closed_runner_connection_is_a_send_error() {
+        let mut chat = connected_chat(plain());
+        let mut sink = crate::request::fixtures::closed_sink();
+        let sent = chat
+            .on_line(Some("hi".into()), &mut sink, &mut Vec::new())
+            .await;
+        assert!(sent.is_err());
+        assert_eq!(chat.turn, TurnState::Idle);
+    }
+
+    #[test]
+    fn busy_history_ending_with_an_empty_reply_opens_no_block() {
+        let entries = vec![
+            Entry {
+                role: Role::User,
+                blocks: vec![Block::text("hi")],
+            },
+            Entry {
+                role: Role::Assistant,
+                blocks: Vec::new(),
+            },
+        ];
+        let output = plain().render(&ServerMsg::History {
+            entries,
+            busy: true,
+        });
+        assert_eq!(output, "> hi\n");
+    }
+
+    #[test]
+    fn end_of_the_runner_stream_stops_with_a_note() {
+        let mut out = Vec::new();
+        let flow = Chat::new(plain()).on_message(None, &mut out).unwrap();
+        assert_eq!(flow, Flow::Stop);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\n[Disconnected from the runner.]\n"
+        );
+    }
 
     fn plain() -> Renderer {
         Renderer {

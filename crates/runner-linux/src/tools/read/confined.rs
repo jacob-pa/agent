@@ -121,6 +121,29 @@ mod tests {
         }
     }
 
+    fn forbid(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    #[test]
+    fn unreadable_file_is_permission_denied() {
+        let fixture = fixture();
+        forbid(&fixture.root.path().join("top.txt"));
+        assert_eq!(fixture.error("top.txt"), "permission denied");
+    }
+
+    #[test]
+    fn unreadable_folder_is_permission_denied() {
+        let fixture = fixture();
+        let sub = fixture.root.path().join("sub");
+        forbid(&sub);
+        let error = fixture.error("sub");
+        std::fs::set_permissions(&sub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        assert!(error.contains("Permission denied"), "{error}");
+    }
+
     #[test]
     fn reads_a_file() {
         assert_eq!(fixture().read("top.txt").unwrap(), "     1\ttop\n");

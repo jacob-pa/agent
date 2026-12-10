@@ -490,6 +490,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn model_error_is_logged() {
+        crate::test_log::capture();
+        let harness = harness().await;
+        harness
+            .model
+            .stream
+            .returns
+            .set([Err(anyhow::anyhow!("overloaded"))]);
+        harness.agent.run_turn().await;
+        assert!(crate::test_log::logged("ERROR overloaded"));
+    }
+
+    #[tokio::test]
     async fn model_error_is_reported() {
         let mut harness = harness().await;
         harness

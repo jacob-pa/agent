@@ -121,6 +121,12 @@ mod tests {
     }
 
     #[test]
+    fn process_environment_reads_the_real_variables() {
+        assert_eq!(ProcessEnvironment.var("PATH"), std::env::var("PATH").ok());
+        assert_eq!(ProcessEnvironment.var("RUNNER_TEST_UNSET_VARIABLE"), None);
+    }
+
+    #[test]
     fn api_key_wins_over_token() {
         let auth = detected(
             &KEY_OR_TOKEN,

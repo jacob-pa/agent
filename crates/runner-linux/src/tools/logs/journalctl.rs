@@ -176,6 +176,11 @@ mod tests {
     }
 
     #[test]
+    fn no_stderr_means_no_errors() {
+        assert_eq!(collect_errors(None).join().unwrap(), "");
+    }
+
+    #[test]
     fn no_output_says_so() {
         let output = fake("true").read(request("web", LogEnd::End, 5)).unwrap();
         assert_eq!(output, "(no log entries for web that this runner can see)");

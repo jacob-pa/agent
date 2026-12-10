@@ -120,6 +120,38 @@ mod tests {
         format!("http://{address}/")
     }
 
+    async fn server_recording_the_request() -> (String, tokio::task::JoinHandle<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let length = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&request[..length]).into_owned()
+        });
+        (format!("http://{address}/"), recorded)
+    }
+
+    #[tokio::test]
+    async fn request_headers_are_sent() {
+        let (url, recorded) = server_recording_the_request().await;
+        let request = HttpRequest {
+            url,
+            headers: vec![("x-api-key".into(), "secret".into())],
+            body: Value::Null,
+        };
+        ReqwestHttp::new()
+            .unwrap()
+            .post(&request, &mut Collect::default())
+            .await
+            .unwrap();
+        assert!(recorded.await.unwrap().contains("x-api-key: secret\r\n"));
+    }
+
     #[tokio::test]
     async fn successful_body_is_delivered_to_the_sink() {
         let url = server_replying("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello").await;

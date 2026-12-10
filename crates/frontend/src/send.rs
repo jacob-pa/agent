@@ -61,6 +61,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blank_message_is_refused_before_connecting() {
+        let error = run("ws://127.0.0.1:1/ws", "").await.unwrap_err();
+        assert_eq!(error.to_string(), "the message is empty");
+    }
+
+    #[tokio::test]
+    async fn unreachable_runner_is_an_error() {
+        let error = run("ws://127.0.0.1:1/ws", "hi").await.unwrap_err();
+        assert!(error.to_string().starts_with("connecting to the runner"));
+    }
+
+    #[tokio::test]
+    async fn closed_connection_after_acceptance_is_an_error() {
+        let mut sink = crate::request::fixtures::closed_sink();
+        let result = send_and_detach(&mut sink, &mut frames(vec![turn_started()]), "hi").await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
     async fn refusal_is_reported_and_does_not_detach() {
         let busy = server(json!({"type": "error", "message": "busy"}));
         let (result, sent) = sent_after(vec![history(), busy]).await;

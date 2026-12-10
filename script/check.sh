@@ -6,6 +6,9 @@ WASM_TARGET=wasm32-unknown-unknown
 PI_ZERO_2_W_TARGET=aarch64-unknown-linux-musl
 ESP32_FIRMWARE=crates/runner-esp32
 ESP32_CRATES=(-p protocol -p runner -p lan-tools)
+MIN_COVERAGE=99
+# The e2e crate is test code, and the web page's DOM bindings run only in a browser.
+COVERAGE_IGNORED='crates/e2e/|crates/web/src/(main|dom)\.rs'
 
 main() {
     cd "$(dirname "$0")/.."
@@ -13,7 +16,8 @@ main() {
     lint_native
     lint_wasm
     lint_esp32
-    run_tests
+    run_unit_tests_with_coverage
+    run_end_to_end_tests
     build_native
     build_wasm
     build_esp32
@@ -50,9 +54,18 @@ lint_esp32() {
     (cd "$ESP32_FIRMWARE" && cargo clippy --release -- -D warnings)
 }
 
-run_tests() {
-    step "Running all tests"
-    cargo test --workspace
+# The esp toolchain has no LLVM tools, so coverage is measured with stable.
+run_unit_tests_with_coverage() {
+    step "Running the unit tests and checking coverage is at least $MIN_COVERAGE%"
+    cargo +stable llvm-cov --workspace --exclude e2e \
+        --ignore-filename-regex "$COVERAGE_IGNORED" \
+        --fail-under-lines "$MIN_COVERAGE" --fail-under-regions "$MIN_COVERAGE" \
+        --show-missing-lines
+}
+
+run_end_to_end_tests() {
+    step "Running the end-to-end tests"
+    cargo test -p e2e
 }
 
 build_native() {

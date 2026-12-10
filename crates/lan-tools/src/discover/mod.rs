@@ -180,7 +180,8 @@ mod tests {
 
     #[test]
     fn is_named_discover_devices() {
-        assert_eq!(discover_spec().name, "discover_devices");
+        let tool = DiscoverTool::new(Box::new(MulticastSpy::default()));
+        assert_eq!(tool.spec().name, "discover_devices");
         assert_eq!(
             discover_spec().input_schema["properties"]["seconds"]["maximum"],
             10
@@ -279,6 +280,13 @@ mod tests {
             "seconds must be a whole number from 1 to 10"
         );
         assert!(lan.exchange.arguments.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn network_errors_in_the_upnp_round_are_returned() {
+        let lan = lan(vec![Ok(Vec::new()), Err(anyhow!("no route"))]);
+        let error = run(&lan, json!({})).await.unwrap_err();
+        assert_eq!(error.to_string(), "no route");
     }
 
     #[tokio::test]

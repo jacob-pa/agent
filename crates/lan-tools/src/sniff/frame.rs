@@ -164,6 +164,12 @@ pub mod tests {
     }
 
     #[test]
+    fn a_beacon_with_no_ssid_element_has_no_ssid() {
+        let frame = beacon(AP, &[1, 2, 0x82, 0x84, 3, 1, 6]);
+        assert_eq!(sighting_of(&frame).ssid, None);
+    }
+
+    #[test]
     fn a_truncated_ssid_element_is_none() {
         let frame = beacon(AP, &[0, 9, b'H', b'o']);
         assert_eq!(sighting_of(&frame).ssid, None);

@@ -145,6 +145,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropping_a_partial_line_is_logged() {
+        let logs = crate::log_capture::Logs::capture();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("s.jsonl"), "one\ntw").unwrap();
+        store_in(&dir).load().await.unwrap();
+        assert!(
+            logs.text()
+                .contains("dropping a partly written session record")
+        );
+    }
+
+    #[tokio::test]
+    async fn partial_line_in_a_read_only_file_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        std::fs::write(&path, "one\ntw").unwrap();
+        let mut read_only = std::fs::metadata(&path).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        assert!(store_in(&dir).load().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn full_disk_is_reported() {
+        let mut store = FileStore::new(Path::new("/dev/full"));
+        let error = store.append(b"x").await.unwrap_err();
+        assert_eq!(error.to_string(), "writing /dev/full");
+    }
+
+    #[tokio::test]
     async fn record_with_newline_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         assert!(store_in(&dir).append(b"a\nb").await.is_err());

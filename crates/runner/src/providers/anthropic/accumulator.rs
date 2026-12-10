@@ -83,16 +83,16 @@ impl Accumulator {
         let block = event["content_block"].clone();
         ensure!(block.is_object(), "content block {index} is not an object");
         let stream_event = block_start_event(&block);
-        *self.slot(index)? = block;
+        *self.slot(index) = block;
         Ok(stream_event)
     }
 
-    fn slot(&mut self, index: usize) -> anyhow::Result<&mut Value> {
+    fn slot(&mut self, index: usize) -> &mut Value {
         if self.blocks.len() <= index {
             self.blocks.resize(index + 1, Value::Null);
             self.partial_json.resize(index + 1, String::new());
         }
-        self.blocks.get_mut(index).context("block slot")
+        &mut self.blocks[index]
     }
 
     fn apply_delta(&mut self, event: &Value) -> anyhow::Result<Option<StreamEvent>> {
@@ -411,6 +411,95 @@ mod tests {
     #[test]
     fn stop_for_unknown_block_is_an_error() {
         assert!(Accumulator::default().handle(&stop(3)).is_err());
+    }
+
+    #[test]
+    fn delta_and_stop_without_an_index_are_errors() {
+        let mut accumulator = Accumulator::default();
+        let delta = json!({"type": "content_block_delta", "delta": {"type": "text_delta"}});
+        assert!(accumulator.handle(&delta).is_err());
+        assert!(
+            accumulator
+                .handle(&json!({"type": "content_block_stop"}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tool_input_for_a_gap_in_the_block_indexes_is_an_error() {
+        let mut accumulator = Accumulator::default();
+        feed(&mut accumulator, &[start(1, json!({"type": "tool_use"}))]);
+        let input = delta(0, json!({"type": "input_json_delta", "partial_json": "{}"}));
+        accumulator.handle(&input).unwrap();
+        let error = accumulator.handle(&stop(0)).unwrap_err();
+        assert_eq!(error.to_string(), "stop for unknown block");
+    }
+
+    #[test]
+    fn blocks_may_start_out_of_order() {
+        let response = finished(&[
+            start(1, json!({"type": "text", "text": "second"})),
+            start(0, json!({"type": "text", "text": "first"})),
+            message_stop(),
+        ]);
+        assert_eq!(
+            response.blocks,
+            [
+                json!({"type": "text", "text": "first"}),
+                json!({"type": "text", "text": "second"})
+            ]
+        );
+    }
+
+    #[test]
+    fn block_without_a_type_emits_nothing() {
+        assert!(feed(&mut Accumulator::default(), &[start(0, json!({}))]).is_empty());
+    }
+
+    #[test]
+    fn thinking_field_that_is_not_a_string_is_an_error() {
+        let mut accumulator = Accumulator::default();
+        feed(
+            &mut accumulator,
+            &[start(0, json!({"type": "thinking", "thinking": 1}))],
+        );
+        let more = delta(0, json!({"type": "thinking_delta", "thinking": "a"}));
+        assert!(accumulator.handle(&more).is_err());
+    }
+
+    #[test]
+    fn tool_input_for_an_unknown_block_is_an_error() {
+        let input = delta(3, json!({"type": "input_json_delta", "partial_json": "{}"}));
+        let error = Accumulator::default().handle(&input).unwrap_err();
+        assert_eq!(error.to_string(), "delta for unknown block");
+    }
+
+    #[test]
+    fn details_without_a_stop_reason_are_recorded() {
+        let response = finished(&[
+            json!({"type": "message_delta", "delta": {"stop_details": {"category": "c"}}}),
+            message_stop(),
+        ]);
+        assert_eq!(response.stop_reason, None);
+        assert_eq!(response.stop_details, Some(json!({"category": "c"})));
+    }
+
+    #[test]
+    fn stop_reason_without_details_records_no_details() {
+        let response = finished(&[
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+            message_stop(),
+        ]);
+        assert_eq!(response.stop_reason.as_deref(), Some("end_turn"));
+        assert_eq!(response.stop_details, None);
+    }
+
+    #[test]
+    fn decoding_reports_a_stream_error() {
+        let error = Accumulator::default()
+            .decode(r#"{"type": "error", "error": {"message": "overloaded"}}"#)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "stream error: overloaded");
     }
 
     #[test]

@@ -248,6 +248,13 @@ mod tests {
     }
 
     #[test]
+    fn tool_results_alone_send_no_user_message() {
+        let messages = sent(&[Message::user(vec![result("call_1", false)])]);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "tool");
+    }
+
+    #[test]
     fn tool_results_become_tool_messages_before_user_text() {
         let message = Message::user(vec![
             Content::text("also"),

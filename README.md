@@ -56,7 +56,7 @@ In `frontend chat`, a line entered while the agent is working is not sent. Piped
 
 ## Testing
 
-`script/install-dev-deps.sh` installs the toolchain, targets and tools the build needs. `script/check.sh` runs formatting, lints and all tests, then builds every binary, including the wasm page and the ESP32 cross compile.
+`script/install-dev-deps.sh` installs the toolchain, targets and tools the build needs. `script/check.sh` runs formatting, lints and all tests, then builds every binary, including the wasm page and the ESP32 cross compile. It runs the unit tests under `cargo llvm-cov` and fails if they cover less than 99% of lines or regions; the uncovered lines are listed in its output.
 
 `cargo test` also runs `crates/e2e/tests/end_to_end.rs`. That test builds the real `runner` and `frontend` binaries and the wasm page, and points them at a fake Anthropic API (`crates/e2e/src/fake_anthropic.rs`). A scripted human then chats through `frontend chat` and through the page in headless Firefox, and the test checks what each interface renders. It needs `trunk` and `firefox` on the `PATH`.
 

@@ -348,6 +348,42 @@ pub mod tests {
     }
 
     #[test]
+    fn every_truncation_of_a_response_is_an_error() {
+        let mut packet = vec![0, 0, 0x84, 0, 0, 1, 0, 3, 0, 0, 0, 0];
+        packet.extend(encoded(&["q"]));
+        packet.extend_from_slice(&[0, 1, 0, 1]);
+        let answers = Response::new()
+            .a(&["a"], [1, 1, 1, 1])
+            .ptr(&["p"], &["target"])
+            .srv(&["s"], &["host"])
+            .build();
+        packet.extend_from_slice(&answers[HEADER_BYTES..]);
+        assert_eq!(records(&packet).unwrap().len(), 3);
+        for length in 0..packet.len() {
+            assert!(records(&packet[..length]).is_err(), "length {length}");
+        }
+    }
+
+    #[test]
+    fn name_cut_off_inside_a_pointer_is_an_error() {
+        let mut packet = Response::new().build();
+        packet[7] = 1;
+        packet.push(0xc0);
+        assert!(records(&packet).is_err());
+    }
+
+    #[test]
+    fn ptr_and_srv_targets_must_be_readable() {
+        let bad_name = [5, b'a'];
+        let ptr = Response::new().record(&["p"], TYPE_PTR, &bad_name).build();
+        let mut srv_rdata = vec![0, 0, 0, 0, 0x1f, 0x49];
+        srv_rdata.extend_from_slice(&bad_name);
+        let srv = Response::new().record(&["s"], TYPE_SRV, &srv_rdata).build();
+        assert!(records(&ptr).is_err());
+        assert!(records(&srv).is_err());
+    }
+
+    #[test]
     fn skips_questions_and_reads_authority_and_additional_records() {
         let mut packet = vec![0, 0, 0x84, 0, 0, 1, 0, 0, 0, 1, 0, 1];
         packet.extend(encoded(&["q"]));

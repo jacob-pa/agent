@@ -115,6 +115,24 @@ pub mod fixtures {
         Message::text(serde_json::to_string(message).unwrap())
     }
 
+    pub struct BrokenOutput;
+
+    impl std::io::Write for BrokenOutput {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    pub fn closed_sink() -> impl futures_util::Sink<Message, Error = &'static str> + Unpin {
+        Box::pin(futures_util::sink::unfold((), |_, _: Message| async {
+            Err::<(), _>("closed")
+        }))
+    }
+
     pub fn frames(messages: Vec<Message>) -> Frames {
         futures_util::stream::iter(messages.into_iter().map(Ok).collect::<Vec<_>>())
     }
@@ -178,6 +196,28 @@ mod tests {
                 .to_string()
                 .contains("closed the connection")
         );
+    }
+
+    #[tokio::test]
+    async fn closed_runner_connection_is_a_send_error() {
+        let result = send_and_wait_until_accepted(
+            &mut super::fixtures::closed_sink(),
+            &mut frames(vec![turn_started()]),
+            "hi",
+        )
+        .await;
+        assert_eq!(
+            format!("{:#}", result.unwrap_err()),
+            "sending to the runner: closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn refusal_after_other_messages_is_still_seen() {
+        let notice = server(json!({"type": "notice", "text": "x"}));
+        let refused = server(json!({"type": "error", "message": "no"}));
+        let (result, _) = accepted_after(vec![notice, refused]).await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]

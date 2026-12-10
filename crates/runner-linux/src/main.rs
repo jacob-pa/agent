@@ -1,9 +1,11 @@
 mod config;
+#[cfg(test)]
+mod log_capture;
 mod platform;
 mod tools;
 mod websocket;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::anyhow;
@@ -17,10 +19,11 @@ use runner::hub::{EVENT_BACKLOG, Events, Hub};
 use runner::session::Session;
 use runner::tools::{Tool, Toolbox};
 use runner::transport::Transport;
+use tokio::net::TcpListener;
 use tokio::task::JoinError;
 
 use config::{Config, RunnerConfig};
-use platform::credentials::{Auth, ProcessEnvironment};
+use platform::credentials::{Auth, Environment, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
@@ -29,24 +32,15 @@ use tools::{ConfinedFolder, Journalctl, ReadTool, ServiceLogsTool, ServiceStatus
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing()?;
-    let config = Config::load(&config_path())?;
-    let auth = Auth::detect(
-        &config.agent.provider.profile().credentials,
-        &ProcessEnvironment,
-    )?;
-    tracing::info!(
-        provider = ?config.agent.provider,
-        model = %config.agent.model,
-        auth = auth.describe(),
-        "starting runner"
-    );
-    let events = leak(Events::new(EVENT_BACKLOG));
-    let hub = leak(Hub::new(load_session(&config).await?, events));
-    let agent = build_agent(hub, auth, &config)?;
-    tokio::select! {
-        served = serve(hub, &config.runner.listen) => served,
-        stopped = tokio::spawn(async move { agent.run().await }) => agent_stopped(stopped),
-    }
+    run(&config_path(std::env::args()), &ProcessEnvironment).await
+}
+
+async fn run(config_path: &Path, env: &impl Environment) -> anyhow::Result<()> {
+    let config = Config::load(config_path)?;
+    let auth = Auth::detect(&config.agent.provider.profile().credentials, env)?;
+    log_start(&config, &auth);
+    let listener = tokio::net::TcpListener::bind(&config.runner.listen).await?;
+    run_until_detached(&config, auth, listener).await
 }
 
 fn init_tracing() -> anyhow::Result<()> {
@@ -58,11 +52,33 @@ fn init_tracing() -> anyhow::Result<()> {
         .map_err(|error| anyhow!("starting logging: {error}"))
 }
 
-fn config_path() -> PathBuf {
-    std::env::args()
-        .nth(1)
+fn config_path(mut args: impl Iterator<Item = String>) -> PathBuf {
+    args.nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| "package/agent.toml".into())
+}
+
+fn log_start(config: &Config, auth: &Auth) {
+    tracing::info!(
+        provider = ?config.agent.provider,
+        model = %config.agent.model,
+        auth = auth.describe(),
+        "starting runner"
+    );
+}
+
+async fn run_until_detached(
+    config: &Config,
+    auth: Auth,
+    listener: TcpListener,
+) -> anyhow::Result<()> {
+    let events = leak(Events::new(EVENT_BACKLOG));
+    let hub = leak(Hub::new(load_session(config).await?, events));
+    let agent = build_agent(hub, auth, config)?;
+    tokio::select! {
+        served = serve(hub, listener) => served,
+        stopped = tokio::spawn(async move { agent.run().await }) => agent_stopped(stopped),
+    }
 }
 
 // The hub lives as long as the process, as it will on embedded targets, so it is never freed.
@@ -133,10 +149,9 @@ fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn serve(hub: &'static Hub, listen: &str) -> anyhow::Result<()> {
+async fn serve(hub: &'static Hub, listener: TcpListener) -> anyhow::Result<()> {
     let router = Router::new().route("/ws", get(ws_handler)).with_state(hub);
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    tracing::info!("runner listening on ws://{listen}/ws");
+    tracing::info!("runner listening on ws://{}/ws", listener.local_addr()?);
     axum::serve(listener, router).await?;
     Ok(())
 }
@@ -148,6 +163,217 @@ async fn ws_handler(ws: WebSocketUpgrade, State(hub): State<&'static Hub>) -> im
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use futures_util::{SinkExt, StreamExt};
+    use platform::credentials::EnvironmentSpy;
+
+    use crate::log_capture::Logs;
+    use protocol::{ClientMsg, ServerMsg};
+    use tokio_tungstenite::tungstenite::Message;
+
+    const CONFIG: &str = r#"
+        [agent]
+        model = "m"
+        max_tokens = 10
+        thinking_display = "omitted"
+        system_prompt = "s"
+
+        [runner]
+        listen = "LISTEN"
+        session_file = "SESSION"
+    "#;
+
+    fn api_key_env() -> EnvironmentSpy {
+        let env = EnvironmentSpy::default();
+        env.var
+            .returns
+            .set_fn(|name| (name == "ANTHROPIC_API_KEY").then(|| "key".to_owned()));
+        env
+    }
+
+    fn empty_env() -> EnvironmentSpy {
+        let env = EnvironmentSpy::default();
+        env.var.returns.set_fn(|_| None);
+        env
+    }
+
+    fn write_config(folder: &Path, listen: &str) -> PathBuf {
+        let session = folder.join("session.jsonl");
+        let text = CONFIG
+            .replace("LISTEN", listen)
+            .replace("SESSION", &session.display().to_string());
+        let path = folder.join("agent.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn config_in(folder: &Path) -> Config {
+        Config::load(&write_config(folder, "unused")).unwrap()
+    }
+
+    fn runner_config(
+        read_folder: Option<PathBuf>,
+        service_logs: bool,
+        service_status: bool,
+    ) -> RunnerConfig {
+        RunnerConfig {
+            listen: "unused".into(),
+            session_file: "unused".into(),
+            read_folder,
+            service_logs,
+            service_status,
+        }
+    }
+
+    fn tool_names(runner: &RunnerConfig) -> Vec<String> {
+        build_tools(runner)
+            .unwrap()
+            .definitions()
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect()
+    }
+
+    fn auth() -> Auth {
+        Auth::detect(
+            &runner::providers::anthropic::PROFILE.credentials,
+            &api_key_env(),
+        )
+        .unwrap()
+    }
+
+    async fn next_server_message(
+        client: &mut (
+                 impl futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+                 + Unpin
+             ),
+    ) -> ServerMsg {
+        let Some(Ok(Message::Text(text))) = client.next().await else {
+            panic!("the client got no message");
+        };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn config_path_is_the_first_argument() {
+        let args = ["runner", "my.toml"].map(String::from).into_iter();
+        assert_eq!(config_path(args), PathBuf::from("my.toml"));
+    }
+
+    #[test]
+    fn config_path_defaults_to_the_package_config() {
+        let args = ["runner"].map(String::from).into_iter();
+        assert_eq!(config_path(args), PathBuf::from("package/agent.toml"));
+    }
+
+    #[tokio::test]
+    async fn missing_config_is_an_error() {
+        let error = run(Path::new("/no/such.toml"), &api_key_env())
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("reading config /no/such.toml")
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_credentials_are_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = write_config(folder.path(), "127.0.0.1:0");
+        let error = run(&path, &empty_env()).await.unwrap_err();
+        assert!(error.to_string().contains("ANTHROPIC_API_KEY"));
+    }
+
+    #[tokio::test]
+    async fn bad_listen_address_is_an_error_after_logging_the_start() {
+        let logs = Logs::capture();
+        let folder = tempfile::tempdir().unwrap();
+        let path = write_config(folder.path(), "not an address");
+        assert!(run(&path, &api_key_env()).await.is_err());
+        assert!(
+            logs.text()
+                .contains(r#"starting runner provider=Anthropic model=m auth="ANTHROPIC_API_KEY""#)
+        );
+    }
+
+    #[tokio::test]
+    async fn runner_serves_the_session_and_stops_once_the_client_detaches() {
+        let logs = Logs::capture();
+        let folder = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let config = config_in(folder.path());
+        let running =
+            tokio::spawn(async move { run_until_detached(&config, auth(), listener).await });
+        let (mut client, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        assert_eq!(
+            next_server_message(&mut client).await,
+            ServerMsg::History {
+                entries: Vec::new(),
+                busy: false
+            }
+        );
+        let detach = serde_json::to_string(&ClientMsg::Detach).unwrap();
+        client.send(Message::text(detach)).await.unwrap();
+        running.await.unwrap().unwrap();
+        let logs = logs.text();
+        assert!(logs.contains("session loaded messages=0"));
+        assert!(logs.contains("runner listening on ws://127.0.0.1:"));
+        assert!(logs.contains("the client detached and the agent is done; stopping"));
+    }
+
+    #[tokio::test]
+    async fn bad_tool_config_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = config_in(folder.path());
+        config.runner.read_folder = Some("/no/such/folder".into());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert!(run_until_detached(&config, auth(), listener).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn unreadable_session_is_an_error() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = config_in(folder.path());
+        config.runner.session_file = folder.path().to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        assert!(run_until_detached(&config, auth(), listener).await.is_err());
+    }
+
+    #[test]
+    fn no_tools_unless_enabled() {
+        assert!(tool_names(&runner_config(None, false, false)).is_empty());
+    }
+
+    #[test]
+    fn enabled_tools_are_given_to_the_agent() {
+        let folder = tempfile::tempdir().unwrap();
+        let runner = runner_config(Some(folder.path().to_owned()), true, true);
+        assert_eq!(
+            tool_names(&runner),
+            ["read", "service_logs", "service_status"]
+        );
+    }
+
+    #[test]
+    fn enabled_tools_are_logged() {
+        let logs = Logs::capture();
+        let folder = tempfile::tempdir().unwrap();
+        tool_names(&runner_config(Some(folder.path().to_owned()), true, true));
+        let logs = logs.text();
+        let folder = folder.path().display();
+        assert!(logs.contains(&format!("the agent may read this folder folder={folder}")));
+        assert!(logs.contains("the agent may read the logs of any service"));
+        assert!(logs.contains("the agent may read the status of any service"));
+    }
+
+    #[test]
+    fn missing_read_folder_is_an_error() {
+        let runner = runner_config(Some("/no/such/folder".into()), false, false);
+        assert!(build_tools(&runner).is_err());
+    }
 
     #[test]
     fn agent_finishing_is_a_clean_stop() {

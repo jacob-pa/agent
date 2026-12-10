@@ -12,6 +12,8 @@ pub mod model;
 pub mod platform;
 pub mod providers;
 pub mod session;
+#[cfg(test)]
+mod test_log;
 pub mod tools;
 mod transcript;
 pub mod transport;

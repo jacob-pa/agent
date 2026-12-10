@@ -11,6 +11,7 @@ main() {
     install_rustup
     install_rust_components
     install_trunk
+    install_coverage_tools
     install_pi_zero_2_w_cross_compiler
     install_espflash
     echo "Dev dependencies installed."
@@ -28,6 +29,13 @@ install_rust_components() {
     rustup toolchain install stable --profile minimal
     rustup component add rustfmt clippy
     rustup target add "$WASM_TARGET" "$ESP32_TARGET" "$PI_ZERO_2_W_TARGET"
+}
+
+install_coverage_tools() {
+    rustup component add llvm-tools-preview --toolchain stable
+    if ! command -v cargo-llvm-cov >/dev/null; then
+        cargo install --locked cargo-llvm-cov
+    fi
 }
 
 install_trunk() {

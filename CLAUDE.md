@@ -23,6 +23,8 @@
 
 ## Testing
 - Unit test everything thoroughly.
+- Cover every branch in unit tests: each arm of a `match`, both sides of an `if`, and every early return or `?` error path. `script/check.sh` fails when line or region coverage drops below 99%.
+- Tests must assert real behaviour. A test that only runs code to raise the coverage number, without checking what it did, doesn't count.
 - Put dependencies behind traits so they can be mocked, and use the `autospy` crate for test doubles where it fits.
 
 ## Design decisions
@@ -38,6 +40,6 @@ Run the check script and fix every warning, lint and failure before calling the 
 script/check.sh
 ```
 
-It checks formatting, runs clippy for the native, wasm and ESP32 (`riscv32imc-unknown-none-elf`) targets, runs every test in the workspace, and builds all the binaries, including the web page, the ESP32 firmware (`crates/runner-esp32`, outside the workspace) and the Pi Zero 2 W cross compile. When you add a new kind of check, crate or target, add it to `script/check.sh` too.
+It checks formatting, runs clippy for the native, wasm and ESP32 (`riscv32imc-unknown-none-elf`) targets, runs every unit test under `cargo llvm-cov` and fails below 99% line or region coverage, runs the end-to-end tests, and builds all the binaries, including the web page, the ESP32 firmware (`crates/runner-esp32`, outside the workspace) and the Pi Zero 2 W cross compile. When you add a new kind of check, crate or target, add it to `script/check.sh` too.
 
 `script/install-dev-deps.sh` installs everything the checks need.
