@@ -27,14 +27,17 @@ use runner::transport::Transport;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
 use runner_esp32::tools::sniff::SniffTool;
+use runner_esp32::tools::status::StatusTool;
 
 use esp_backtrace as _;
 
 use config::Config;
+use platform::chip::EspChip;
 use platform::credentials::ApiKey;
 use platform::http::{EspHttp, TcpState};
 use platform::multicast::EspMulticast;
-use platform::scanner::{RadioScanner, ScanRequests};
+use platform::requests::RadioRequests;
+use platform::scanner::RadioScanner;
 use platform::sniffer::EspSniffer;
 use platform::timer::EmbassyTimer;
 use secrets::Secrets;
@@ -69,14 +72,15 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let secrets = secrets::built_in()?;
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
     let sniffer = EspSniffer::new(controller.sniffer());
-    let scans = leak(ScanRequests::new());
-    spawner.spawn(wifi::stay_connected(controller, scans)?);
+    let radio = leak(RadioRequests::new());
+    spawner.spawn(wifi::stay_connected(controller, radio)?);
     let stack = network::start(spawner, station)?;
     let hub = start_hub().await?;
     let clients = leak(config.clients.clone());
     serve_clients(spawner, stack, hub, clients, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
-    let tools = lan_tools(stack, scans, sniffer);
+    let chip = EspChip::new(peripherals.TSENS, stack, &radio.links)?;
+    let tools = device_tools(stack, radio, sniffer, chip);
     build_agent(hub, stack, config, &secrets, tools).run().await;
     Ok(())
 }
@@ -123,11 +127,17 @@ fn build_agent(
     Agent::new(hub, model, tools, max_steps)
 }
 
-fn lan_tools(stack: Stack<'static>, scans: &'static ScanRequests, sniffer: EspSniffer) -> Toolbox {
+fn device_tools(
+    stack: Stack<'static>,
+    radio: &'static RadioRequests,
+    sniffer: EspSniffer,
+    chip: EspChip,
+) -> Toolbox {
     Toolbox::new(vec![
         Box::new(DiscoverTool::new(Box::new(EspMulticast::new(stack)))),
-        Box::new(ScanTool::new(Box::new(RadioScanner::new(scans)))),
+        Box::new(ScanTool::new(Box::new(RadioScanner::new(&radio.scans)))),
         Box::new(SniffTool::new(Box::new(sniffer))),
+        Box::new(StatusTool::new(Box::new(chip))),
     ])
 }
 

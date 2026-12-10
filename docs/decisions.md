@@ -109,7 +109,7 @@ mDNS treats a query from a port other than 5353 as a legacy unicast query and an
 Both are `no_std`, widely used and already handle the wire formats' edge cases (name compression and pointer loops, header syntax). They are stricter than the old parsers: a reply with one malformed record, or an SSDP reply without its closing blank line, is skipped whole. The cost is about 60 KB of flash.
 
 **The radio tools take no lock.**
-The agent runs a turn's tool calls one after another, so a scan can never move the channel during a sniff. The Wi-Fi task owns the controller and runs scans when asked over a `Signal`, between its waits for a disconnect.
+The agent runs a turn's tool calls one after another, so a scan can never move the channel during a sniff. The Wi-Fi task owns the controller and answers requests (`platform/requests.rs`) for a scan or for the connected access point's details between its waits for a disconnect. `chip_status` waits at most 500 ms for that answer, because the task only listens while connected, and the status should come back at once.
 
 **The sniffer counts frames in a fixed-size static table.**
 The radio driver calls a bare `fn` from its own task, so the frames can only reach a static, and recording one must not allocate. The table holds 64 radios and 16 network names; frames from radios beyond that are only counted.

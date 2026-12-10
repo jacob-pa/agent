@@ -1,5 +1,5 @@
 use anyhow::anyhow;
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_time::Timer;
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::sta::{DisconnectedInfo, StationConfig};
@@ -8,7 +8,9 @@ use esp_radio::wifi::{
     WifiController, WifiError,
 };
 
-use crate::platform::scanner::ScanRequests;
+use crate::platform::chip;
+use crate::platform::requests::RadioRequests;
+use crate::platform::scanner;
 use crate::secrets::Secrets;
 
 const RECONNECT_DELAY_SECONDS: u64 = 5;
@@ -37,26 +39,35 @@ fn station_config(secrets: &Secrets) -> anyhow::Result<Config> {
 }
 
 #[embassy_executor::task]
-pub async fn stay_connected(mut controller: WifiController<'static>, scans: &'static ScanRequests) {
+pub async fn stay_connected(
+    mut controller: WifiController<'static>,
+    requests: &'static RadioRequests,
+) {
     loop {
         match controller.connect_async().await {
-            Ok(_) => serve_scans_until_disconnected(&mut controller, scans).await,
+            Ok(_) => serve_until_disconnected(&mut controller, requests).await,
             Err(error) => log::warn!("Wi-Fi connection failed: {error:?}"),
         }
         Timer::after_secs(RECONNECT_DELAY_SECONDS).await;
     }
 }
 
-async fn serve_scans_until_disconnected(
+async fn serve_until_disconnected(
     controller: &mut WifiController<'static>,
-    scans: &'static ScanRequests,
+    requests: &'static RadioRequests,
 ) {
     log::info!("Wi-Fi connected");
     loop {
-        let event = select(controller.wait_for_disconnect_async(), scans.next()).await;
+        let event = select3(
+            controller.wait_for_disconnect_async(),
+            requests.scans.next(),
+            requests.links.next(),
+        )
+        .await;
         match event {
-            Either::First(disconnect) => return report_disconnect(disconnect),
-            Either::Second(()) => scans.answer(controller).await,
+            Either3::First(disconnect) => return report_disconnect(disconnect),
+            Either3::Second(()) => requests.scans.answer(scanner::scan(controller).await),
+            Either3::Third(()) => requests.links.answer(chip::link(controller)),
         }
     }
 }
