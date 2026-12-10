@@ -9,7 +9,7 @@ use esp_radio::wifi::{
 };
 
 use crate::platform::chip;
-use crate::platform::requests::RadioRequests;
+use crate::platform::requests::{LINKS, SCANS};
 use crate::platform::scanner;
 use crate::secrets::Secrets;
 
@@ -39,35 +39,29 @@ fn station_config(secrets: &Secrets) -> anyhow::Result<Config> {
 }
 
 #[embassy_executor::task]
-pub async fn stay_connected(
-    mut controller: WifiController<'static>,
-    requests: &'static RadioRequests,
-) {
+pub async fn stay_connected(mut controller: WifiController<'static>) {
     loop {
         match controller.connect_async().await {
-            Ok(_) => serve_until_disconnected(&mut controller, requests).await,
+            Ok(_) => serve_until_disconnected(&mut controller).await,
             Err(error) => log::warn!("Wi-Fi connection failed: {error:?}"),
         }
         Timer::after_secs(RECONNECT_DELAY_SECONDS).await;
     }
 }
 
-async fn serve_until_disconnected(
-    controller: &mut WifiController<'static>,
-    requests: &'static RadioRequests,
-) {
+async fn serve_until_disconnected(controller: &mut WifiController<'static>) {
     log::info!("Wi-Fi connected");
     loop {
         let event = select3(
             controller.wait_for_disconnect_async(),
-            requests.scans.next(),
-            requests.links.next(),
+            SCANS.next(),
+            LINKS.next(),
         )
         .await;
         match event {
             Either3::First(disconnect) => return report_disconnect(disconnect),
-            Either3::Second(()) => requests.scans.answer(scanner::scan(controller).await),
-            Either3::Third(()) => requests.links.answer(chip::link(controller)),
+            Either3::Second(()) => SCANS.answer(scanner::scan(controller).await),
+            Either3::Third(()) => LINKS.answer(chip::link(controller)),
         }
     }
 }

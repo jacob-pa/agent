@@ -37,7 +37,6 @@ use platform::chip::EspChip;
 use platform::credentials::ApiKey;
 use platform::http::{EspHttp, TcpState};
 use platform::multicast::EspMulticast;
-use platform::requests::RadioRequests;
 use platform::scanner::RadioScanner;
 use platform::sniffer::EspSniffer;
 use platform::timer::EmbassyTimer;
@@ -73,15 +72,14 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let secrets = secrets::built_in()?;
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
     let sniffer = EspSniffer::new(controller.sniffer());
-    let radio = leak(RadioRequests::new());
-    spawner.spawn(wifi::stay_connected(controller, radio)?);
+    spawner.spawn(wifi::stay_connected(controller)?);
     let stack = network::start(spawner, station)?;
     let hub = start_hub().await?;
     let clients = leak(config.clients.clone());
     serve_clients(spawner, stack, hub, clients, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
-    let chip = EspChip::new(peripherals.TSENS, stack, &radio.links)?;
-    let tools = device_tools(stack, radio, sniffer, chip);
+    let chip = EspChip::new(peripherals.TSENS, stack)?;
+    let tools = device_tools(stack, sniffer, chip);
     build_agent(hub, stack, config, &secrets, tools).run().await;
     Ok(())
 }
@@ -125,15 +123,10 @@ fn build_agent(
     Agent::from_config(hub, config.agent, transport, tools)
 }
 
-fn device_tools(
-    stack: Stack<'static>,
-    radio: &'static RadioRequests,
-    sniffer: EspSniffer,
-    chip: EspChip,
-) -> Toolbox {
+fn device_tools(stack: Stack<'static>, sniffer: EspSniffer, chip: EspChip) -> Toolbox {
     Toolbox::new(vec![
         Box::new(DiscoverTool::new(EspMulticast::new(stack))),
-        Box::new(ScanTool::new(RadioScanner::new(&radio.scans))),
+        Box::new(ScanTool::new(RadioScanner)),
         Box::new(SniffTool::new(sniffer)),
         Box::new(StatusTool::new(chip)),
     ])

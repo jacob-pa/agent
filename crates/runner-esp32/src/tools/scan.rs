@@ -7,7 +7,7 @@ use runner::conversation::ToolSpec;
 use runner::tools::Tool;
 use serde_json::{Value, json};
 
-use crate::tools::mac::MacAddress;
+use crate::tools::mac::{Mac, MacAddress};
 
 const SCAN_WIFI: &str = "scan_wifi";
 const MAX_REPORTED: usize = 20;
@@ -15,7 +15,7 @@ const MAX_REPORTED: usize = 20;
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccessPoint {
     pub ssid: String,
-    pub bssid: [u8; 6],
+    pub bssid: Mac,
     pub channel: u8,
     pub signal_dbm: i8,
     pub security: String,

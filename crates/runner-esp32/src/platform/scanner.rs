@@ -10,7 +10,7 @@ use esp_radio::wifi::ap::AccessPointInfo;
 use esp_radio::wifi::scan::ScanConfig;
 use runner_esp32::tools::scan::{AccessPoint, AccessPoints};
 
-use crate::platform::requests::Requests;
+use crate::platform::requests::SCANS;
 
 const MAX_SCANNED: usize = 32;
 // A scan of every channel takes a few seconds; the Wi-Fi task only answers while connected.
@@ -18,20 +18,12 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub type ScanAnswer = Result<Vec<AccessPoint>, String>;
 
-pub struct RadioScanner {
-    requests: &'static Requests<ScanAnswer>,
-}
-
-impl RadioScanner {
-    pub fn new(requests: &'static Requests<ScanAnswer>) -> Self {
-        Self { requests }
-    }
-}
+pub struct RadioScanner;
 
 #[async_trait::async_trait(?Send)]
 impl AccessPoints for RadioScanner {
     async fn scan(&self) -> anyhow::Result<Vec<AccessPoint>> {
-        with_timeout(SCAN_TIMEOUT, self.requests.ask())
+        with_timeout(SCAN_TIMEOUT, SCANS.ask())
             .await
             .map_err(|_| anyhow!("the Wi-Fi task did not answer; is Wi-Fi connected?"))?
             .map_err(|error| anyhow!(error))

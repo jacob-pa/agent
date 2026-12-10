@@ -5,19 +5,8 @@ use crate::platform::chip::LinkAnswer;
 use crate::platform::scanner::ScanAnswer;
 
 // The Wi-Fi task owns the controller, so anything that needs it is asked of that task.
-pub struct RadioRequests {
-    pub scans: Requests<ScanAnswer>,
-    pub links: Requests<LinkAnswer>,
-}
-
-impl RadioRequests {
-    pub const fn new() -> Self {
-        Self {
-            scans: Requests::new(),
-            links: Requests::new(),
-        }
-    }
-}
+pub static SCANS: Requests<ScanAnswer> = Requests::new();
+pub static LINKS: Requests<LinkAnswer> = Requests::new();
 
 pub struct Requests<Answer> {
     asked: Signal<CriticalSectionRawMutex, ()>,

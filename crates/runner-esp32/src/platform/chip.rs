@@ -11,7 +11,7 @@ use esp_radio::wifi::WifiController;
 use runner_esp32::tools::mac::Mac;
 use runner_esp32::tools::status::{Chip, ChipStatus, HeapUse, WifiLink};
 
-use crate::platform::requests::Requests;
+use crate::platform::requests::LINKS;
 
 // The Wi-Fi task answers only while connected; between attempts nobody is listening.
 const LINK_TIMEOUT: Duration = Duration::from_millis(500);
@@ -21,7 +21,6 @@ pub type LinkAnswer = Result<WifiLink, String>;
 pub struct EspChip {
     temperature: TemperatureSensor<'static>,
     stack: Stack<'static>,
-    links: &'static Requests<LinkAnswer>,
 }
 
 #[async_trait::async_trait(?Send)]
@@ -46,22 +45,14 @@ impl Chip for EspChip {
 }
 
 impl EspChip {
-    pub fn new(
-        sensor: TSENS<'static>,
-        stack: Stack<'static>,
-        links: &'static Requests<LinkAnswer>,
-    ) -> anyhow::Result<Self> {
+    pub fn new(sensor: TSENS<'static>, stack: Stack<'static>) -> anyhow::Result<Self> {
         let temperature = TemperatureSensor::new(sensor, Default::default())
             .map_err(|error| anyhow::anyhow!("starting the temperature sensor: {error:?}"))?;
-        Ok(Self {
-            temperature,
-            stack,
-            links,
-        })
+        Ok(Self { temperature, stack })
     }
 
     async fn link(&self) -> LinkAnswer {
-        with_timeout(LINK_TIMEOUT, self.links.ask())
+        with_timeout(LINK_TIMEOUT, LINKS.ask())
             .await
             .unwrap_or_else(|_| Err("the Wi-Fi task did not answer".into()))
     }
