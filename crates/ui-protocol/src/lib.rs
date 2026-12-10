@@ -4,8 +4,10 @@ extern crate alloc;
 
 pub mod client;
 mod decode;
+pub mod delegations;
 mod encode;
 pub mod page_config;
+pub mod reply;
 pub mod server;
 mod wire;
 
@@ -20,12 +22,14 @@ pub use decode::DecodeError;
 pub enum ClientMsg {
     UserMessage { text: String },
     Detach,
+    Reset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientMsgRef<'a> {
     UserMessage { text: &'a str },
     Detach,
+    Reset,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

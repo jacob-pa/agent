@@ -25,6 +25,7 @@ impl From<ClientMsg> for ClientKind {
         match message {
             ClientMsg::UserMessage { text } => Self::UserMessage(crate::wire::UserMessage { text }),
             ClientMsg::Detach => Self::Detach(crate::wire::Detach {}),
+            ClientMsg::Reset => Self::Reset(crate::wire::Reset {}),
         }
     }
 }
@@ -108,6 +109,11 @@ mod tests {
     #[test]
     fn detach_wire_format() {
         assert_eq!(ClientMsg::Detach.encode(), [0x12, 0x00]);
+    }
+
+    #[test]
+    fn reset_wire_format() {
+        assert_eq!(ClientMsg::Reset.encode(), [0x1a, 0x00]);
     }
 
     #[test]

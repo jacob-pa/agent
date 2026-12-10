@@ -4,9 +4,8 @@ use crate::async_client::AsyncClient;
 use anyhow::{Context, bail};
 use futures_util::{Sink, Stream};
 use ui_protocol::client::{Phase, Refusal};
-use ui_protocol::{Block, BlockKind, ClientMsg, Entry, Role, ServerMsg};
-
-const TEXT_BLOCK_SEPARATOR: &str = "\n\n";
+use ui_protocol::reply::ReplyText;
+use ui_protocol::{ClientMsg, Entry, ServerMsg};
 
 pub struct Output<R, N> {
     pub reply: R,
@@ -107,15 +106,14 @@ enum Step {
 
 #[derive(Default)]
 struct Reply {
-    printed: String,
-    block: Option<BlockKind>,
+    text: ReplyText,
 }
 
 impl Reply {
     fn step(&mut self, message: ServerMsg) -> anyhow::Result<Step> {
         Ok(match message {
-            ServerMsg::BlockStart { kind } => self.block_started(kind),
-            ServerMsg::Delta { text } => self.delta(&text),
+            ServerMsg::BlockStart { kind } => Step::Reply(self.text.block_started(kind).into()),
+            ServerMsg::Delta { text } => Step::Reply(self.text.delta(&text).into()),
             // A message entering after ours starts the answer to that one.
             ServerMsg::TurnDone | ServerMsg::Inserted { .. } => Step::Done(String::new()),
             ServerMsg::History { entries, busy, .. } => self.resynced(&entries, busy),
@@ -126,54 +124,14 @@ impl Reply {
         })
     }
 
-    fn block_started(&mut self, kind: BlockKind) -> Step {
-        self.block = Some(kind);
-        if kind == BlockKind::Text && !self.printed.is_empty() {
-            return self.print(TEXT_BLOCK_SEPARATOR);
-        }
-        Step::Reply(String::new())
-    }
-
-    // The runner always starts a block before its deltas; a stray delta is shown rather than lost.
-    fn delta(&mut self, text: &str) -> Step {
-        if self.block == Some(BlockKind::Thinking) {
-            return Step::Reply(String::new());
-        }
-        self.print(text)
-    }
-
-    fn print(&mut self, text: &str) -> Step {
-        self.printed.push_str(text);
-        Step::Reply(text.into())
-    }
-
-    // The runner resends the history to a client that fell behind; it holds the reply text that was missed.
     fn resynced(&mut self, entries: &[Entry], busy: bool) -> Step {
-        let blocks = reply_blocks(entries);
-        self.block = blocks.last().map(|block| block.kind);
-        let full = reply_text(blocks);
-        let missed = full.strip_prefix(self.printed.as_str()).unwrap_or_default();
-        let missed = missed.to_owned();
-        self.printed = full;
+        let missed = self.text.resynced(entries).into();
         if busy {
             Step::Reply(missed)
         } else {
             Step::Done(missed)
         }
     }
-}
-
-fn reply_blocks(entries: &[Entry]) -> &[Block] {
-    match entries.last() {
-        Some(entry) if entry.role == Role::Assistant => &entry.blocks,
-        _ => &[],
-    }
-}
-
-fn reply_text(blocks: &[Block]) -> String {
-    let texts = blocks.iter().filter(|block| block.kind == BlockKind::Text);
-    let texts: Vec<&str> = texts.map(|block| block.text.as_str()).collect();
-    texts.join(TEXT_BLOCK_SEPARATOR)
 }
 
 #[cfg(test)]
@@ -184,6 +142,7 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
 
     use super::*;
+    use ui_protocol::{Block, BlockKind, Role};
 
     type Inbox = futures_util::stream::Iter<std::vec::IntoIter<anyhow::Result<ServerMsg>>>;
     type Outbox<'a> = SinkMapErr<&'a mut Vec<ClientMsg>, fn(Infallible) -> anyhow::Error>;

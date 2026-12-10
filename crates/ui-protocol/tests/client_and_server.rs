@@ -314,6 +314,7 @@ impl World {
                 self.server.detach();
                 self.connections[index].closed_by_server = true;
             }
+            ClientMsg::Reset => unreachable!("no client in this world resets"),
         }
     }
 

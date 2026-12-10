@@ -40,6 +40,7 @@ impl<'a> ClientMsgRef<'a> {
         match view.kind.ok_or(DecodeError::NoKind)? {
             ClientKindView::UserMessage(message) => Ok(Self::UserMessage { text: message.text }),
             ClientKindView::Detach(_) => Ok(Self::Detach),
+            ClientKindView::Reset(_) => Ok(Self::Reset),
         }
     }
 }
@@ -185,6 +186,12 @@ mod tests {
     fn detach_is_read() {
         let bytes = ClientMsg::Detach.encode();
         assert_eq!(ClientMsgRef::decode(&bytes), Ok(ClientMsgRef::Detach));
+    }
+
+    #[test]
+    fn reset_is_read() {
+        let bytes = ClientMsg::Reset.encode();
+        assert_eq!(ClientMsgRef::decode(&bytes), Ok(ClientMsgRef::Reset));
     }
 
     #[test]

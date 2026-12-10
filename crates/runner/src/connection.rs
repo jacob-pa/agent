@@ -109,6 +109,7 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
         match ClientMsgRef::decode(bytes) {
             Ok(ClientMsgRef::UserMessage { text }) => self.submit(text).await,
             Ok(ClientMsgRef::Detach) => self.detach().await,
+            Ok(ClientMsgRef::Reset) => self.refuse_reset().await,
             Err(error) => {
                 log::warn!("bad client message: {error}");
                 Ok(Flow::Continue)
@@ -121,6 +122,12 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
             let message = format!("{error:#}");
             self.send(ServerMsg::Refused { message }).await?;
         }
+        Ok(Flow::Continue)
+    }
+
+    async fn refuse_reset(&mut self) -> anyhow::Result<Flow> {
+        let message = "This runner cannot reset its conversation yet.".into();
+        self.send(ServerMsg::Refused { message }).await?;
         Ok(Flow::Continue)
     }
 
@@ -230,6 +237,13 @@ mod tests {
                 message: "The runner is finishing its last turn and will then stop.".into()
             }
         );
+    }
+
+    #[tokio::test]
+    async fn reset_is_refused_for_now() {
+        let (hub, _) = test_hub(vec![]);
+        let sent = serve_with(hub, vec![ClientMsg::Reset.encode()]).await;
+        assert!(matches!(&sent[1], ServerMsg::Refused { message } if message.contains("reset")));
     }
 
     #[tokio::test]

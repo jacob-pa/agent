@@ -97,6 +97,7 @@ fn owned(message: ClientMsgRef) -> ClientMsg {
     match message {
         ClientMsgRef::UserMessage { text } => ClientMsg::UserMessage { text: text.into() },
         ClientMsgRef::Detach => ClientMsg::Detach,
+        ClientMsgRef::Reset => ClientMsg::Reset,
     }
 }
 
