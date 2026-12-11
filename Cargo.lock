@@ -546,6 +546,7 @@ dependencies = [
  "axum",
  "futures-util",
  "llm",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

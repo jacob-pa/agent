@@ -16,6 +16,14 @@ const SIGNATURE: &str = "fake-signature";
 pub struct Reply {
     pub thinking: String,
     pub text: String,
+    pub tool_call: Option<ToolCall>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
 }
 
 impl Reply {
@@ -23,8 +31,20 @@ impl Reply {
         Self {
             thinking: thinking.into(),
             text: text.into(),
+            tool_call: None,
         }
     }
+
+    pub fn calling(thinking: &str, text: &str, tool_call: ToolCall) -> Self {
+        Self {
+            tool_call: Some(tool_call),
+            ..Self::new(thinking, text)
+        }
+    }
+}
+
+pub trait Responder: Send + Sync + 'static {
+    fn reply(&self, request: &Value) -> Option<Reply>;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,25 +55,28 @@ pub struct RecordedRequest {
 
 pub struct FakeAnthropic {
     url: String,
-    script: Arc<Script>,
+    api: Arc<Api>,
 }
 
-#[derive(Default)]
-struct Script {
-    replies: Mutex<VecDeque<Reply>>,
+struct Api {
+    responder: Box<dyn Responder>,
     requests: Mutex<Vec<RecordedRequest>>,
 }
 
 impl FakeAnthropic {
     pub async fn start(replies: Vec<Reply>) -> anyhow::Result<Self> {
-        let script = Arc::new(Script {
-            replies: Mutex::new(replies.into()),
-            ..Script::default()
+        Self::serve(ScriptedReplies::new(replies)).await
+    }
+
+    pub async fn serve(responder: impl Responder) -> anyhow::Result<Self> {
+        let api = Arc::new(Api {
+            responder: Box::new(responder),
+            requests: Mutex::default(),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(axum::serve(listener, router(script.clone())).into_future());
-        Ok(Self { url, script })
+        tokio::spawn(axum::serve(listener, router(api.clone())).into_future());
+        Ok(Self { url, api })
     }
 
     pub fn url(&self) -> &str {
@@ -61,38 +84,49 @@ impl FakeAnthropic {
     }
 
     pub fn requests(&self) -> Vec<RecordedRequest> {
-        self.script.requests.lock().unwrap().clone()
+        self.api.requests.lock().unwrap().clone()
     }
 }
 
-fn router(script: Arc<Script>) -> Router {
+fn router(api: Arc<Api>) -> Router {
     Router::new()
         .route("/v1/messages", post(messages))
-        .with_state(script)
+        .with_state(api)
 }
 
 async fn messages(
-    State(script): State<Arc<Script>>,
+    State(api): State<Arc<Api>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    script.record(api_key(&headers), body);
-    match script.next_reply() {
+    let reply = api.responder.reply(&body);
+    api.record(api_key(&headers), body);
+    match reply {
         Some(reply) => streamed(&reply),
         None => no_reply_left(),
     }
 }
 
-impl Script {
+impl Api {
     fn record(&self, api_key: Option<String>, body: Value) {
         self.requests
             .lock()
             .unwrap()
             .push(RecordedRequest { api_key, body });
     }
+}
 
-    fn next_reply(&self) -> Option<Reply> {
-        self.replies.lock().unwrap().pop_front()
+struct ScriptedReplies(Mutex<VecDeque<Reply>>);
+
+impl ScriptedReplies {
+    fn new(replies: Vec<Reply>) -> Self {
+        Self(Mutex::new(replies.into()))
+    }
+}
+
+impl Responder for ScriptedReplies {
+    fn reply(&self, _request: &Value) -> Option<Reply> {
+        self.0.lock().unwrap().pop_front()
     }
 }
 
@@ -120,9 +154,19 @@ fn stream_events(reply: &Reply) -> Vec<Value> {
     let mut events = vec![message_start()];
     events.extend(thinking_block(0, &reply.thinking));
     events.extend(text_block(1, &reply.text));
-    events.push(message_delta());
+    if let Some(call) = &reply.tool_call {
+        events.extend(tool_use_block(2, call));
+    }
+    events.push(message_delta(stop_reason(reply)));
     events.push(json!({"type": "message_stop"}));
     events
+}
+
+fn stop_reason(reply: &Reply) -> &'static str {
+    match reply.tool_call {
+        Some(_) => "tool_use",
+        None => "end_turn",
+    }
 }
 
 fn message_start() -> Value {
@@ -164,6 +208,20 @@ fn text_block(index: usize, text: &str) -> Vec<Value> {
     events
 }
 
+fn tool_use_block(index: usize, call: &ToolCall) -> Vec<Value> {
+    vec![
+        block_start(
+            index,
+            json!({"type": "tool_use", "id": call.id, "name": call.name, "input": {}}),
+        ),
+        block_delta(
+            index,
+            json!({"type": "input_json_delta", "partial_json": call.input.to_string()}),
+        ),
+        block_stop(index),
+    ]
+}
+
 fn block_start(index: usize, block: Value) -> Value {
     json!({"type": "content_block_start", "index": index, "content_block": block})
 }
@@ -176,8 +234,8 @@ fn block_stop(index: usize) -> Value {
     json!({"type": "content_block_stop", "index": index})
 }
 
-fn message_delta() -> Value {
-    json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 10}})
+fn message_delta(stop_reason: &str) -> Value {
+    json!({"type": "message_delta", "delta": {"stop_reason": stop_reason}, "usage": {"output_tokens": 10}})
 }
 
 fn word_chunks(text: &str) -> Vec<String> {
@@ -283,23 +341,71 @@ mod tests {
         assert_eq!(api_key(&headers), Some("k".into()));
     }
 
-    #[test]
-    fn script_hands_out_replies_in_order_then_none() {
-        let script = Script {
-            replies: Mutex::new(vec![Reply::new("a", "b"), Reply::new("c", "d")].into()),
-            ..Script::default()
-        };
-        assert_eq!(script.next_reply(), Some(Reply::new("a", "b")));
-        assert_eq!(script.next_reply(), Some(Reply::new("c", "d")));
-        assert_eq!(script.next_reply(), None);
+    fn tool_call() -> ToolCall {
+        ToolCall {
+            id: "toolu_1".into(),
+            name: "read".into(),
+            input: json!({"path": "."}),
+        }
     }
 
     #[test]
-    fn script_records_requests() {
-        let script = Script::default();
-        script.record(Some("k".into()), json!({"x": 1}));
+    fn a_reply_without_a_tool_call_ends_the_turn_with_no_tool_use() {
+        let events = stream_events(&reply());
+        assert!(
+            events
+                .iter()
+                .all(|e| e["content_block"]["type"] != "tool_use")
+        );
+    }
+
+    #[test]
+    fn a_tool_call_is_streamed_after_the_text_as_tool_use() {
+        let events = stream_events(&Reply::calling("t", "Looking.", tool_call()));
+        let start = events
+            .iter()
+            .find(|e| e["index"] == 2 && e["type"] == "content_block_start")
+            .unwrap();
         assert_eq!(
-            *script.requests.lock().unwrap(),
+            start["content_block"],
+            json!({"type": "tool_use", "id": "toolu_1", "name": "read", "input": {}})
+        );
+    }
+
+    #[test]
+    fn a_tool_calls_input_arrives_as_json_deltas() {
+        let events = stream_events(&Reply::calling("t", "Looking.", tool_call()));
+        let input = deltas_of(&events, "input_json_delta", "partial_json");
+        assert_eq!(
+            serde_json::from_str::<Value>(&input).unwrap(),
+            json!({"path": "."})
+        );
+    }
+
+    #[test]
+    fn a_tool_call_stops_for_tool_use() {
+        let events = stream_events(&Reply::calling("t", "Looking.", tool_call()));
+        let delta = events.iter().find(|e| e["type"] == "message_delta");
+        assert_eq!(delta.unwrap()["delta"]["stop_reason"], "tool_use");
+    }
+
+    #[test]
+    fn scripted_replies_come_in_order_then_none() {
+        let script = ScriptedReplies::new(vec![Reply::new("a", "b"), Reply::new("c", "d")]);
+        assert_eq!(script.reply(&json!({})), Some(Reply::new("a", "b")));
+        assert_eq!(script.reply(&json!({})), Some(Reply::new("c", "d")));
+        assert_eq!(script.reply(&json!({})), None);
+    }
+
+    #[test]
+    fn requests_are_recorded() {
+        let api = Api {
+            responder: Box::new(ScriptedReplies::new(vec![])),
+            requests: Mutex::default(),
+        };
+        api.record(Some("k".into()), json!({"x": 1}));
+        assert_eq!(
+            *api.requests.lock().unwrap(),
             [RecordedRequest {
                 api_key: Some("k".into()),
                 body: json!({"x": 1})

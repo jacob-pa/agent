@@ -32,6 +32,14 @@ A browser lets any web page open a WebSocket to any address, so without a check 
 
 `package/agent.toml` sets the provider, model, effort, system prompt, thinking display, ports and session file. To reset the session, stop the runner and delete `session.jsonl`.
 
+### Demo without an API key
+
+```sh
+script/demo.sh
+```
+
+builds everything, starts a runner and the web page on free ports, and prints the address to open. The runner's model is a fake (`crates/e2e/src/keyword_model.rs`) that looks for keywords and calls the matching tool as if it had decided to: "read your status" runs `service_status`, "logs of sshd" runs `service_logs`, "list the files" or "read README.md" runs `read` on this repository, and "remind me in 10 seconds to stretch" sets a wake-up. It then shows the tool's output. Anything else gets a list of what it understands. Ctrl-C stops the runner and web server and removes their temporary files. It needs `trunk`, like the end-to-end tests.
+
 ## Providers
 
 Set `provider` in `[agent]` to `anthropic` (the default), `openai` or `gemini`, and `model` to one of that provider's models. The runner reads `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`), `OPENAI_API_KEY`, or `GEMINI_API_KEY` (or `GOOGLE_API_KEY`).

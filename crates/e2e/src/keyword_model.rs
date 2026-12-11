@@ -1,0 +1,638 @@
+use serde_json::{Value, json};
+
+use crate::fake_anthropic::{Reply, Responder, ToolCall};
+
+const DEFAULT_UNIT: &str = "systemd-journald";
+const DEFAULT_WAKE_SECONDS: u64 = 10;
+const LOG_LINES: u64 = 20;
+const WAKE_UP_HEADER: &str = "[The wake-up you set";
+const FILLER_WORDS: [&str; 6] = ["the", "your", "my", "a", "service", "unit"];
+const UNIT_SUFFIXES: [&str; 6] = [
+    ".service", ".socket", ".timer", ".target", ".mount", ".scope",
+];
+
+pub struct KeywordModel;
+
+impl Responder for KeywordModel {
+    fn reply(&self, request: &Value) -> Option<Reply> {
+        Some(respond(request))
+    }
+}
+
+struct Rule {
+    keywords: &'static [&'static str],
+    tool: &'static str,
+    example: &'static str,
+    plan: fn(&[String]) -> Plan,
+}
+
+struct Plan {
+    intent: String,
+    input: Value,
+}
+
+const RULES: [Rule; 4] = [
+    Rule {
+        keywords: &["status"],
+        tool: "service_status",
+        example: "\"status of sshd\" checks a service",
+        plan: plan_status,
+    },
+    Rule {
+        keywords: &["log"],
+        tool: "service_logs",
+        example: "\"logs of sshd\" reads a service's latest logs",
+        plan: plan_logs,
+    },
+    Rule {
+        keywords: &["remind", "wake", "alarm", "timer"],
+        tool: "wake_after",
+        example: "\"remind me in 1 minute to stretch\" sets a wake-up",
+        plan: plan_wake_up,
+    },
+    Rule {
+        keywords: &["read", "list", "file", "folder"],
+        tool: "read",
+        example: "\"list the files\" or \"read README.md\" reads the workspace",
+        plan: plan_read,
+    },
+];
+
+fn respond(request: &Value) -> Reply {
+    let messages = messages(request);
+    let latest = blocks(messages.last());
+    let results = tool_results(&latest);
+    if !results.is_empty() {
+        return report(&results, messages);
+    }
+    let text = last_text(&latest);
+    match wake_up_note(&text) {
+        Some(note) => woken(note),
+        None => decide(&text, &offered_tools(request), messages.len()),
+    }
+}
+
+fn decide(text: &str, offered: &[String], call_number: usize) -> Reply {
+    let words = words(text);
+    RULES
+        .iter()
+        .filter(|rule| offered.iter().any(|tool| tool == rule.tool))
+        .find_map(|rule| Some((rule, matched_keyword(rule, &words)?)))
+        .map(|(rule, keyword)| call(rule, keyword, &words, call_number))
+        .unwrap_or_else(|| help(offered))
+}
+
+fn matched_keyword(rule: &Rule, words: &[String]) -> Option<&'static str> {
+    rule.keywords.iter().copied().find(|keyword| {
+        words
+            .iter()
+            .any(|word| word.to_lowercase().starts_with(keyword))
+    })
+}
+
+fn call(rule: &Rule, keyword: &str, words: &[String], call_number: usize) -> Reply {
+    let plan = (rule.plan)(words);
+    let thinking = format!(
+        "The message mentions \"{keyword}\", so I'll {} with the {} tool.",
+        plan.intent, rule.tool
+    );
+    let tool_call = ToolCall {
+        id: format!("toolu_demo_{call_number}"),
+        name: rule.tool.into(),
+        input: plan.input,
+    };
+    Reply::calling(&thinking, &format!("Let me {}.", plan.intent), tool_call)
+}
+
+fn plan_status(words: &[String]) -> Plan {
+    let unit = unit(words);
+    Plan {
+        intent: format!("check the status of {unit}"),
+        input: json!({"service": unit}),
+    }
+}
+
+fn plan_logs(words: &[String]) -> Plan {
+    let unit = unit(words);
+    Plan {
+        intent: format!("read the latest logs of {unit}"),
+        input: json!({"service": unit, "limit": LOG_LINES}),
+    }
+}
+
+fn plan_wake_up(words: &[String]) -> Plan {
+    let seconds = seconds(words);
+    Plan {
+        intent: format!("set a wake-up in {seconds} seconds"),
+        input: json!({"seconds": seconds, "note": words.join(" ")}),
+    }
+}
+
+fn plan_read(words: &[String]) -> Plan {
+    let path = path(words);
+    Plan {
+        intent: format!("read {path}"),
+        input: json!({"path": path}),
+    }
+}
+
+fn unit(words: &[String]) -> String {
+    named_unit(words)
+        .or_else(|| word_after(words, &["of", "for", "on"]))
+        .filter(|name| is_unit_name(name))
+        .unwrap_or_else(|| DEFAULT_UNIT.into())
+}
+
+fn named_unit(words: &[String]) -> Option<String> {
+    words
+        .iter()
+        .find(|word| UNIT_SUFFIXES.iter().any(|suffix| word.ends_with(suffix)))
+        .cloned()
+}
+
+fn is_unit_name(name: &str) -> bool {
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || ":-_.@".contains(c))
+}
+
+fn path(words: &[String]) -> String {
+    words
+        .iter()
+        .find(|word| word.contains(['.', '/']))
+        .cloned()
+        .or_else(|| word_after(words, &["in"]))
+        .unwrap_or_else(|| ".".into())
+}
+
+fn seconds(words: &[String]) -> u64 {
+    words
+        .iter()
+        .enumerate()
+        .find_map(|(at, word)| Some(word.parse::<u64>().ok()? * unit_seconds(words.get(at + 1))))
+        .unwrap_or(DEFAULT_WAKE_SECONDS)
+}
+
+fn unit_seconds(word: Option<&String>) -> u64 {
+    match word {
+        Some(word) if word.to_lowercase().starts_with("min") => 60,
+        _ => 1,
+    }
+}
+
+fn word_after(words: &[String], markers: &[&str]) -> Option<String> {
+    let marker = words
+        .iter()
+        .position(|word| markers.contains(&word.to_lowercase().as_str()))?;
+    words[marker + 1..]
+        .iter()
+        .find(|word| !FILLER_WORDS.contains(&word.to_lowercase().as_str()))
+        .cloned()
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.trim_matches(|c: char| !(c.is_alphanumeric() || "._/-@:".contains(c)))
+                .trim_end_matches(['.', ':'])
+        })
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn help(offered: &[String]) -> Reply {
+    let examples: Vec<String> = RULES
+        .iter()
+        .filter(|rule| offered.iter().any(|tool| tool == rule.tool))
+        .map(|rule| format!("- {}", rule.example))
+        .collect();
+    let text = if examples.is_empty() {
+        "I'm a demo model that acts on keywords, but this runner gave me no tools I know."
+            .to_owned()
+    } else {
+        format!(
+            "I'm a demo model that acts on keywords. Try:\n{}",
+            examples.join("\n")
+        )
+    };
+    Reply::new(
+        "No keyword I know is in the message, so I'll say what I can do.",
+        &text,
+    )
+}
+
+fn report(results: &[&Value], messages: &[Value]) -> Reply {
+    let text = results
+        .iter()
+        .map(|result| describe_result(result, messages))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Reply::new(
+        "The tool has answered, so I'll pass on what it said.",
+        &text,
+    )
+}
+
+fn describe_result(result: &Value, messages: &[Value]) -> String {
+    let id = result["tool_use_id"].as_str().unwrap_or_default();
+    let name = tool_name(messages, id).unwrap_or_else(|| "the tool".into());
+    let outcome = match result["is_error"].as_bool() {
+        Some(true) => "failed",
+        _ => "returned",
+    };
+    format!(
+        "`{name}` {outcome}:\n\n```\n{}\n```",
+        text_of(&result["content"]).trim_end()
+    )
+}
+
+fn tool_name(messages: &[Value], id: &str) -> Option<String> {
+    messages
+        .iter()
+        .flat_map(|message| blocks(Some(message)))
+        .find(|block| block["type"] == "tool_use" && block["id"] == id)
+        .and_then(|block| block["name"].as_str().map(str::to_owned))
+}
+
+fn woken(note: &str) -> Reply {
+    Reply::new(
+        "A wake-up I set has come back, so I'll pass on its note.",
+        &format!("Time's up! You asked: \"{note}\""),
+    )
+}
+
+fn wake_up_note(text: &str) -> Option<&str> {
+    let header = text.find(WAKE_UP_HEADER)?;
+    let note = text[header..].split_once('\n')?.1;
+    Some(note.trim())
+}
+
+fn messages(request: &Value) -> &[Value] {
+    request["messages"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn offered_tools(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn blocks(message: Option<&Value>) -> Vec<Value> {
+    match message.map(|message| &message["content"]) {
+        Some(Value::String(text)) => vec![json!({"type": "text", "text": text})],
+        Some(Value::Array(blocks)) => blocks.clone(),
+        _ => vec![],
+    }
+}
+
+fn tool_results(blocks: &[Value]) -> Vec<&Value> {
+    blocks
+        .iter()
+        .filter(|block| block["type"] == "tool_result")
+        .collect()
+}
+
+fn last_text(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .rev()
+        .find(|block| block["type"] == "text")
+        .map(|block| text_of(&block["text"]))
+        .unwrap_or_default()
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_TOOLS: [&str; 4] = ["service_status", "service_logs", "wake_after", "read"];
+
+    fn request(tools: &[&str], messages: Value) -> Value {
+        let tools: Vec<Value> = tools.iter().map(|name| json!({"name": name})).collect();
+        json!({"tools": tools, "messages": messages})
+    }
+
+    fn asked(text: &str) -> Reply {
+        respond(&request(
+            &ALL_TOOLS,
+            json!([{"role": "user", "content": [{"type": "text", "text": text}]}]),
+        ))
+    }
+
+    fn called(text: &str) -> ToolCall {
+        asked(text).tool_call.expect("a tool call")
+    }
+
+    fn strings(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    fn after_tool(result: Value) -> Reply {
+        respond(&request(
+            &ALL_TOOLS,
+            json!([
+                {"role": "user", "content": "list files"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {}}]},
+                {"role": "user", "content": [result]},
+            ]),
+        ))
+    }
+
+    #[test]
+    fn the_keyword_model_always_replies() {
+        let reply = KeywordModel.reply(&request(&[], json!([])));
+        assert!(reply.unwrap().tool_call.is_none());
+    }
+
+    #[test]
+    fn status_checks_the_default_service_when_none_is_named() {
+        let call = called("read your status");
+        assert_eq!(call.name, "service_status");
+        assert_eq!(call.input, json!({"service": DEFAULT_UNIT}));
+    }
+
+    #[test]
+    fn status_checks_the_service_named_after_of() {
+        assert_eq!(
+            called("What is the status of the nginx service?").input,
+            json!({"service": "nginx"})
+        );
+    }
+
+    #[test]
+    fn a_word_with_a_unit_suffix_names_the_service() {
+        assert_eq!(
+            called("is cron.service ok? status please").input,
+            json!({"service": "cron.service"})
+        );
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_a_unit_falls_back_to_the_default() {
+        assert_eq!(
+            called("status for $HOME!x").input,
+            json!({"service": DEFAULT_UNIT})
+        );
+    }
+
+    #[test]
+    fn logs_read_the_latest_lines_of_the_named_service() {
+        let call = called("show me the logs for sshd");
+        assert_eq!(call.name, "service_logs");
+        assert_eq!(call.input, json!({"service": "sshd", "limit": LOG_LINES}));
+    }
+
+    #[test]
+    fn a_reminder_sets_a_wake_up_carrying_the_message() {
+        let call = called("remind me in 5 seconds to stretch");
+        assert_eq!(call.name, "wake_after");
+        assert_eq!(
+            call.input,
+            json!({"seconds": 5, "note": "remind me in 5 seconds to stretch"})
+        );
+    }
+
+    #[test]
+    fn minutes_are_turned_into_seconds() {
+        assert_eq!(called("wake me in 2 minutes").input["seconds"], 120);
+    }
+
+    #[test]
+    fn a_wake_up_without_a_number_uses_the_default() {
+        assert_eq!(called("set a timer").input["seconds"], DEFAULT_WAKE_SECONDS);
+    }
+
+    #[test]
+    fn listing_files_reads_the_top_folder() {
+        let call = called("list the files");
+        assert_eq!(call.name, "read");
+        assert_eq!(call.input, json!({"path": "."}));
+    }
+
+    #[test]
+    fn reading_a_named_file_keeps_its_case() {
+        assert_eq!(
+            called("please read README.md.").input,
+            json!({"path": "README.md"})
+        );
+    }
+
+    #[test]
+    fn listing_a_folder_reads_the_word_after_in() {
+        assert_eq!(
+            called("list the files in docs").input,
+            json!({"path": "docs"})
+        );
+    }
+
+    #[test]
+    fn status_wins_over_read() {
+        assert_eq!(called("read the status").name, "service_status");
+    }
+
+    #[test]
+    fn keywords_match_whatever_the_case() {
+        assert_eq!(called("STATUS").name, "service_status");
+    }
+
+    #[test]
+    fn a_tool_the_runner_does_not_offer_is_never_called() {
+        let reply = respond(&request(
+            &["read"],
+            json!([{"role": "user", "content": "status of sshd"}]),
+        ));
+        assert!(reply.tool_call.is_none());
+    }
+
+    #[test]
+    fn a_later_rule_is_used_when_an_earlier_tool_is_missing() {
+        let reply = respond(&request(
+            &["read"],
+            json!([{"role": "user", "content": "read the status"}]),
+        ));
+        assert_eq!(reply.tool_call.unwrap().name, "read");
+    }
+
+    #[test]
+    fn a_call_says_what_it_will_do_and_why() {
+        let reply = asked("list the files");
+        assert_eq!(reply.text, "Let me read ..");
+        assert_eq!(
+            reply.thinking,
+            "The message mentions \"list\", so I'll read . with the read tool."
+        );
+    }
+
+    #[test]
+    fn call_ids_differ_from_one_request_to_the_next() {
+        let reply = respond(&request(
+            &ALL_TOOLS,
+            json!([
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "hello"},
+                {"role": "user", "content": "list files"},
+            ]),
+        ));
+        assert_eq!(reply.tool_call.unwrap().id, "toolu_demo_3");
+        assert_eq!(called("list files").id, "toolu_demo_1");
+    }
+
+    #[test]
+    fn no_keyword_gets_examples_of_the_offered_tools() {
+        let reply = respond(&request(
+            &["read", "service_logs"],
+            json!([{"role": "user", "content": "hello"}]),
+        ));
+        assert!(reply.tool_call.is_none());
+        assert_eq!(
+            reply.text,
+            format!(
+                "I'm a demo model that acts on keywords. Try:\n- {}\n- {}",
+                RULES[1].example, RULES[3].example
+            )
+        );
+    }
+
+    #[test]
+    fn no_keyword_and_no_tools_says_so() {
+        let reply = respond(&request(
+            &[],
+            json!([{"role": "user", "content": "status"}]),
+        ));
+        assert_eq!(
+            reply.text,
+            "I'm a demo model that acts on keywords, but this runner gave me no tools I know."
+        );
+    }
+
+    #[test]
+    fn a_tool_result_is_passed_on_with_the_tools_name() {
+        let reply = after_tool(
+            json!({"type": "tool_result", "tool_use_id": "t1", "content": "a.txt", "is_error": false}),
+        );
+        assert!(reply.tool_call.is_none());
+        assert_eq!(reply.text, "`read` returned:\n\n```\na.txt\n```");
+    }
+
+    #[test]
+    fn trailing_newlines_of_a_result_are_dropped() {
+        let reply =
+            after_tool(json!({"type": "tool_result", "tool_use_id": "t1", "content": "a\n\n"}));
+        assert_eq!(reply.text, "`read` returned:\n\n```\na\n```");
+    }
+
+    #[test]
+    fn a_failed_tool_is_reported_as_failed() {
+        let reply = after_tool(
+            json!({"type": "tool_result", "tool_use_id": "t1", "content": "no such file", "is_error": true}),
+        );
+        assert_eq!(reply.text, "`read` failed:\n\n```\nno such file\n```");
+    }
+
+    #[test]
+    fn a_result_for_an_unknown_call_names_no_tool() {
+        let reply = after_tool(json!({"type": "tool_result", "tool_use_id": "t9", "content": "x"}));
+        assert_eq!(reply.text, "`the tool` returned:\n\n```\nx\n```");
+    }
+
+    #[test]
+    fn a_result_given_as_blocks_is_joined() {
+        let reply = after_tool(json!({
+            "type": "tool_result", "tool_use_id": "t1",
+            "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
+        }));
+        assert_eq!(reply.text, "`read` returned:\n\n```\na\nb\n```");
+    }
+
+    #[test]
+    fn several_results_are_reported_together() {
+        let reply = respond(&request(
+            &ALL_TOOLS,
+            json!([{"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": "1"},
+                {"type": "tool_result", "tool_use_id": "b", "content": "2"},
+            ]}]),
+        ));
+        assert_eq!(
+            reply.text,
+            "`the tool` returned:\n\n```\n1\n```\n\n`the tool` returned:\n\n```\n2\n```"
+        );
+    }
+
+    #[test]
+    fn a_wake_up_passes_on_its_note_instead_of_acting_on_it() {
+        let text = "[Reply from agent \"wake-up\"]\n[The wake-up you set 5 seconds ago]\nremind me to stretch\n";
+        let reply = asked(text);
+        assert!(reply.tool_call.is_none());
+        assert_eq!(reply.text, "Time's up! You asked: \"remind me to stretch\"");
+    }
+
+    #[test]
+    fn a_wake_up_header_with_no_note_is_treated_as_a_message() {
+        assert_eq!(
+            called("[The wake-up you set, status").name,
+            "service_status"
+        );
+    }
+
+    #[test]
+    fn the_last_text_of_the_latest_message_is_acted_on() {
+        let reply = respond(&request(
+            &ALL_TOOLS,
+            json!([{"role": "user", "content": [
+                {"type": "text", "text": "status"},
+                {"type": "image"},
+                {"type": "text", "text": "list files"},
+            ]}]),
+        ));
+        assert_eq!(reply.tool_call.unwrap().name, "read");
+    }
+
+    #[test]
+    fn a_request_with_no_messages_gets_help() {
+        let reply = respond(&json!({"tools": [{"name": "read"}]}));
+        assert!(reply.text.starts_with("I'm a demo model"));
+    }
+
+    #[test]
+    fn a_message_without_content_gets_help() {
+        let reply = respond(&request(&ALL_TOOLS, json!([{"role": "user"}])));
+        assert!(reply.text.starts_with("I'm a demo model"));
+    }
+
+    #[test]
+    fn words_drop_punctuation_but_keep_paths_and_unit_names() {
+        assert_eq!(
+            words("Hi, read \"src/main.rs\"! foo@bar.service: ... ok."),
+            strings(&["Hi", "read", "src/main.rs", "foo@bar.service", "ok"])
+        );
+    }
+
+    #[test]
+    fn word_after_skips_fillers_and_needs_a_marker() {
+        let words = strings(&["status", "of", "the", "web", "service"]);
+        assert_eq!(word_after(&words, &["of"]), Some("web".into()));
+        assert_eq!(word_after(&words, &["in"]), None);
+        assert_eq!(word_after(&strings(&["of", "the"]), &["of"]), None);
+    }
+
+    #[test]
+    fn text_of_other_values_is_their_json() {
+        assert_eq!(text_of(&json!(3)), "3");
+    }
+}

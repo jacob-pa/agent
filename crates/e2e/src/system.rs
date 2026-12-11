@@ -183,7 +183,7 @@ pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-async fn build_web_page(dist: &Path) -> anyhow::Result<()> {
+pub(crate) async fn build_web_page(dist: &Path) -> anyhow::Result<()> {
     let mut trunk = Command::new("trunk");
     trunk
         .arg("build")
@@ -210,7 +210,7 @@ async fn run_quietly(command: &mut Command, name: &str) -> anyhow::Result<String
 
 pub(crate) struct Ports {
     pub(crate) runner: u16,
-    web: u16,
+    pub(crate) web: u16,
 }
 
 impl Ports {
@@ -225,7 +225,7 @@ impl Ports {
         format!("ws://127.0.0.1:{}/ws", self.runner)
     }
 
-    fn web_origin(&self) -> String {
+    pub(crate) fn web_origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.web)
     }
 }
@@ -305,22 +305,30 @@ static_dir = "{dist}"
 }
 
 pub(crate) fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
+    spawn_service(runner_command(binary, config), "runner")
+}
+
+pub(crate) fn runner_command(binary: &Path, config: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .arg(config)
         .env("ANTHROPIC_API_KEY", API_KEY)
         .env_remove("ANTHROPIC_AUTH_TOKEN")
         .env("RUST_LOG", "warn");
-    spawn_service(command, "runner")
+    command
 }
 
 fn spawn_web(binary: &Path, config: &Path) -> anyhow::Result<Child> {
-    let mut command = Command::new(binary);
-    command.arg("--config").arg(config).arg("web");
-    spawn_service(command, "ui-linux web")
+    spawn_service(web_command(binary, config), "ui-linux web")
 }
 
-fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
+pub(crate) fn web_command(binary: &Path, config: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command.arg("--config").arg(config).arg("web");
+    command
+}
+
+pub(crate) fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
