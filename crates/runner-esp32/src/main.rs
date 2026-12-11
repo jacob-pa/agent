@@ -21,11 +21,14 @@
 //! certificate's Common Name only, so Gemini's wildcard `*.googleapis.com` may be rejected. The
 //! chip has no clock, so expiry is not checked. TLS 1.3 only.
 //!
-//! The session lives in RAM, so a restart loses it, and `[esp32].max_tokens` replaces
-//! `[agent].max_tokens` because a whole reply is held in memory. Running out of heap cannot be
-//! returned as an error: the panic handler prints a backtrace and restarts the chip, as does any
-//! startup error after a 10 second pause. While idle, Wi-Fi modem power saving lets the radio
-//! sleep between DTIM beacons; deep sleep would drop Wi-Fi and the session.
+//! The agent's memory notes live in the `memory` partition of `partitions.csv`, which
+//! `espflash.toml` makes espflash write, and survive restarts and reflashing; erase them with
+//! `espflash erase-parts memory`. The session lives in RAM, so a restart loses it, and
+//! `[esp32].max_tokens` replaces `[agent].max_tokens` because a whole reply is held in memory.
+//! Running out of heap cannot be returned as an error: the panic handler prints a backtrace and
+//! restarts the chip, as does any startup error after a 10 second pause. While idle, Wi-Fi modem
+//! power saving lets the radio sleep between DTIM beacons; deep sleep would drop Wi-Fi and the
+//! session.
 
 #![no_std]
 #![no_main]
@@ -41,6 +44,7 @@ mod wifi;
 
 use alloc::boxed::Box;
 use alloc::vec;
+use alloc::vec::Vec;
 
 use embassy_executor::Spawner;
 use embassy_net::Stack;
@@ -53,8 +57,10 @@ use runner::hub::Hub;
 use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::session::Session;
-use runner::tools::Toolbox;
+use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
+use runner::tools::{Tool, Toolbox};
+use runner_esp32::memory::FlashMemory;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
 use runner_esp32::tools::sniff::SniffTool;
@@ -67,6 +73,7 @@ use platform::chip::EspChip;
 use platform::clock::EmbassyClock;
 use platform::credentials::ApiKey;
 use platform::http::{EspHttp, TcpState};
+use platform::memory::PartitionFlash;
 use platform::multicast::EspMulticast;
 use platform::power::WifiPowerSaving;
 use platform::scanner::RadioScanner;
@@ -102,6 +109,7 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     );
     let config = config::built_in()?;
     let secrets = secrets::built_in()?;
+    let memory = platform::memory::open(peripherals.FLASH).await?;
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
     let sniffer = EspSniffer::new(controller.sniffer());
     spawner.spawn(wifi::stay_connected(controller)?);
@@ -111,7 +119,7 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     serve_clients(spawner, stack, hub, clients, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
     let chip = EspChip::new(peripherals.TSENS, stack)?;
-    let tools = device_tools(hub, stack, sniffer, chip);
+    let tools = device_tools(hub, stack, sniffer, chip, memory);
     build_agent(hub, stack, config, &secrets, tools).run().await;
     Ok(())
 }
@@ -168,14 +176,17 @@ fn device_tools(
     stack: Stack<'static>,
     sniffer: EspSniffer,
     chip: EspChip,
+    memory: &'static FlashMemory<PartitionFlash>,
 ) -> Toolbox {
-    Toolbox::new(vec![
+    let mut tools: Vec<Box<dyn Tool>> = vec![
         Box::new(DiscoverTool::new(EspMulticast::new(stack))),
         Box::new(ScanTool::new(RadioScanner)),
         Box::new(SniffTool::new(sniffer)),
         Box::new(StatusTool::new(chip)),
         Box::new(WakeAfterTool::new(hub)),
-    ])
+    ];
+    tools.extend(memory_tools(memory));
+    Toolbox::new(tools)
 }
 
 // A panic has already been printed with its backtrace; restarting gets the device serving again.

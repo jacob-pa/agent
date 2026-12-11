@@ -36,6 +36,7 @@ pub struct RunnerConfig {
     pub listen: String,
     pub session_file: PathBuf,
     pub read_folder: Option<PathBuf>,
+    pub memory_folder: Option<PathBuf>,
     #[serde(default)]
     pub service_logs: bool,
     #[serde(default)]
@@ -107,6 +108,20 @@ mod tests {
         assert_eq!(
             Config::parse(&text).unwrap().runner.read_folder,
             Some(PathBuf::from("work"))
+        );
+    }
+
+    #[test]
+    fn memory_folder_is_optional() {
+        assert_eq!(Config::parse(VALID).unwrap().runner.memory_folder, None);
+    }
+
+    #[test]
+    fn memory_folder_can_be_set() {
+        let text = VALID.replace("[runner]", "[runner]\nmemory_folder = \"memory\"");
+        assert_eq!(
+            Config::parse(&text).unwrap().runner.memory_folder,
+            Some(PathBuf::from("memory"))
         );
     }
 

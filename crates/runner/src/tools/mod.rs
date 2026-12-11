@@ -10,6 +10,8 @@ use serde_json::Value;
 
 use llm::conversation::ToolSpec;
 
+pub mod memory;
+
 #[derive(Default)]
 pub struct Toolbox {
     tools: Vec<Box<dyn Tool>>,

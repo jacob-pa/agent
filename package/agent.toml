@@ -31,6 +31,10 @@ session_file = "session.jsonl"
 # Linux only: lets the agent read files and list folders inside this folder, and nowhere else.
 # The agent is not told where the folder is. Leave it out to give the agent no read tool.
 # read_folder = "workspace"
+# Linux only: gives the agent a memory of named text notes that survives restarts, kept here as
+# one file per note (a / in a note's key is a subfolder). Created if missing. Leave it out to
+# give the agent no memory tools. The ESP32 always has them, in its own flash partition.
+# memory_folder = "memory"
 # Linux only: lets the agent read the journal of any systemd service it names, as far as the
 # runner's user may read it. Off unless set.
 # service_logs = true

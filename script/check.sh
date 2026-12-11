@@ -99,8 +99,10 @@ build_wasm() {
 }
 
 build_esp32() {
-    step "Building the ESP32 firmware"
+    step "Building the ESP32 firmware and checking it fits its partition"
     (cd "$ESP32_FIRMWARE" && cargo build --release)
+    (cd "$ESP32_FIRMWARE" && espflash save-image --chip esp32c3 \
+        "target/$ESP32_TARGET/release/runner-esp32" "target/$ESP32_TARGET/release/runner-esp32.bin")
 }
 
 build_pi_zero_2_w() {

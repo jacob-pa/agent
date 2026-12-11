@@ -139,6 +139,9 @@ The agent tells the port before it waits and after work arrives, and not at all 
 **The `read`, `service_logs` and `service_status` tools are Linux only and live in `runner-linux` (`src/tools/`).**
 They need a file system, a journal or systemd, which the ESP32 lacks. Each implements the core's `Tool` trait, so the agent loop is unchanged. Each tool is off until `agent.toml` turns it on.
 
+**The agent's memory is a `Memory` port with four tools (`memory_list`, `_get`, `_set`, `_delete`) in `runner::tools::memory`; each platform stores the notes its own way.**
+Notes are named text that outlives the session, so the agent can keep what it learned across restarts and resets. The tools check keys, sizes and the key count against the port's `Limits`, so a store only stores. A key is letters, digits, `_ - .` and `/`, with no empty, `.` or `..` part, so on Linux it is also a safe relative path: one file per note under `memory_folder`, written aside and renamed into place, which a person can read and edit; files whose names are not keys are ignored. The ESP32 keeps them in a `memory` flash partition (`partitions.csv`, 256 KiB at the top of a 4 MB flash) as a `sequential-storage` map, which wear-levels and survives power loss mid-write; 64 notes of 1 KiB leave room for its garbage collection. A partition that cannot be read as a map, such as one holding an older image, is erased at boot. Its listing skips a page whose state cannot be read rather than failing, a `sequential-storage` choice we accept since the chip's own flash does not fail reads.
+
 **Each tool implements `Tool` (one spec, one `run`); the agent holds a `Toolbox`, a plain collection that finds a tool by name.**
 A tool then only knows about itself, and name lookup and the unknown-tool error live in one place. Each platform fills the toolbox with the tools it can offer.
 

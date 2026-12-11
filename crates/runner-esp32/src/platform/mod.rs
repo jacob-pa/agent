@@ -2,6 +2,7 @@ pub mod chip;
 pub mod clock;
 pub mod credentials;
 pub mod http;
+pub mod memory;
 pub mod multicast;
 pub mod power;
 pub mod requests;

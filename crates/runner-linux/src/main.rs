@@ -50,6 +50,7 @@ use config::{Config, PeerConfig, RunnerConfig};
 use platform::clock::TokioClock;
 use platform::credentials::{Auth, Environment, ProcessEnvironment};
 use platform::http::ReqwestHttp;
+use platform::memory::FileMemory;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
 use tools::{
@@ -162,7 +163,9 @@ fn runner_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
         service_logs_tool(runner),
         service_status_tool(runner),
     ];
-    Ok(tools.into_iter().flatten().collect())
+    let mut tools: Vec<Box<dyn Tool>> = tools.into_iter().flatten().collect();
+    tools.extend(memory_tools(runner)?);
+    Ok(tools)
 }
 
 fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn Tool>>> {
@@ -188,6 +191,15 @@ fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
     }
     tracing::info!("the agent may read the status of any service");
     Some(Box::new(ServiceStatusTool::new(Systemctl::new())))
+}
+
+fn memory_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
+    let Some(folder) = &runner.memory_folder else {
+        return Ok(Vec::new());
+    };
+    tracing::info!(folder = %folder.display(), "the agent keeps its memory in this folder");
+    let memory = runner::leak(FileMemory::open(folder)?);
+    Ok(runner::tools::memory::memory_tools(memory))
 }
 
 fn peer_tools(hub: &'static Hub, peers: &[PeerConfig]) -> Vec<Box<dyn Tool>> {
@@ -296,6 +308,7 @@ mod tests {
             listen: "unused".into(),
             session_file: "unused".into(),
             read_folder,
+            memory_folder: None,
             service_logs,
             service_status,
         }
@@ -566,6 +579,43 @@ mod tests {
         assert!(logs.contains(&format!("the agent may read this folder folder={folder}")));
         assert!(logs.contains("the agent may read the logs of any service"));
         assert!(logs.contains("the agent may read the status of any service"));
+    }
+
+    #[test]
+    fn a_memory_folder_gives_the_agent_the_memory_tools() {
+        let logs = Logs::capture();
+        let folder = tempfile::tempdir().unwrap();
+        let memory = folder.path().join("memory");
+        let runner = RunnerConfig {
+            memory_folder: Some(memory.clone()),
+            ..runner_config(None, true, false)
+        };
+        assert_eq!(
+            tool_names(&runner),
+            [
+                "service_logs",
+                "memory_list",
+                "memory_get",
+                "memory_set",
+                "memory_delete"
+            ]
+        );
+        assert!(memory.is_dir());
+        let expected = format!(
+            "the agent keeps its memory in this folder folder={}",
+            memory.display()
+        );
+        assert!(logs.text().contains(&expected));
+    }
+
+    #[test]
+    fn a_memory_folder_that_cannot_be_made_is_an_error() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let runner = RunnerConfig {
+            memory_folder: Some(file.path().join("memory")),
+            ..runner_config(None, false, false)
+        };
+        assert!(runner_tools(&runner).is_err());
     }
 
     #[test]

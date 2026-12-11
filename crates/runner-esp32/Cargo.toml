@@ -15,9 +15,12 @@ bench = false
 [dependencies]
 anyhow = { version = "1.0.105", default-features = false }
 async-trait = "0.1.92"
+embassy-sync = "0.9.0"
+embedded-storage-async = "0.4.2"
 httparse = { version = "1.10.1", default-features = false }
 llm = { path = "../llm", default-features = false }
 runner = { path = "../runner", default-features = false }
+sequential-storage = { version = "8.0.2", features = ["alloc"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
 simple-dns = { version = "0.13.1", default-features = false, features = ["alloc"] }
 
@@ -28,17 +31,18 @@ embedded-io-async = "0.7.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 der = { version = "0.8.3", default-features = false, features = ["heapless"] }
+embassy-embedded-hal = "0.6.0"
 embassy-executor = "0.10.0"
 embassy-futures = "0.1.2"
 embassy-net = { version = "0.9.1", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }
-embassy-sync = "0.9.0"
 embassy-time = "0.5.2"
 esp-alloc = { version = "0.11.0", features = ["esp32c3"] }
 esp-backtrace = { version = "0.20.0", features = ["custom-halt", "esp32c3", "panic-handler", "println"] }
-esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32c3"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32c3", "embedded-storage"] }
 esp-hal = { version = "~1.2.3", features = ["esp32c3", "log-04", "unstable"] }
 esp-println = { version = "0.18.0", features = ["esp32c3", "log-04"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["esp32c3", "log-04", "unstable", "wifi", "sniffer"] }
+esp-storage = { version = "0.10.0", features = ["esp32c3"] }
 esp-rtos = { version = "0.4.0", features = ["esp32c3", "esp-radio", "embassy", "log-04"] }
 log = "0.4.35"
 picoserve = { version = "0.21.0", features = ["embassy", "ws"] }
