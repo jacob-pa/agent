@@ -50,18 +50,16 @@ fn serve_sites(
     addresses: &[SocketAddr],
     files: &'static FolderFiles,
 ) -> anyhow::Result<&'static Sites> {
-    let listeners = site::bind(addresses)?;
-    let mut ports: Vec<u16> = listeners.iter().map(site::port_of).collect();
-    ports.dedup();
-    let sites = runner::leak(Sites::new(ports));
-    for listener in listeners {
-        site::spawn(listener, sites, files);
+    let sites = runner::leak(Sites::new(site::ports(addresses)?));
+    for &address in addresses {
+        site::spawn(address, sites, files);
     }
     Ok(sites)
 }
 
 #[cfg(test)]
 mod tests {
+    use runner::platform::files::Folder;
     use serde_json::json;
 
     use super::*;
@@ -79,11 +77,6 @@ mod tests {
     async fn call(tools: &Tools, name: &str, input: serde_json::Value) -> anyhow::Result<String> {
         let tool = tools.iter().find(|tool| tool.spec().name == name).unwrap();
         tool.call(&input).await
-    }
-
-    fn port_in(output: &str) -> u16 {
-        let ports = output.split("websites: ").nth(1).unwrap();
-        ports.split('.').next().unwrap().parse().unwrap()
     }
 
     #[test]
@@ -133,44 +126,86 @@ mod tests {
         assert!(build(&missing).await.is_err());
     }
 
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    fn serving_on(folder: &std::path::Path, port: u16) -> String {
+        format!(
+            "folder = \"{}\"\nserve_on = [\"127.0.0.1:{port}\"]",
+            folder.display()
+        )
+    }
+
+    fn listening(port: u16) -> bool {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    }
+
+    async fn eventually(condition: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
+    }
+
     #[tokio::test]
-    async fn an_address_that_cannot_be_listened_on_is_an_error() {
+    async fn each_address_needs_a_fixed_port_of_its_own() {
+        let folder = tempfile::tempdir().unwrap();
+        for addresses in ["\"127.0.0.1:0\"", "\"127.0.0.1:7\", \"[::1]:7\""] {
+            let text = format!(
+                "folder = \"{}\"\nserve_on = [{addresses}]",
+                folder.path().display()
+            );
+            let error = build(&text).await.err().unwrap();
+            assert!(
+                error.to_string().starts_with("serve_on needs a fixed port"),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_port_taken_by_another_program_leaves_the_folder_unserved_and_logs() {
+        let logs = Logs::capture();
         let folder = tempfile::tempdir().unwrap();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let text = format!(
-            "folder = \"{}\"\nserve_on = [\"{}\"]",
-            folder.path().display(),
-            taken.local_addr().unwrap()
-        );
-        let error = build(&text).await.err().unwrap();
+        let address = taken.local_addr().unwrap();
+        let files = runner::leak(FolderFiles::open(folder.path(), false).unwrap());
+        let sites = serve_sites(&[address], files).unwrap();
+        sites.serve(address.port(), Folder::TOP).unwrap();
+        eventually(|| sites.folder_on(address.port()).is_none()).await;
         assert!(
-            error
-                .to_string()
-                .starts_with("listening for websites on 127.0.0.1:")
+            logs.text()
+                .contains("cannot listen for the agent's website")
         );
     }
 
     #[tokio::test]
-    async fn serves_a_folder_it_was_told_to_over_http_with_the_sandbox() {
+    async fn listens_only_while_a_folder_is_served_over_http_with_the_sandbox() {
         let folder = tempfile::tempdir().unwrap();
-        let text = format!(
-            "folder = \"{}\"\nserve_on = [\"127.0.0.1:0\"]",
-            folder.path().display()
-        );
-        let tools = build(&text).await.unwrap();
+        let port = free_port();
+        let tools = build(&serving_on(folder.path(), port)).await.unwrap();
         assert_eq!(names(&tools)[5..], ["serve", "unserve"]);
-        let description = tools[5].spec().description;
-        let port = port_in(&description);
+        assert!(
+            tools[5]
+                .spec()
+                .description
+                .contains(&format!("websites: {port}."))
+        );
         let page = format!("http://127.0.0.1:{port}/");
         let input = json!({"path": "site/index.html", "text": "<h1>Hello</h1>"});
         call(&tools, "file_write", input).await.unwrap();
-
-        let idle = reqwest::get(&page).await.unwrap();
-        assert_eq!(idle.status(), 404);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!listening(port));
 
         call(&tools, "serve", json!({"folder": "site", "port": port}))
             .await
             .unwrap();
+        eventually(|| listening(port)).await;
         let served = reqwest::get(&page).await.unwrap();
         assert_eq!(served.status(), 200);
         assert_eq!(served.headers()["content-type"], "text/html; charset=utf-8");
@@ -187,6 +222,10 @@ mod tests {
         call(&tools, "unserve", json!({"port": port}))
             .await
             .unwrap();
-        assert_eq!(reqwest::get(&page).await.unwrap().status(), 404);
+        eventually(|| !listening(port)).await;
+        call(&tools, "serve", json!({"folder": "site", "port": port}))
+            .await
+            .unwrap();
+        eventually(|| listening(port)).await;
     }
 }

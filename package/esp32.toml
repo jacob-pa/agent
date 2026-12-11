@@ -57,6 +57,7 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # `espflash erase-parts files`. serve_ports (at most 2) gives the agent serve and unserve, to serve
 # a folder of them as a static website at http://<address>:<port>/. Anyone on the network can then
 # read that folder: visitors can only GET files, and pages run sandboxed, unable to open
-# connections or send forms. Nothing is served after a restart until the agent serves it again.
+# connections or send forms. A port is listened on only while a folder is served there, and
+# nothing is served after a restart until the agent serves it again.
 [tools.files]
 # serve_ports = [80]

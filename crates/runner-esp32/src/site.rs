@@ -12,9 +12,11 @@ use crate::platform::flash::PartitionFlash;
 
 const HTTP_BUFFER: usize = 1024;
 const TCP_BUFFER: usize = 1536;
+const SHUTDOWN_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(2);
 
 pub type SiteFiles = FlashFiles<PartitionFlash>;
 
+// Listens only while the agent serves a folder on the port.
 #[embassy_executor::task(pool_size = MAX_SITE_PORTS)]
 pub async fn serve(
     stack: Stack<'static>,
@@ -26,9 +28,15 @@ pub async fn serve(
     let config = picoserve::Config::const_default();
     let mut http = [0; HTTP_BUFFER];
     let (mut rx, mut tx) = ([0; TCP_BUFFER], [0; TCP_BUFFER]);
-    Server::new(&router, &config, &mut http)
-        .listen_and_serve(usize::from(port), stack, port, &mut rx, &mut tx)
-        .await;
+    while sites.until_served(port).await.is_ok() {
+        log::info!("serving the agent's website on port {port}");
+        let unserved = async { sites.until_unserved(port).await.ok() };
+        Server::new(&router, &config, &mut http)
+            .with_graceful_shutdown(unserved, SHUTDOWN_TIMEOUT)
+            .listen_and_serve(usize::from(port), stack, port, &mut rx, &mut tx)
+            .await;
+        log::info!("stopped serving the agent's website on port {port}");
+    }
 }
 
 struct Site {

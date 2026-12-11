@@ -28,6 +28,7 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
 
     let port = demo.site_port();
     let page = format!("http://127.0.0.1:{port}/");
+    assert!(!listening(port));
     let (_, reply) = demo.ask(&format!("serve site on {port}")).await.unwrap();
     assert!(
         reply.contains(&format!("Serving site/ on port {port}.")),
@@ -50,7 +51,13 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
         reply.contains(&format!("Stopped serving site/ on port {port}.")),
         "{reply}"
     );
-    assert_eq!(reqwest::get(&page).await.unwrap().status(), 404);
+    for _ in 0..200 {
+        if !listening(port) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!listening(port));
     let (_, reply) = demo.ask("delete site/index.html").await.unwrap();
     assert!(reply.contains("Deleted site/index.html."), "{reply}");
 
@@ -93,6 +100,10 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     for port in ports {
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
+}
+
+fn listening(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
 #[tokio::test(flavor = "multi_thread")]

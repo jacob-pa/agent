@@ -1,9 +1,9 @@
-//! One HTTP server per address in `serve_on`, each started with the runner and answering through
-//! [`runner::sites::respond`], which serves nothing until the agent calls `serve`.
+//! One task per address in `serve_on`, which listens there only while the agent serves a folder
+//! on its port, answering through [`runner::sites::respond`].
 
 use std::net::SocketAddr;
 
-use anyhow::Context;
+use anyhow::bail;
 use axum::Router;
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -12,30 +12,53 @@ use tokio::net::TcpListener;
 
 use super::folder::FolderFiles;
 
-pub fn bind(addresses: &[SocketAddr]) -> anyhow::Result<Vec<TcpListener>> {
-    addresses.iter().map(bind_one).collect()
-}
-
-fn bind_one(address: &SocketAddr) -> anyhow::Result<TcpListener> {
-    let listener = std::net::TcpListener::bind(address)
-        .with_context(|| format!("listening for websites on {address}"))?;
-    listener.set_nonblocking(true)?;
-    Ok(TcpListener::from_std(listener)?)
-}
-
-pub fn port_of(listener: &TcpListener) -> u16 {
-    listener.local_addr().map_or(0, |address| address.port())
-}
-
-pub fn spawn(listener: TcpListener, sites: &'static Sites, files: &'static FolderFiles) {
-    let port = port_of(&listener);
-    if let Ok(address) = listener.local_addr() {
-        tracing::info!("the agent's websites will be served on http://{address}/");
+/// The tasks wait on their port, so each address needs a fixed port of its own.
+pub fn ports(addresses: &[SocketAddr]) -> anyhow::Result<Vec<u16>> {
+    let mut ports = Vec::new();
+    for address in addresses {
+        let port = address.port();
+        if port == 0 || ports.contains(&port) {
+            bail!("serve_on needs a fixed port for each address, each port once: {address}");
+        }
+        ports.push(port);
     }
+    Ok(ports)
+}
+
+pub fn spawn(address: SocketAddr, sites: &'static Sites, files: &'static FolderFiles) {
+    tokio::spawn(async move {
+        while sites.until_served(address.port()).await.is_ok() {
+            serve_until_unserved(address, sites, files).await;
+        }
+    });
+}
+
+async fn serve_until_unserved(
+    address: SocketAddr,
+    sites: &'static Sites,
+    files: &'static FolderFiles,
+) {
+    let port = address.port();
+    let listener = match TcpListener::bind(address).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            tracing::error!(%address, %error, "cannot listen for the agent's website, so it is not served");
+            sites.unserve(port).ok();
+            return;
+        }
+    };
+    tracing::info!("serving the agent's website on http://{address}/");
     let router = Router::new().fallback(move |method: Method, uri: Uri| async move {
         page(sites, files, port, &method, &uri).await
     });
-    tokio::spawn(async move { axum::serve(listener, router).await });
+    let unserved = async move {
+        sites.until_unserved(port).await.ok();
+    };
+    axum::serve(listener, router)
+        .with_graceful_shutdown(unserved)
+        .await
+        .ok();
+    tracing::info!(%address, "stopped serving the agent's website");
 }
 
 async fn page(

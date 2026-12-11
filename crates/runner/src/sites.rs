@@ -1,7 +1,9 @@
 //! The websites the agent serves from its files, one folder per configured port, and the answer
 //! to each request, so both runners only pass requests in and write the answers out. Only `GET`
-//! is served: visitors read pages and never reach the agent. What is served is kept in memory, so
-//! a restart serves nothing until the agent calls `serve` again.
+//! is served: visitors read pages and never reach the agent. A runner listens on a port only
+//! while a folder is served there: its task for the port waits in [`Sites::until_served`] and
+//! stops listening when [`Sites::until_unserved`] returns. What is served is kept in memory, so a
+//! restart serves nothing until the agent calls `serve` again.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -11,6 +13,7 @@ use core::cell::RefCell;
 use anyhow::{anyhow, bail};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 
 use crate::platform::files::{FilePath, Files, Folder};
 
@@ -27,14 +30,18 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("cache-control", "no-cache"),
 ];
 
+// Each port has one task waiting on its signal, which wakes it whenever the port is served or
+// unserved; the task then checks which, so a wake-up it missed while busy is never lost.
 pub struct Sites {
     ports: Vec<u16>,
+    changed: Vec<Signal<CriticalSectionRawMutex, ()>>,
     served: Mutex<CriticalSectionRawMutex, RefCell<BTreeMap<u16, Folder>>>,
 }
 
 impl Sites {
     pub fn new(ports: Vec<u16>) -> Self {
         Self {
+            changed: ports.iter().map(|_| Signal::new()).collect(),
             ports,
             served: Mutex::new(RefCell::new(BTreeMap::new())),
         }
@@ -46,17 +53,44 @@ impl Sites {
 
     /// Returns the folder this replaces, if one was served on the port.
     pub fn serve(&self, port: u16, folder: Folder) -> anyhow::Result<Option<Folder>> {
-        self.check_port(port)?;
-        Ok(self
+        let changed = self.changed_on(port)?;
+        let replaced = self
             .served
-            .lock(|served| served.borrow_mut().insert(port, folder)))
+            .lock(|served| served.borrow_mut().insert(port, folder));
+        changed.signal(());
+        Ok(replaced)
     }
 
     pub fn unserve(&self, port: u16) -> anyhow::Result<Folder> {
-        self.check_port(port)?;
-        self.served
+        let changed = self.changed_on(port)?;
+        let folder = self
+            .served
             .lock(|served| served.borrow_mut().remove(&port))
-            .ok_or_else(|| anyhow!("nothing is served on port {port}"))
+            .ok_or_else(|| anyhow!("nothing is served on port {port}"))?;
+        changed.signal(());
+        Ok(folder)
+    }
+
+    pub async fn until_served(&self, port: u16) -> anyhow::Result<()> {
+        self.until(port, true).await
+    }
+
+    pub async fn until_unserved(&self, port: u16) -> anyhow::Result<()> {
+        self.until(port, false).await
+    }
+
+    async fn until(&self, port: u16, served: bool) -> anyhow::Result<()> {
+        let changed = self.changed_on(port)?;
+        while self.folder_on(port).is_some() != served {
+            changed.wait().await;
+        }
+        Ok(())
+    }
+
+    fn changed_on(&self, port: u16) -> anyhow::Result<&Signal<CriticalSectionRawMutex, ()>> {
+        self.check_port(port)?;
+        let index = self.ports.iter().position(|&each| each == port);
+        Ok(&self.changed[index.unwrap_or_default()])
     }
 
     pub fn folder_on(&self, port: u16) -> Option<Folder> {
@@ -256,6 +290,32 @@ mod tests {
     fn unserving_an_idle_port_is_an_error() {
         let error = sites().unserve(8081).unwrap_err();
         assert_eq!(error.to_string(), "nothing is served on port 8081");
+    }
+
+    #[tokio::test]
+    async fn a_port_waits_until_it_is_served_and_then_until_it_is_not() {
+        let sites = crate::leak(sites());
+        let waiting = tokio::spawn(async { sites.until_served(8081).await.unwrap() });
+        tokio::task::yield_now().await;
+        sites.serve(8080, folder("other")).unwrap();
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        sites.serve(8081, folder("site")).unwrap();
+        waiting.await.unwrap();
+        sites.until_served(8081).await.unwrap();
+
+        let waiting = tokio::spawn(async { sites.until_unserved(8081).await.unwrap() });
+        sites.serve(8081, folder("again")).unwrap();
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        sites.unserve(8081).unwrap();
+        waiting.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_on_a_port_not_set_aside_is_an_error() {
+        assert!(sites().until_served(80).await.is_err());
+        assert!(sites().until_unserved(80).await.is_err());
     }
 
     #[tokio::test]
