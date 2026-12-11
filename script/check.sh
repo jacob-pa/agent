@@ -115,7 +115,6 @@ check_esp32_image_fits() {
         echo "The firmware is $image_bytes bytes, more than its $partition_bytes byte partition: shrink it or resize the partitions in $ESP32_FIRMWARE/partitions.csv."
         return 1
     fi
-    echo "The firmware is $image_bytes bytes, $(( 100 * image_bytes / partition_bytes ))% of its $partition_bytes byte partition."
 }
 
 build_pi_zero_2_w() {
