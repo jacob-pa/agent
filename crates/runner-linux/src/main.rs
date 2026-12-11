@@ -42,7 +42,7 @@ use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
 use runner::tools::wait_for_agents::WaitForAgentsTool;
 use runner::tools::wake_after::WakeAfterTool;
-use runner::tools::{Tool, Toolbox};
+use runner::tools::{AnyTool, Toolbox};
 use tokio::net::TcpListener;
 use tokio::task::JoinError;
 
@@ -157,18 +157,18 @@ fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
     Ok(Toolbox::new(tools))
 }
 
-fn runner_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
+fn runner_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn AnyTool>>> {
     let tools = [
         read_tool(runner)?,
         service_logs_tool(runner),
         service_status_tool(runner),
     ];
-    let mut tools: Vec<Box<dyn Tool>> = tools.into_iter().flatten().collect();
+    let mut tools: Vec<Box<dyn AnyTool>> = tools.into_iter().flatten().collect();
     tools.extend(memory_tools(runner)?);
     Ok(tools)
 }
 
-fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn Tool>>> {
+fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn AnyTool>>> {
     let Some(folder) = &runner.read_folder else {
         return Ok(None);
     };
@@ -177,7 +177,7 @@ fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn Tool>>> {
     Ok(Some(Box::new(ReadTool::new(folder))))
 }
 
-fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
+fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn AnyTool>> {
     if !runner.service_logs {
         return None;
     }
@@ -185,7 +185,7 @@ fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
     Some(Box::new(ServiceLogsTool::new(Journalctl::new())))
 }
 
-fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
+fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn AnyTool>> {
     if !runner.service_status {
         return None;
     }
@@ -193,7 +193,7 @@ fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
     Some(Box::new(ServiceStatusTool::new(Systemctl::new())))
 }
 
-fn memory_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
+fn memory_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn AnyTool>>> {
     let Some(folder) = &runner.memory_folder else {
         return Ok(Vec::new());
     };
@@ -202,7 +202,7 @@ fn memory_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
     Ok(runner::tools::memory::memory_tools(memory))
 }
 
-fn peer_tools(hub: &'static Hub, peers: &[PeerConfig]) -> Vec<Box<dyn Tool>> {
+fn peer_tools(hub: &'static Hub, peers: &[PeerConfig]) -> Vec<Box<dyn AnyTool>> {
     if peers.is_empty() {
         return Vec::new();
     }

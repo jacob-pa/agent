@@ -232,7 +232,7 @@ mod tests {
     use crate::hub::{drain, test_hub};
     use crate::platform::power::PowerSavingSpy;
     use crate::platform::store::StoreSpy;
-    use crate::tools::{Tool, ToolSpy};
+    use crate::tools::{AnyTool, AnyToolSpy};
     use llm::conversation::{ToolSpec, parse_tool_input};
     use llm::model::{EventSink, Model, StreamEvent};
 
@@ -250,7 +250,7 @@ mod tests {
     struct Harness {
         agent: Agent,
         model: ModelSpy,
-        tools: ToolSpy,
+        tools: AnyToolSpy,
         store: StoreSpy,
         events: Receiver<'static, ServerMsg>,
     }
@@ -267,7 +267,8 @@ mod tests {
         let (hub, store) = test_hub(vec![Message::user_text("hi")]);
         store.append.returns.set_fn(|_| Ok(()));
         let events = hub.lock().await.connect_client().events;
-        let (model, tools) = (ModelSpy::default(), ToolSpy::default());
+        let (model, tools) = (ModelSpy::default(), AnyToolSpy::default());
+        tools.name.returns.set_fn(|_| "echo");
         tools.spec.returns.set_fn(|_| echo_spec());
         let agent = Agent::new(hub, Box::new(model.clone()), toolbox(&tools), clock(), 3);
         Harness {
@@ -283,8 +284,8 @@ mod tests {
         Box::new(crate::test_clock::TokioClock::new())
     }
 
-    fn toolbox(tool: &ToolSpy) -> Toolbox {
-        Toolbox::new(vec![Box::new(tool.clone()) as Box<dyn Tool>])
+    fn toolbox(tool: &AnyToolSpy) -> Toolbox {
+        Toolbox::new(vec![Box::new(tool.clone()) as Box<dyn AnyTool>])
     }
 
     // The spy does not capture the event sink, so streaming needs a hand-written model.
@@ -440,9 +441,9 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({"x": 1}))]),
             reply(StopReason::EndTurn, vec![text("done")]),
         ]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.run_turn().await;
-        assert_eq!(harness.tools.run.arguments, [json!({"x": 1})]);
+        assert_eq!(harness.tools.call.arguments, [json!({"x": 1})]);
         assert_eq!(
             messages(&harness).await[2],
             Message::user(vec![tool_result("t1", "out", false)])
@@ -456,7 +457,7 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
             reply(StopReason::EndTurn, vec![]),
         ]);
-        harness.tools.run.returns.set([Err(anyhow!("boom"))]);
+        harness.tools.call.returns.set([Err(anyhow!("boom"))]);
         harness.agent.run_turn().await;
         assert_eq!(
             messages(&harness).await[2],
@@ -475,7 +476,7 @@ mod tests {
             reply(StopReason::EndTurn, vec![]),
         ]);
         harness.agent.run_turn().await;
-        assert!(harness.tools.run.arguments.is_empty());
+        assert!(harness.tools.call.arguments.is_empty());
         assert_eq!(
             messages(&harness).await[2],
             Message::user(vec![tool_result(
@@ -502,7 +503,7 @@ mod tests {
         ]);
         harness
             .tools
-            .run
+            .call
             .returns
             .set([Ok("1".into()), Ok("2".into())]);
         harness.agent.run_turn().await;
@@ -523,7 +524,7 @@ mod tests {
             vec![text("checking"), tool_call("t1", parse_tool_input("{\"a"))],
         )]);
         harness.agent.run_turn().await;
-        assert!(harness.tools.run.arguments.is_empty());
+        assert!(harness.tools.call.arguments.is_empty());
         assert_eq!(
             messages(&harness).await[1],
             Message::assistant(vec![text("checking")])
@@ -623,7 +624,7 @@ mod tests {
             .stream
             .returns
             .set([reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))])]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.run_turn().await;
         assert_eq!(harness.model.stream.arguments.len(), 1);
         assert_eq!(
@@ -690,11 +691,11 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
             reply(StopReason::EndTurn, vec![text("done")]),
         ]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.hub.submit("go").await.unwrap();
         harness.agent.hub.detach().await;
         harness.agent.run().await;
-        assert_eq!(harness.tools.run.arguments.len(), 1);
+        assert_eq!(harness.tools.call.arguments.len(), 1);
         assert_eq!(
             drain(&mut harness.events).last(),
             Some(&ServerMsg::TurnDone)
@@ -708,7 +709,7 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
             reply(StopReason::EndTurn, vec![]),
         ]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.hub.submit("go").await.unwrap();
         interrupted_agent(&harness).serve_turn().await;
         let (seen, _) = harness.model.stream.arguments.take().remove(1);

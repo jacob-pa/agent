@@ -2,28 +2,40 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-use llm::conversation::ToolSpec;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use super::{KEPT_ACROSS_RESTARTS, key_in, key_schema, nothing_under};
+use super::{KEPT_ACROSS_RESTARTS, KEY_RULES, nothing_under};
 use crate::platform::memory::{Key, Memory};
 use crate::tools::Tool;
-
-const MEMORY_GET: &str = "memory_get";
 
 pub struct GetTool<M: 'static> {
     memory: &'static M,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetInput {
+    #[schemars(description = format!("The note's key. {KEY_RULES}"))]
+    key: Key,
+}
+
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for GetTool<M> {
-    fn spec(&self) -> ToolSpec {
-        get_spec()
+    type Input = GetInput;
+
+    const NAME: &'static str = "memory_get";
+
+    fn description(&self) -> String {
+        format!(
+            "Read the note stored under a key in your memory. {KEPT_ACROSS_RESTARTS} \
+            memory_list shows the keys."
+        )
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let key = key_in(input)?;
+    async fn run(&self, input: GetInput) -> anyhow::Result<String> {
+        let key = input.key;
         let value = self.memory.get(&key).await?;
         Ok(value.map_or_else(|| nothing_under(&key), |value| shown(&key, value)))
     }
@@ -32,21 +44,6 @@ impl<M: Memory> Tool for GetTool<M> {
 impl<M: Memory> GetTool<M> {
     pub fn new(memory: &'static M) -> Self {
         Self { memory }
-    }
-}
-
-fn get_spec() -> ToolSpec {
-    ToolSpec {
-        name: MEMORY_GET.into(),
-        description: format!(
-            "Read the note stored under a key in your memory. {KEPT_ACROSS_RESTARTS} \
-            memory_list shows the keys."
-        ),
-        input_schema: json!({
-            "type": "object",
-            "properties": {"key": key_schema("The note's key.")},
-            "required": ["key"],
-        }),
     }
 }
 
@@ -64,7 +61,10 @@ mod tests {
     use anyhow::anyhow;
 
     use super::super::tests::{FLASH, key, memory};
+    use serde_json::json;
+
     use super::*;
+    use crate::tools::AnyTool;
 
     async fn read(stored: Option<&'static str>) -> String {
         let memory = memory(FLASH);
@@ -73,7 +73,7 @@ mod tests {
             .returns
             .set_fn(move |_| Ok(stored.map(String::from)));
         let output = GetTool::new(memory)
-            .run(&json!({"key": "notes/a"}))
+            .call(&json!({"key": "notes/a"}))
             .await
             .unwrap();
         assert_eq!(memory.get.arguments, vec![key("notes/a")]);
@@ -105,8 +105,13 @@ mod tests {
     #[tokio::test]
     async fn a_bad_key_never_reaches_the_memory() {
         let memory = memory(FLASH);
-        let error = GetTool::new(memory).run(&json!({"key": "a b"})).await;
-        assert!(error.unwrap_err().to_string().starts_with("invalid key"));
+        let error = GetTool::new(memory).call(&json!({"key": "a b"})).await;
+        assert!(
+            error
+                .unwrap_err()
+                .to_string()
+                .starts_with("invalid input: invalid key \"a b\"")
+        );
         assert!(memory.get.arguments.is_empty());
     }
 
@@ -114,7 +119,7 @@ mod tests {
     async fn memory_errors_are_returned() {
         let memory = memory(FLASH);
         memory.get.returns.set_fn(|_| Err(anyhow!("flash failed")));
-        let error = GetTool::new(memory).run(&json!({"key": "a"})).await;
+        let error = GetTool::new(memory).call(&json!({"key": "a"})).await;
         assert_eq!(error.unwrap_err().to_string(), "flash failed");
     }
 }

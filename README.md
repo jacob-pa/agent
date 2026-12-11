@@ -35,7 +35,7 @@ To try it without an API key, run `script/demo.sh` (the web page) or `script/dem
 
 ## Where to look
 
-- Tools: each module under `crates/runner/src/tools/`, `crates/runner-linux/src/tools/` and `crates/runner-esp32/src/tools/` describes its tool to the model in its `ToolSpec`. Adding one: the `runner` crate docs.
+- Tools: each module under `crates/runner/src/tools/`, `crates/runner-linux/src/tools/` and `crates/runner-esp32/src/tools/` describes its tool to the model in its `Tool` impl: a description and a typed `Input` whose schema is generated. Adding one: the `runner` crate docs.
 - Adding a provider: the `llm` crate docs.
 - Raspberry Pi and ESP32 builds: the `runner-linux` and `runner-esp32` crate docs.
 - Checks and tests: `script/install-dev-deps.sh`, then `script/check.sh`.

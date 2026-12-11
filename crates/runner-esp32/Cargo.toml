@@ -20,7 +20,9 @@ embedded-storage-async = "0.4.2"
 httparse = { version = "1.10.1", default-features = false }
 llm = { path = "../llm", default-features = false }
 runner = { path = "../runner", default-features = false }
+schemars = { version = "1.2.3", default-features = false, features = ["derive"] }
 sequential-storage = { version = "8.0.2", features = ["alloc"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
 simple-dns = { version = "0.13.1", default-features = false, features = ["alloc"] }
 
@@ -29,7 +31,6 @@ simple-dns = { version = "0.13.1", default-features = false, features = ["alloc"
 critical-section = "1.2.0"
 embedded-io-async = "0.7.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
-serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 der = { version = "0.8.3", default-features = false, features = ["heapless"] }
 embassy-embedded-hal = "0.6.0"
 embassy-executor = "0.10.0"
@@ -59,3 +60,7 @@ serde_json = "1.0.157"
 toml = "1.2.3"
 
 [workspace]
+
+# Until schemars builds without atomics; see crates/patched/schemars/PATCHED.md.
+[patch.crates-io]
+schemars = { path = "../patched/schemars" }

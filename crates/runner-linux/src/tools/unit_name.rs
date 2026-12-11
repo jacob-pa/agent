@@ -1,8 +1,58 @@
+use std::borrow::Cow;
+
 use anyhow::bail;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::Deserialize;
 
 const MAX_SERVICE_NAME: usize = 256;
 
-pub fn check_service_name(name: &str) -> anyhow::Result<()> {
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ServiceName(String);
+
+impl ServiceName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ServiceName {
+    type Error = anyhow::Error;
+
+    fn try_from(name: String) -> anyhow::Result<Self> {
+        check_service_name(&name)?;
+        Ok(Self(name))
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for ServiceName {
+    fn from(name: &str) -> Self {
+        Self::try_from(name.to_owned()).unwrap()
+    }
+}
+
+impl std::fmt::Display for ServiceName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl JsonSchema for ServiceName {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "ServiceName".into()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type": "string", "minLength": 1, "maxLength": MAX_SERVICE_NAME})
+    }
+}
+
+fn check_service_name(name: &str) -> anyhow::Result<()> {
     if name.is_empty() || name.len() > MAX_SERVICE_NAME {
         bail!("the service name must be 1 to {MAX_SERVICE_NAME} characters long");
     }
@@ -22,6 +72,31 @@ mod tests {
 
     fn error_for(name: &str) -> String {
         check_service_name(name).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn a_service_name_parses_from_a_valid_string() {
+        let name: ServiceName = serde_json::from_value(serde_json::json!("web.service")).unwrap();
+        assert_eq!(name.as_str(), "web.service");
+        assert_eq!(name.to_string(), "web.service");
+    }
+
+    #[test]
+    fn a_service_name_refuses_an_invalid_string_while_parsing() {
+        let parsed = serde_json::from_value::<ServiceName>(serde_json::json!("--root=/"));
+        assert_eq!(
+            parsed.unwrap_err().to_string(),
+            "the service name may only hold letters, digits and : - _ . @ \\"
+        );
+    }
+
+    #[test]
+    fn the_schema_states_the_length_limits() {
+        assert_eq!(ServiceName::schema_name(), "ServiceName");
+        assert_eq!(
+            runner::tools::input::schema::<ServiceName>(),
+            serde_json::json!({"type": "string", "minLength": 1, "maxLength": 256})
+        );
     }
 
     #[test]

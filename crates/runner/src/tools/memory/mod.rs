@@ -10,48 +10,26 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use anyhow::anyhow;
-use serde_json::{Value, json};
-
 use crate::platform::memory::{Key, Memory};
-use crate::tools::Tool;
+use crate::tools::AnyTool;
 
 pub use delete::DeleteTool;
 pub use get::GetTool;
 pub use list::ListTool;
 pub use set::SetTool;
 
+const KEY_RULES: &str = "1 to 64 characters: letters, digits, _ - . and /. Use / to group \
+    keys, as in network/router.";
 const KEPT_ACROSS_RESTARTS: &str = "Your memory is a set of named text notes that survives \
     restarts; it may already hold notes you saved in earlier sessions.";
 
-pub fn memory_tools<M: Memory + 'static>(memory: &'static M) -> Vec<Box<dyn Tool>> {
+pub fn memory_tools<M: Memory + 'static>(memory: &'static M) -> Vec<Box<dyn AnyTool>> {
     vec![
         Box::new(ListTool::new(memory)),
         Box::new(GetTool::new(memory)),
         Box::new(SetTool::new(memory)),
         Box::new(DeleteTool::new(memory)),
     ]
-}
-
-fn key_in(input: &Value) -> anyhow::Result<Key> {
-    Key::parse(text_in(input, "key")?)
-}
-
-fn text_in<'a>(input: &'a Value, field: &str) -> anyhow::Result<&'a str> {
-    input
-        .get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("{field} must be a string"))
-}
-
-fn key_schema(purpose: &str) -> Value {
-    json!({
-        "type": "string",
-        "description": format!(
-            "{purpose} 1 to 64 characters: letters, digits, _ - . and /. Use / to group \
-            keys, as in network/router."
-        ),
-    })
 }
 
 fn nothing_under(key: &Key) -> String {
@@ -119,22 +97,6 @@ mod tests {
         for tool in memory_tools(memory(FLASH)) {
             assert!(tool.spec().description.contains(KEPT_ACROSS_RESTARTS));
         }
-    }
-
-    #[test]
-    fn a_key_must_be_a_string() {
-        for input in [json!({}), json!({"key": 1})] {
-            assert_eq!(
-                key_in(&input).unwrap_err().to_string(),
-                "key must be a string"
-            );
-        }
-    }
-
-    #[test]
-    fn a_key_must_be_valid() {
-        let error = key_in(&json!({"key": "../x"})).unwrap_err();
-        assert!(error.to_string().starts_with("invalid key \"../x\""));
     }
 
     #[test]

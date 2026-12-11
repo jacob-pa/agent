@@ -7,33 +7,42 @@
 mod link;
 
 use anyhow::anyhow;
-use llm::conversation::ToolSpec;
 use runner::hub::Hub;
 use runner::tools::Tool;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use super::input::string;
 use crate::config::PeerConfig;
-
-const ASK_AGENT: &str = "ask_agent";
 
 pub struct AskAgentTool {
     hub: &'static Hub,
     peers: Vec<PeerConfig>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AskAgentInput {
+    #[schemars(description = "The agent to ask.")]
+    agent: String,
+    #[schemars(description = "The request, with everything the agent needs to act on it.")]
+    message: String,
+}
+
 #[async_trait::async_trait]
 impl Tool for AskAgentTool {
-    fn spec(&self) -> ToolSpec {
-        ask_agent_spec(&self.peers)
+    type Input = AskAgentInput;
+
+    const NAME: &'static str = "ask_agent";
+
+    fn description(&self) -> String {
+        description(&self.peers)
     }
 
     // Returns as soon as the request is on its way; the reply comes back later as a message.
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let name = string(input, "agent")?;
-        let message = string(input, "message")?;
+    async fn run(&self, input: AskAgentInput) -> anyhow::Result<String> {
+        let name = input.agent.as_str();
         let peer = self.peer(name)?;
-        let delegated = self.hub.lock().await.delegate(name, message);
+        let delegated = self.hub.lock().await.delegate(name, &input.message);
         delegated.map_err(|refusal| anyhow!("{name} was not asked: {refusal}"))?;
         tracing::info!(agent = name, "asked another agent");
         tokio::spawn(link::talk(self.hub, peer.clone()));
@@ -53,22 +62,6 @@ impl AskAgentTool {
             .iter()
             .find(|peer| peer.name == name)
             .ok_or_else(|| anyhow!("there is no agent called {name}"))
-    }
-}
-
-fn ask_agent_spec(peers: &[PeerConfig]) -> ToolSpec {
-    let names: Vec<&str> = peers.iter().map(|peer| peer.name.as_str()).collect();
-    ToolSpec {
-        name: ASK_AGENT.into(),
-        description: description(peers),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "agent": {"type": "string", "enum": names, "description": "The agent to ask."},
-                "message": {"type": "string", "description": "The request, with everything the agent needs to act on it."},
-            },
-            "required": ["agent", "message"],
-        }),
     }
 }
 
@@ -94,6 +87,8 @@ pub(crate) mod tests {
     use runner::hub::EVENT_BACKLOG;
     use runner::platform::store::MemoryStore;
     use runner::session::Session;
+    use runner::tools::AnyTool;
+    use serde_json::json;
     use ui_protocol::{Incoming, Pending, ServerMsg};
 
     use super::*;
@@ -129,18 +124,21 @@ pub(crate) mod tests {
         format!("ws://{}/ws", listener.local_addr().unwrap())
     }
 
-    #[test]
-    fn the_spec_lists_the_agents_that_may_be_asked() {
-        let spec = ask_agent_spec(&[peer("a", "ws://a"), peer("b", "ws://b")]);
+    #[tokio::test]
+    async fn the_spec_describes_the_agents_that_may_be_asked() {
+        let peers = vec![peer("a", "ws://a"), peer("b", "ws://b")];
+        let spec = AskAgentTool::new(hub().await, peers).spec();
         assert_eq!(spec.name, "ask_agent");
         assert!(
             spec.description
                 .ends_with("The agents:\n- a: a does things\n- b: b does things")
         );
         assert_eq!(
-            spec.input_schema["properties"]["agent"]["enum"],
-            json!(["a", "b"])
+            spec.input_schema["properties"]["agent"],
+            json!({"type": "string", "description": "The agent to ask."})
         );
+        assert_eq!(spec.input_schema["required"], json!(["agent", "message"]));
+        assert_eq!(spec.input_schema["additionalProperties"], false);
     }
 
     #[tokio::test]
@@ -148,7 +146,7 @@ pub(crate) mod tests {
         let hub = hub().await;
         let mut events = hub.lock().await.connect_client().events;
         let tool = AskAgentTool::new(hub, vec![peer("a", &unused_url().await)]);
-        let sent = tool.run(&json!({"agent": "a", "message": "do it"})).await;
+        let sent = tool.call(&json!({"agent": "a", "message": "do it"})).await;
         assert_eq!(
             sent.unwrap(),
             "Sent to a. Its reply will arrive later as a message from it; carry on meanwhile."
@@ -162,7 +160,7 @@ pub(crate) mod tests {
     async fn an_agent_not_configured_cannot_be_asked() {
         let tool = AskAgentTool::new(hub().await, vec![peer("a", "ws://a")]);
         let error = tool
-            .run(&json!({"agent": "b", "message": "do it"}))
+            .call(&json!({"agent": "b", "message": "do it"}))
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "there is no agent called b");
@@ -174,7 +172,7 @@ pub(crate) mod tests {
         hub.lock().await.delegate("a", "first").unwrap();
         let tool = AskAgentTool::new(hub, vec![peer("a", "ws://a")]);
         let error = tool
-            .run(&json!({"agent": "a", "message": "more"}))
+            .call(&json!({"agent": "a", "message": "more"}))
             .await
             .unwrap_err();
         assert_eq!(
@@ -186,9 +184,15 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_agent_and_message_must_be_given() {
         let tool = AskAgentTool::new(hub().await, vec![peer("a", "ws://a")]);
-        let missing_agent = tool.run(&json!({"message": "do it"})).await.unwrap_err();
-        assert_eq!(missing_agent.to_string(), "agent must be a string");
-        let missing_message = tool.run(&json!({"agent": "a"})).await.unwrap_err();
-        assert_eq!(missing_message.to_string(), "message must be a string");
+        let missing_agent = tool.call(&json!({"message": "do it"})).await.unwrap_err();
+        assert_eq!(
+            missing_agent.to_string(),
+            "invalid input: missing field `agent`"
+        );
+        let missing_message = tool.call(&json!({"agent": "a"})).await.unwrap_err();
+        assert_eq!(
+            missing_message.to_string(),
+            "invalid input: missing field `message`"
+        );
     }
 }

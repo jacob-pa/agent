@@ -3,65 +3,56 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use llm::conversation::ToolSpec;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use super::{KEPT_ACROSS_RESTARTS, Usage, bytes, text_in};
+use super::{KEPT_ACROSS_RESTARTS, Usage, bytes};
 use crate::platform::memory::{Entry, Memory};
 use crate::tools::Tool;
-
-const MEMORY_LIST: &str = "memory_list";
 
 pub struct ListTool<M: 'static> {
     memory: &'static M,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListInput {
+    #[schemars(
+        description = "List only keys that start with this, such as network/. Lists every key if left out."
+    )]
+    prefix: Option<String>,
+}
+
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for ListTool<M> {
-    fn spec(&self) -> ToolSpec {
-        list_spec()
+    type Input = ListInput;
+
+    const NAME: &'static str = "memory_list";
+
+    fn description(&self) -> String {
+        format!(
+            "List the keys in your memory, with the size of each note. {KEPT_ACROSS_RESTARTS} \
+            Look here before starting a task they could help with, then read the notes you \
+            need with memory_get."
+        )
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let prefix = prefix_in(input)?;
+    async fn run(&self, input: ListInput) -> anyhow::Result<String> {
+        let prefix = input.prefix.unwrap_or_default();
         let mut entries = self.memory.entries().await?;
         entries.sort_by(|first, second| first.key.cmp(&second.key));
         let usage = self.memory.limits().max_keys.map(|max| Usage {
             used: entries.len(),
             max,
         });
-        Ok(listing(&entries, prefix, usage))
+        Ok(listing(&entries, &prefix, usage))
     }
 }
 
 impl<M: Memory> ListTool<M> {
     pub fn new(memory: &'static M) -> Self {
         Self { memory }
-    }
-}
-
-fn list_spec() -> ToolSpec {
-    ToolSpec {
-        name: MEMORY_LIST.into(),
-        description: format!(
-            "List the keys in your memory, with the size of each note. {KEPT_ACROSS_RESTARTS} \
-            Look here before starting a task they could help with, then read the notes you \
-            need with memory_get."
-        ),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "prefix": {"type": "string", "description": "List only keys that start with this, such as network/. Lists every key if left out."},
-            },
-        }),
-    }
-}
-
-fn prefix_in(input: &Value) -> anyhow::Result<&str> {
-    match input.get("prefix") {
-        None | Some(Value::Null) => Ok(""),
-        Some(_) => text_in(input, "prefix"),
     }
 }
 
@@ -90,8 +81,11 @@ mod tests {
     use anyhow::anyhow;
 
     use super::super::tests::{FLASH, FOLDER, memory};
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::platform::memory::Limits;
+    use crate::tools::AnyTool;
 
     fn entry(key: &str, bytes: usize) -> Entry {
         Entry {
@@ -103,7 +97,7 @@ mod tests {
     async fn list(limits: Limits, entries: Vec<Entry>, input: Value) -> anyhow::Result<String> {
         let memory = memory(limits);
         memory.entries.returns.set_fn(move |_| Ok(entries.clone()));
-        ListTool::new(memory).run(&input).await
+        ListTool::new(memory).call(&input).await
     }
 
     fn stored() -> Vec<Entry> {
@@ -177,7 +171,10 @@ mod tests {
     #[tokio::test]
     async fn the_prefix_must_be_a_string() {
         let error = list(FOLDER, stored(), json!({"prefix": 3})).await;
-        assert_eq!(error.unwrap_err().to_string(), "prefix must be a string");
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "invalid input: invalid type: integer `3`, expected a string"
+        );
     }
 
     #[tokio::test]
@@ -187,7 +184,7 @@ mod tests {
             .entries
             .returns
             .set_fn(|_| Err(anyhow!("flash failed")));
-        let error = ListTool::new(memory).run(&json!({})).await;
+        let error = ListTool::new(memory).call(&json!({})).await;
         assert_eq!(error.unwrap_err().to_string(), "flash failed");
     }
 }

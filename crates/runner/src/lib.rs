@@ -7,8 +7,10 @@
 //! Messages that arrive mid-turn are queued and read before the next model call. Storage, the
 //! clock and power saving are traits in [`platform`] that each binary implements.
 //!
-//! To add a tool, implement [`tools::Tool`]: a `ToolSpec` that names and describes it to the
-//! model, with a JSON Schema for its input, and an async `run`. Then add it to the `Toolbox` the
+//! To add a tool, implement [`tools::Tool`]: a name, a description for the model, an `Input` type
+//! that derives `Deserialize` and `JsonSchema`, and an async `run` that takes it. The model's input
+//! is untrusted: it is parsed into `Input`, refusing unknown fields, before `run` sees it, and the
+//! schema the model is shown is generated from the same type. Then add it to the `Toolbox` the
 //! binary hands to `Agent::new`. Tools every platform offers live in [`tools`].
 //!
 //! The C3 has no atomic compare-and-swap, so shared state is leaked into `&'static` references
