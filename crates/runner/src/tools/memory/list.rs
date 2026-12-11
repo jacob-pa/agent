@@ -16,7 +16,7 @@ pub struct ListTool<M: 'static> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ListInput {
+pub struct ListToolConfig {
     #[schemars(
         description = "List only keys that start with this, such as network/. Lists every key if left out."
     )]
@@ -26,7 +26,7 @@ pub struct ListInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for ListTool<M> {
-    type Input = ListInput;
+    type Input = ListToolConfig;
 
     const NAME: &'static str = "memory_list";
 
@@ -38,7 +38,7 @@ impl<M: Memory> Tool for ListTool<M> {
         )
     }
 
-    async fn run(&self, input: ListInput) -> anyhow::Result<String> {
+    async fn run(&self, input: ListToolConfig) -> anyhow::Result<String> {
         let prefix = input.prefix.unwrap_or_default();
         let mut entries = self.memory.entries().await?;
         entries.sort_by(|first, second| first.key.cmp(&second.key));

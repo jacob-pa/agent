@@ -31,7 +31,7 @@ pub struct ReadTool<F> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ReadInput {
+pub struct ReadToolConfig {
     #[schemars(description = "Relative path of the file or folder.")]
     path: String,
     #[schemars(description = "First line to read, from 1. Defaults to 1.")]
@@ -42,7 +42,7 @@ pub struct ReadInput {
 
 #[async_trait::async_trait]
 impl<F: Folder> Tool for ReadTool<F> {
-    type Input = ReadInput;
+    type Input = ReadToolConfig;
 
     const NAME: &'static str = "read";
 
@@ -53,7 +53,7 @@ impl<F: Folder> Tool for ReadTool<F> {
             .into()
     }
 
-    async fn run(&self, input: ReadInput) -> anyhow::Result<String> {
+    async fn run(&self, input: ReadToolConfig) -> anyhow::Result<String> {
         let window = LineWindow {
             offset: count_or(input.offset, 1),
             limit: count_or(input.limit, DEFAULT_LIMIT),

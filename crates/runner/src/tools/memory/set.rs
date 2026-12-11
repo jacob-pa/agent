@@ -16,7 +16,7 @@ pub struct SetTool<M: 'static> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SetInput {
+pub struct SetToolConfig {
     #[schemars(description = format!("The note's key. {KEY_RULES}"))]
     key: Key,
     #[schemars(description = "The note's text.")]
@@ -26,7 +26,7 @@ pub struct SetInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for SetTool<M> {
-    type Input = SetInput;
+    type Input = SetToolConfig;
 
     const NAME: &'static str = "memory_set";
 
@@ -39,8 +39,8 @@ impl<M: Memory> Tool for SetTool<M> {
         )
     }
 
-    async fn run(&self, input: SetInput) -> anyhow::Result<String> {
-        let SetInput { key, value } = input;
+    async fn run(&self, input: SetToolConfig) -> anyhow::Result<String> {
+        let SetToolConfig { key, value } = input;
         let value = value.as_str();
         let limits = self.memory.limits();
         check_size(value, limits.max_value_bytes)?;

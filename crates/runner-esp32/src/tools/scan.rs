@@ -4,7 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use runner::tools::Tool;
-use runner::tools::input::NoInput;
+use runner::tools::input::NoToolConfig;
 
 use crate::tools::mac::{Mac, MacAddress};
 
@@ -31,7 +31,7 @@ pub struct ScanTool<A> {
 
 #[async_trait::async_trait(?Send)]
 impl<A: AccessPoints> Tool for ScanTool<A> {
-    type Input = NoInput;
+    type Input = NoToolConfig;
 
     const NAME: &'static str = "scan_wifi";
 
@@ -43,7 +43,7 @@ impl<A: AccessPoints> Tool for ScanTool<A> {
         )
     }
 
-    async fn run(&self, _input: NoInput) -> anyhow::Result<String> {
+    async fn run(&self, _input: NoToolConfig) -> anyhow::Result<String> {
         let access_points = self.radio.scan().await?;
         Ok(report(access_points))
     }

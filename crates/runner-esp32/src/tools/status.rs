@@ -6,7 +6,7 @@ use core::net::Ipv4Addr;
 use runner::platform::wall_clock::{TimeReading, WallClock};
 use runner::tools::Tool;
 use runner::tools::get_time::describe;
-use runner::tools::input::NoInput;
+use runner::tools::input::NoToolConfig;
 
 use crate::elapsed::elapsed;
 use crate::tools::mac::{Mac, MacAddress};
@@ -52,7 +52,7 @@ pub struct StatusTool<C> {
 
 #[async_trait::async_trait(?Send)]
 impl<C: Chip> Tool for StatusTool<C> {
-    type Input = NoInput;
+    type Input = NoToolConfig;
 
     const NAME: &'static str = "chip_status";
 
@@ -63,7 +63,7 @@ impl<C: Chip> Tool for StatusTool<C> {
             .into()
     }
 
-    async fn run(&self, _input: NoInput) -> anyhow::Result<String> {
+    async fn run(&self, _input: NoToolConfig) -> anyhow::Result<String> {
         let chip = report(&self.chip.status().await);
         Ok(match self.clock {
             Some(clock) => format!("{chip}\nTime: {}", time(clock.read())),

@@ -21,7 +21,7 @@ pub struct WaitForAgentsTool {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WaitForAgentsInput {
+pub struct WaitForAgentsToolConfig {
     #[schemars(
         description = "The agents to wait for. Leave it out to wait for every agent you asked."
     )]
@@ -31,7 +31,7 @@ pub struct WaitForAgentsInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tool for WaitForAgentsTool {
-    type Input = WaitForAgentsInput;
+    type Input = WaitForAgentsToolConfig;
 
     const NAME: &'static str = WAIT_FOR_AGENTS;
 
@@ -39,7 +39,7 @@ impl Tool for WaitForAgentsTool {
         DESCRIPTION.to_string()
     }
 
-    async fn run(&self, input: WaitForAgentsInput) -> anyhow::Result<String> {
+    async fn run(&self, input: WaitForAgentsToolConfig) -> anyhow::Result<String> {
         let named = self.named(input.agents)?;
         let awaited = self.hub.lock().await.outstanding_among(&named);
         if awaited.is_empty() {

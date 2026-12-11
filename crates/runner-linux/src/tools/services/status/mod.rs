@@ -25,14 +25,14 @@ pub struct ServiceStatusTool<S> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ServiceStatusInput {
+pub struct StatusToolConfig {
     #[schemars(description = "The unit name, such as nginx or nginx.service.")]
     service: ServiceName,
 }
 
 #[async_trait::async_trait]
 impl<S: Services> Tool for ServiceStatusTool<S> {
-    type Input = ServiceStatusInput;
+    type Input = StatusToolConfig;
 
     const NAME: &'static str = "service_status";
 
@@ -44,7 +44,7 @@ impl<S: Services> Tool for ServiceStatusTool<S> {
         )
     }
 
-    async fn run(&self, input: ServiceStatusInput) -> anyhow::Result<String> {
+    async fn run(&self, input: StatusToolConfig) -> anyhow::Result<String> {
         self.allowed.check(&input.service)?;
         let services = Arc::clone(&self.services);
         tokio::task::spawn_blocking(move || services.status(input.service))

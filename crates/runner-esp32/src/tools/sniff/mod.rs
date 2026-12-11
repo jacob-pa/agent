@@ -34,14 +34,14 @@ pub struct SniffTool<S> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SniffInput {
+pub struct SniffToolConfig {
     #[schemars(description = format!("How long to listen, in seconds. Defaults to {DEFAULT_SECONDS}."))]
     seconds: Option<WholeNumber<1, MAX_SECONDS>>,
 }
 
 #[async_trait::async_trait(?Send)]
 impl<S: Sniffer> Tool for SniffTool<S> {
-    type Input = SniffInput;
+    type Input = SniffToolConfig;
 
     const NAME: &'static str = "sniff_stations";
 
@@ -55,7 +55,7 @@ impl<S: Sniffer> Tool for SniffTool<S> {
             .into()
     }
 
-    async fn run(&self, input: SniffInput) -> anyhow::Result<String> {
+    async fn run(&self, input: SniffToolConfig) -> anyhow::Result<String> {
         let seconds = input.seconds.map_or(DEFAULT_SECONDS, WholeNumber::get);
         let census = self.sniffer.listen(Duration::from_secs(seconds)).await?;
         Ok(report(&census, seconds))

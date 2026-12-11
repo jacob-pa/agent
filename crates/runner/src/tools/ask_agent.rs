@@ -86,7 +86,7 @@ pub struct AskAgentTool {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct AskAgentInput {
+pub struct AskAgentToolConfig {
     #[schemars(description = "The agent to ask.")]
     agent: String,
     #[schemars(description = "The request, with everything the agent needs to act on it.")]
@@ -96,7 +96,7 @@ pub struct AskAgentInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tool for AskAgentTool {
-    type Input = AskAgentInput;
+    type Input = AskAgentToolConfig;
 
     const NAME: &'static str = "ask_agent";
 
@@ -105,7 +105,7 @@ impl Tool for AskAgentTool {
     }
 
     // Returns as soon as the request is on its way; the reply comes back later as a message.
-    async fn run(&self, input: AskAgentInput) -> anyhow::Result<String> {
+    async fn run(&self, input: AskAgentToolConfig) -> anyhow::Result<String> {
         let name = input.agent.as_str();
         let peer = self.peer(name)?;
         let delegated = self.hub.lock().await.delegate(name, &input.message);

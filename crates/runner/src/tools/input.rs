@@ -25,11 +25,11 @@ pub fn schema<T: JsonSchema>() -> Value {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NoInput {}
+pub struct NoToolConfig {}
 
-impl JsonSchema for NoInput {
+impl JsonSchema for NoToolConfig {
     fn schema_name() -> Cow<'static, str> {
-        "NoInput".into()
+        "NoToolConfig".into()
     }
 
     // OpenAI refuses an object schema without `properties`, which the derive leaves out.
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn each_range_has_its_own_schema_name() {
         assert_eq!(Small::schema_name(), "WholeNumber_1_10");
-        assert_eq!(NoInput::schema_name(), "NoInput");
+        assert_eq!(NoToolConfig::schema_name(), "NoToolConfig");
     }
 
     #[test]
@@ -180,13 +180,13 @@ mod tests {
 
     #[test]
     fn no_input_takes_an_empty_object_only() {
-        assert!(parse::<NoInput>(&json!({})).is_ok());
+        assert!(parse::<NoToolConfig>(&json!({})).is_ok());
         assert_eq!(
-            error_for::<NoInput>(json!({"x": 1})),
+            error_for::<NoToolConfig>(json!({"x": 1})),
             "invalid input: unknown field `x`, there are no fields"
         );
         assert_eq!(
-            schema::<NoInput>(),
+            schema::<NoToolConfig>(),
             json!({"type": "object", "properties": {}, "additionalProperties": false})
         );
     }

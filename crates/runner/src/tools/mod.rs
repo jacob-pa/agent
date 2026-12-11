@@ -157,7 +157,7 @@ mod tests {
 
     #[derive(serde::Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    struct EchoInput {
+    struct EchoToolConfig {
         #[schemars(description = "What to echo.")]
         text: String,
     }
@@ -166,7 +166,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Tool for Echo {
-        type Input = EchoInput;
+        type Input = EchoToolConfig;
 
         const NAME: &'static str = "echo";
 
@@ -174,7 +174,7 @@ mod tests {
             "Echoes".into()
         }
 
-        async fn run(&self, input: EchoInput) -> anyhow::Result<String> {
+        async fn run(&self, input: EchoToolConfig) -> anyhow::Result<String> {
             Ok(input.text)
         }
     }

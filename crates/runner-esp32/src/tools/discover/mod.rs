@@ -47,7 +47,7 @@ pub struct DiscoverTool<M> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DiscoverInput {
+pub struct DiscoverToolConfig {
     #[schemars(description = format!(
         "How long to wait for answers in total, in seconds. Defaults to {DEFAULT_SECONDS}."
     ))]
@@ -56,7 +56,7 @@ pub struct DiscoverInput {
 
 #[async_trait::async_trait(?Send)]
 impl<M: Multicast> Tool for DiscoverTool<M> {
-    type Input = DiscoverInput;
+    type Input = DiscoverToolConfig;
 
     const NAME: &'static str = "discover_devices";
 
@@ -68,7 +68,7 @@ impl<M: Multicast> Tool for DiscoverTool<M> {
             .into()
     }
 
-    async fn run(&self, input: DiscoverInput) -> anyhow::Result<String> {
+    async fn run(&self, input: DiscoverToolConfig) -> anyhow::Result<String> {
         let seconds = input.seconds.map_or(DEFAULT_SECONDS, WholeNumber::get);
         let round = Duration::from_secs(seconds) / ROUNDS;
         let mut devices = Devices::default();

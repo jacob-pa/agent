@@ -15,7 +15,7 @@ pub struct DeleteTool<M: 'static> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DeleteInput {
+pub struct DeleteToolConfig {
     #[schemars(description = format!("The key of the note to delete. {KEY_RULES}"))]
     key: Key,
 }
@@ -23,7 +23,7 @@ pub struct DeleteInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for DeleteTool<M> {
-    type Input = DeleteInput;
+    type Input = DeleteToolConfig;
 
     const NAME: &'static str = "memory_delete";
 
@@ -34,7 +34,7 @@ impl<M: Memory> Tool for DeleteTool<M> {
         )
     }
 
-    async fn run(&self, input: DeleteInput) -> anyhow::Result<String> {
+    async fn run(&self, input: DeleteToolConfig) -> anyhow::Result<String> {
         let key = input.key;
         Ok(match self.memory.delete(&key).await? {
             true => format!("Deleted \"{key}\"."),

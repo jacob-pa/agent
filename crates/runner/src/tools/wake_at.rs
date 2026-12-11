@@ -23,7 +23,7 @@ pub struct WakeAtTool {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WakeAtInput {
+pub struct WakeAtToolConfig {
     #[schemars(
         description = "When to wake, as an RFC 3339 time: 2026-12-11T07:00:00Z in UTC, or \
                        2026-12-11T08:00:00+01:00 with the offset of a local time."
@@ -36,7 +36,7 @@ pub struct WakeAtInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tool for WakeAtTool {
-    type Input = WakeAtInput;
+    type Input = WakeAtToolConfig;
 
     const NAME: &'static str = "wake_at";
 
@@ -51,7 +51,7 @@ impl Tool for WakeAtTool {
         )
     }
 
-    async fn run(&self, input: WakeAtInput) -> anyhow::Result<String> {
+    async fn run(&self, input: WakeAtToolConfig) -> anyhow::Result<String> {
         let target = parse_rfc3339(&input.time).map_err(|error| anyhow!(error))?;
         let now = self.now()?;
         let seconds = seconds_until(now, target)?;

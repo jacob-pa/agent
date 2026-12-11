@@ -23,7 +23,7 @@ pub struct WakeAfterTool {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct WakeAfterInput {
+pub struct WakeAfterToolConfig {
     #[schemars(description = "How long from now to wake.")]
     seconds: WholeNumber<1, MAX_SECONDS>,
     #[schemars(description = "What to do on waking; it comes back to you in the message.")]
@@ -33,7 +33,7 @@ pub struct WakeAfterInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tool for WakeAfterTool {
-    type Input = WakeAfterInput;
+    type Input = WakeAfterToolConfig;
 
     const NAME: &'static str = "wake_after";
 
@@ -47,7 +47,7 @@ impl Tool for WakeAfterTool {
         )
     }
 
-    async fn run(&self, input: WakeAfterInput) -> anyhow::Result<String> {
+    async fn run(&self, input: WakeAfterToolConfig) -> anyhow::Result<String> {
         let seconds = input.seconds.get();
         schedule(self.hub, seconds, input.note).await?;
         Ok(format!(

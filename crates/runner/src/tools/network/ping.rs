@@ -24,7 +24,7 @@ pub struct PingTool<N: 'static> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PingInput {
+pub struct PingToolConfig {
     #[schemars(description = HOST_RULES)]
     host: Host,
     #[schemars(description = format!(
@@ -36,7 +36,7 @@ pub struct PingInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<N: Network> Tool for PingTool<N> {
-    type Input = PingInput;
+    type Input = PingToolConfig;
 
     const NAME: &'static str = "ping";
 
@@ -49,7 +49,7 @@ impl<N: Network> Tool for PingTool<N> {
         )
     }
 
-    async fn run(&self, input: PingInput) -> anyhow::Result<String> {
+    async fn run(&self, input: PingToolConfig) -> anyhow::Result<String> {
         let address = self.first_address(&input.host).await?;
         let count = input.count.map_or(DEFAULT_COUNT, WholeNumber::get);
         let mut times = Vec::new();

@@ -5,7 +5,7 @@ use alloc::string::String;
 use anyhow::anyhow;
 
 use super::Tool;
-use super::input::NoInput;
+use super::input::NoToolConfig;
 use crate::calendar::{format_utc, weekday};
 use crate::platform::wall_clock::{TimeReading, WallClock};
 
@@ -16,7 +16,7 @@ pub struct GetTimeTool {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tool for GetTimeTool {
-    type Input = NoInput;
+    type Input = NoToolConfig;
 
     const NAME: &'static str = "get_time";
 
@@ -26,7 +26,7 @@ impl Tool for GetTimeTool {
             .into()
     }
 
-    async fn run(&self, _input: NoInput) -> anyhow::Result<String> {
+    async fn run(&self, _input: NoToolConfig) -> anyhow::Result<String> {
         match self.clock.read() {
             TimeReading::Known {
                 unix_seconds,

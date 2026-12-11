@@ -30,7 +30,7 @@ pub struct ServiceLogsTool<J> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ServiceLogsInput {
+pub struct LogsToolConfig {
     #[schemars(description = "The service's unit name, such as nginx or nginx.service.")]
     service: ServiceName,
     #[schemars(description = "end reads the newest lines, start the oldest. Defaults to end.")]
@@ -41,7 +41,7 @@ pub struct ServiceLogsInput {
 
 #[async_trait::async_trait]
 impl<J: Journal> Tool for ServiceLogsTool<J> {
-    type Input = ServiceLogsInput;
+    type Input = LogsToolConfig;
 
     const NAME: &'static str = "service_logs";
 
@@ -53,7 +53,7 @@ impl<J: Journal> Tool for ServiceLogsTool<J> {
         )
     }
 
-    async fn run(&self, input: ServiceLogsInput) -> anyhow::Result<String> {
+    async fn run(&self, input: LogsToolConfig) -> anyhow::Result<String> {
         self.allowed.check(&input.service)?;
         let request = log_request(input);
         let journal = Arc::clone(&self.journal);
@@ -72,7 +72,7 @@ impl<J: Journal> ServiceLogsTool<J> {
     }
 }
 
-fn log_request(input: ServiceLogsInput) -> LogRequest {
+fn log_request(input: LogsToolConfig) -> LogRequest {
     LogRequest {
         service: input.service,
         from: input.from.unwrap_or_default(),

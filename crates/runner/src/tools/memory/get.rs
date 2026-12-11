@@ -15,7 +15,7 @@ pub struct GetTool<M: 'static> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetInput {
+pub struct GetToolConfig {
     #[schemars(description = format!("The note's key. {KEY_RULES}"))]
     key: Key,
 }
@@ -23,7 +23,7 @@ pub struct GetInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for GetTool<M> {
-    type Input = GetInput;
+    type Input = GetToolConfig;
 
     const NAME: &'static str = "memory_get";
 
@@ -34,7 +34,7 @@ impl<M: Memory> Tool for GetTool<M> {
         )
     }
 
-    async fn run(&self, input: GetInput) -> anyhow::Result<String> {
+    async fn run(&self, input: GetToolConfig) -> anyhow::Result<String> {
         let key = input.key;
         let value = self.memory.get(&key).await?;
         Ok(value.map_or_else(|| nothing_under(&key), |value| shown(&key, value)))

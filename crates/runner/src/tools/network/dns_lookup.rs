@@ -17,7 +17,7 @@ pub struct DnsLookupTool<N: 'static> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DnsLookupInput {
+pub struct DnsLookupToolConfig {
     #[schemars(description = HOST_RULES)]
     host: Host,
 }
@@ -25,7 +25,7 @@ pub struct DnsLookupInput {
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<N: Network> Tool for DnsLookupTool<N> {
-    type Input = DnsLookupInput;
+    type Input = DnsLookupToolConfig;
 
     const NAME: &'static str = "dns_lookup";
 
@@ -33,7 +33,7 @@ impl<N: Network> Tool for DnsLookupTool<N> {
         "Look up the IP addresses of a host name through this device's DNS resolver.".into()
     }
 
-    async fn run(&self, input: DnsLookupInput) -> anyhow::Result<String> {
+    async fn run(&self, input: DnsLookupToolConfig) -> anyhow::Result<String> {
         let found = addresses(self.network, &input.host).await?;
         Ok(listed(&input.host, &found))
     }
