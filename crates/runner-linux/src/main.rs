@@ -23,6 +23,8 @@ use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
+use runner::shutdown::Ending;
+use runner::tools::shutdown::ShutdownTool;
 use runner::tools::{Tool, Toolbox};
 use tokio::net::TcpListener;
 use tokio::task::JoinError;
@@ -126,6 +128,7 @@ fn build_agent(hub: &'static Hub, model: Box<dyn Model>, config: &Config) -> any
 fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
     let mut tools = runner_tools(&config.runner)?;
     tools.extend(ask_agent_tool(hub, &config.peers));
+    tools.extend(shutdown_tool(hub, config.agent.shutdown_tool));
     Ok(Toolbox::new(tools))
 }
 
@@ -172,10 +175,25 @@ fn ask_agent_tool(hub: &'static Hub, peers: &[PeerConfig]) -> Option<Box<dyn Too
     Some(Box::new(AskAgentTool::new(hub, peers.to_vec())))
 }
 
-fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
-    stopped.map_err(|error| anyhow!("the agent crashed: {error}"))?;
-    tracing::info!("the client detached and the agent is done; stopping");
+fn shutdown_tool(hub: &'static Hub, enabled: bool) -> Option<Box<dyn Tool>> {
+    if !enabled {
+        return None;
+    }
+    tracing::info!("the agent may shut the runner down");
+    Some(Box::new(ShutdownTool::new(hub)))
+}
+
+fn agent_stopped(stopped: Result<Ending, JoinError>) -> anyhow::Result<()> {
+    let ending = stopped.map_err(|error| anyhow!("the agent crashed: {error}"))?;
+    tracing::info!("{}; stopping", ending_reason(ending));
     Ok(())
+}
+
+fn ending_reason(ending: Ending) -> &'static str {
+    match ending {
+        Ending::Detached => "the client detached and the agent is done",
+        Ending::Shutdown(_) => "the agent shut the runner down",
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -545,7 +563,48 @@ mod tests {
 
     #[test]
     fn agent_finishing_is_a_clean_stop() {
-        assert!(agent_stopped(Ok(())).is_ok());
+        assert!(agent_stopped(Ok(Ending::Detached)).is_ok());
+    }
+
+    #[test]
+    fn the_log_says_why_the_runner_stopped() {
+        let detached = "the client detached and the agent is done";
+        assert_eq!(ending_reason(Ending::Detached), detached);
+        let shutdown = Ending::Shutdown(runner::shutdown::Shutdown::Stop);
+        assert_eq!(ending_reason(shutdown), "the agent shut the runner down");
+    }
+
+    #[tokio::test]
+    async fn without_the_setting_there_is_no_shutdown_tool() {
+        assert!(shutdown_tool(idle_hub().await, false).is_none());
+    }
+
+    #[tokio::test]
+    async fn with_the_setting_the_agent_may_shut_down_and_that_is_logged() {
+        let logs = Logs::capture();
+        let tool = shutdown_tool(idle_hub().await, true).unwrap();
+        assert_eq!(tool.spec().name, "shutdown");
+        assert!(
+            tool.spec().input_schema["properties"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(logs.text().contains("the agent may shut the runner down"));
+    }
+
+    #[tokio::test]
+    async fn the_toolbox_holds_the_shutdown_tool_when_turned_on() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut config = config_in(folder.path());
+        config.agent.shutdown_tool = true;
+        let toolbox = build_tools(idle_hub().await, &config).unwrap();
+        let names: Vec<String> = toolbox
+            .definitions()
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(names, ["shutdown"]);
     }
 
     #[tokio::test]

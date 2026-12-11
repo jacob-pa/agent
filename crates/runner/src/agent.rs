@@ -7,6 +7,7 @@ use core::ops::ControlFlow;
 use anyhow::anyhow;
 
 use crate::hub::{Hub, Work};
+use crate::shutdown::Ending;
 use crate::tools::Toolbox;
 use llm::conversation::{Content, Message, ToolCall, ToolResult};
 use llm::model::{Model, Response, StopReason};
@@ -30,9 +31,12 @@ impl Agent {
         }
     }
 
-    pub async fn run(&self) {
-        while self.hub.next_work().await == Work::Turn {
-            self.serve_turn().await;
+    pub async fn run(&self) -> Ending {
+        loop {
+            match self.hub.next_work().await {
+                Work::Turn => self.serve_turn().await,
+                Work::Stop(ending) => return ending,
+            }
         }
     }
 
@@ -50,6 +54,9 @@ impl Agent {
     // Messages that arrive mid-turn are read before the next model call, and keep the turn going.
     async fn run_steps(&self) -> anyhow::Result<()> {
         for _ in 0..self.max_steps {
+            if self.hub.lock().await.is_shutting_down() {
+                return Ok(());
+            }
             self.hub.lock().await.insert_queued().await?;
             if self.step().await?.is_break() && !self.hub.lock().await.has_queued() {
                 return Ok(());
@@ -633,7 +640,7 @@ mod tests {
         harness.tools.run.returns.set([Ok("out".into())]);
         harness.agent.hub.submit("go").await.unwrap();
         harness.agent.hub.detach().await;
-        harness.agent.run().await;
+        assert_eq!(harness.agent.run().await, Ending::Detached);
         assert_eq!(harness.tools.run.arguments.len(), 1);
         assert_eq!(
             drain(&mut harness.events).last(),
@@ -689,11 +696,62 @@ mod tests {
         );
     }
 
+    fn shutdown_call() -> Content {
+        Content::ToolCall(ToolCall {
+            id: "s1".into(),
+            name: "shutdown".into(),
+            input: json!({}),
+            extra: None,
+        })
+    }
+
+    fn shutting_down_agent(harness: &Harness) -> Agent {
+        let hub = harness.agent.hub;
+        let tool = crate::tools::shutdown::ShutdownTool::new(hub);
+        let tools = Toolbox::new(vec![Box::new(tool) as Box<dyn Tool>]);
+        Agent::new(hub, Box::new(harness.model.clone()), tools, 3)
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_ends_the_turn_and_the_run_once_its_result_is_saved() {
+        let mut harness = harness().await;
+        harness
+            .model
+            .stream
+            .returns
+            .set([reply(StopReason::ToolUse, vec![shutdown_call()])]);
+        harness.agent.hub.submit("go").await.unwrap();
+        let ending = shutting_down_agent(&harness).run().await;
+        assert_eq!(ending, Ending::Shutdown(crate::shutdown::Shutdown::Stop));
+        let result = Content::ToolResult(ToolResult {
+            call_id: "s1".into(),
+            name: "shutdown".into(),
+            output: "Shutting down.".into(),
+            is_error: false,
+        });
+        assert_eq!(
+            messages(&harness).await[2..],
+            [
+                Message::assistant(vec![shutdown_call()]),
+                Message::user(vec![result])
+            ]
+        );
+        assert_eq!(
+            drain(&mut harness.events)[1..],
+            [
+                ServerMsg::Notice {
+                    text: "Shutting down.".into()
+                },
+                ServerMsg::TurnDone
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn run_returns_at_once_when_detached_while_idle() {
         let harness = harness().await;
         harness.agent.hub.detach().await;
-        harness.agent.run().await;
+        assert_eq!(harness.agent.run().await, Ending::Detached);
         assert!(harness.model.stream.arguments.is_empty());
     }
 

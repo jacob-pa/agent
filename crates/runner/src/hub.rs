@@ -1,11 +1,12 @@
 use alloc::boxed::Box;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use anyhow::Context;
 
 use crate::broadcast::{Broadcast, Receiver};
 use crate::session::Session;
+use crate::shutdown::{Ending, Shutdown};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
@@ -113,13 +114,14 @@ pub struct Connected {
 #[derive(Debug, PartialEq)]
 pub enum Work {
     Turn,
-    Stop,
+    Stop(Ending),
 }
 
 pub struct HubState {
     session: Session,
     server: Server,
     delegations: Delegations,
+    shutdown: Option<Shutdown>,
     events: &'static Events,
 }
 
@@ -129,6 +131,7 @@ impl HubState {
             session,
             server: Server::default(),
             delegations: Delegations::default(),
+            shutdown: None,
             events,
         }
     }
@@ -243,6 +246,17 @@ impl HubState {
         self.emit(done);
     }
 
+    // Refusing new messages as a detach does means none arrives that the shutdown would then drop.
+    pub fn shut_down(&mut self, shutdown: Shutdown) {
+        self.shutdown = Some(shutdown);
+        self.server.detach();
+        self.notice(shutdown.to_string());
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutdown.is_some()
+    }
+
     pub fn report_error(&self, message: String) {
         self.emit(ServerMsg::Error { message });
     }
@@ -254,10 +268,12 @@ impl HubState {
     // Only the agent asks, and only between turns, so a busy hub or a queued message means a turn is waiting to run.
     // A detached runner still waits for the replies it asked for, and reads them, before it stops.
     fn pending_work(&self) -> Option<Work> {
-        if self.server.is_busy() || self.server.has_queued() {
+        if let Some(shutdown) = self.shutdown {
+            Some(Work::Stop(Ending::Shutdown(shutdown)))
+        } else if self.server.is_busy() || self.server.has_queued() {
             Some(Work::Turn)
         } else if self.server.is_detached() && !self.delegations.has_outstanding() {
-            Some(Work::Stop)
+            Some(Work::Stop(Ending::Detached))
         } else {
             None
         }
@@ -459,7 +475,10 @@ mod tests {
         assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
         hub.lock().await.insert_queued().await.unwrap();
         hub.lock().await.finish_turn();
-        assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
+        assert_eq!(
+            next_work_soon(hub).await,
+            Some(Work::Stop(Ending::Detached))
+        );
     }
 
     #[tokio::test]
@@ -524,10 +543,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutting_down_stops_the_agent_before_the_turn_or_queue() {
+        let (hub, _store, mut events) = busy_hub().await;
+        hub.submit("next").await.unwrap();
+        drain(&mut events);
+        hub.lock().await.shut_down(Shutdown::Stop);
+        assert!(hub.lock().await.is_shutting_down());
+        let stopped = Work::Stop(Ending::Shutdown(Shutdown::Stop));
+        assert_eq!(next_work_soon(hub).await, Some(stopped));
+        let notice = ServerMsg::Notice {
+            text: "Shutting down.".into(),
+        };
+        assert_eq!(drain(&mut events), [notice]);
+    }
+
+    #[tokio::test]
+    async fn shutting_down_refuses_new_messages() {
+        let (hub, _) = test_hub(vec![]);
+        hub.lock().await.shut_down(Shutdown::Stop);
+        assert!(hub.submit("late").await.is_err());
+        assert!(hub.lock().await.messages().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hub_starts_without_shutting_down() {
+        let (hub, _) = test_hub(vec![]);
+        assert!(!hub.lock().await.is_shutting_down());
+    }
+
+    #[tokio::test]
     async fn detaching_while_idle_stops_the_agent() {
         let (hub, _) = test_hub(vec![]);
         hub.detach().await;
-        assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
+        assert_eq!(
+            next_work_soon(hub).await,
+            Some(Work::Stop(Ending::Detached))
+        );
     }
 
     #[tokio::test]
@@ -536,7 +587,7 @@ mod tests {
         let waiting = tokio::spawn(hub.next_work());
         tokio::task::yield_now().await;
         hub.detach().await;
-        assert_eq!(waiting.await.unwrap(), Work::Stop);
+        assert_eq!(waiting.await.unwrap(), Work::Stop(Ending::Detached));
     }
 
     #[tokio::test]
@@ -545,7 +596,10 @@ mod tests {
         hub.detach().await;
         assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
         hub.lock().await.finish_turn();
-        assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
+        assert_eq!(
+            next_work_soon(hub).await,
+            Some(Work::Stop(Ending::Detached))
+        );
     }
 
     #[tokio::test]

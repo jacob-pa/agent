@@ -7,6 +7,8 @@ pub struct AgentConfig {
     pub llm: LlmConfig,
     #[serde(default = "default_max_steps_per_turn")]
     pub max_steps_per_turn: u32,
+    #[serde(default)]
+    pub shutdown_tool: bool,
 }
 
 fn default_max_steps_per_turn() -> u32 {
@@ -36,6 +38,12 @@ mod tests {
         assert_eq!(config.llm.model, "m");
         assert_eq!(config.llm.max_tokens, 1);
         assert_eq!(config.max_steps_per_turn, 7);
+    }
+
+    #[test]
+    fn the_shutdown_tool_is_off_unless_turned_on() {
+        assert!(!parsed(json!({})).shutdown_tool);
+        assert!(parsed(json!({"shutdown_tool": true})).shutdown_tool);
     }
 
     #[test]

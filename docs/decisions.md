@@ -125,6 +125,9 @@ Appending one message at a time is cheap and survives a crash: a partial last li
 **The `read`, `service_logs` and `service_status` tools are Linux only and live in `runner-linux` (`src/tools/`).**
 They need a file system, a journal or systemd, which the ESP32 lacks. Each implements the core's `Tool` trait, so the agent loop is unchanged. Each tool is off until `agent.toml` turns it on.
 
+**The agent can shut its runner down with a `shutdown` tool, shared by both runners and off unless `[agent].shutdown_tool` is set.**
+The tool only records a `Shutdown` in the hub. The agent loop checks it before every model call, so the turn ends as soon as the tool's result is saved, without asking the model again. Saving the result first matters: a session that ends in a tool call with no result would be rejected by the APIs on the next start. The hub then refuses new messages, as a detach does, and `Agent::run` returns an `Ending` (detached, or the shutdown asked for) for the platform to act on. It stops at once rather than waiting for queued messages or outstanding `ask_agent` replies, because the agent asked to stop now. On Linux the process just exits. Restarting it is the job of whatever supervises it, so the Linux tool offers no restart. The ESP32 has nothing to restart it, so there the tool offers `restart_after_seconds`. The chip uses `software_reset` for 0 and an RTC-timed deep sleep for longer. With no restart it sleeps for ten years, because esp-hal panics on a deep sleep with no wake-up source, and on this chip a panic resets.
+
 **Each tool implements `Tool` (one spec, one `run`); the agent holds a `Toolbox`, a plain collection that finds a tool by name.**
 A tool then only knows about itself, and name lookup and the unknown-tool error live in one place. Each platform fills the toolbox with the tools it can offer.
 

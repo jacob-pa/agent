@@ -11,6 +11,7 @@ pub mod hub;
 pub mod peer;
 pub mod platform;
 pub mod session;
+pub mod shutdown;
 #[cfg(test)]
 mod test_log;
 pub mod tools;

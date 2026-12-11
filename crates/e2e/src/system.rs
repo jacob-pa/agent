@@ -269,6 +269,7 @@ effort = "low"
 thinking_display = "summarized"
 fallbacks = false
 system_prompt = "You are under test."
+shutdown_tool = true
 {model_config}
 
 [runner]

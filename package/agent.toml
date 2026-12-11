@@ -19,6 +19,11 @@ thinking_display = "summarized"
 fallbacks = true
 # Model calls allowed in one turn (each tool round or paused turn is one) before the agent stops.
 max_steps_per_turn = 100
+# Both runners: gives the agent a shutdown tool. The runner stops as soon as the tool returns,
+# dropping any messages still waiting. On Linux the process exits; on the ESP32 the agent may
+# instead restart the chip, optionally after a deep sleep, and without a restart the chip sleeps
+# until it is power-cycled or reset. Off unless set.
+# shutdown_tool = true
 system_prompt = """
 You are a helpful assistant running as an agent. \
 Answer the user's messages directly and concisely."""
