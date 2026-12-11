@@ -5,4 +5,5 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+echo "Building and starting the demo..."
 exec cargo run --quiet -p e2e --bin demo -- "$@"
