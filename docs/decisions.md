@@ -227,6 +227,9 @@ The device has no file system or setup UI yet. It has a config file of its own, 
 **On the device, TLS must verify against a CA supplied at build time; there is no insecure fallback.**
 Sending an API key over an unverified connection isn't acceptable. Known gaps: the chip has no clock, so certificate expiry isn't checked, and embedded-tls checks the hostname only against the certificate's Common Name.
 
+**Each piece of firmware that opens sockets declares how many (`SOCKETS`), and `network.rs` sums them for the stack.**
+embassy-net takes its socket count as a constant, and smoltcp panics when a socket is opened into a full set, so a socket user nobody counted restarts the chip only when every socket happens to be open at once. One hand-kept total in `network.rs` had already fallen six short (DHCP, `ping` and the agent links were missing). Declaring each count beside the code that opens the sockets keeps it in view when that code changes, and the sum names every user. Every user is counted as if all run at once, even tools that in practice run one at a time: a slot costs 352 bytes, which is cheaper than a restart.
+
 **On a fatal error or panic, the firmware restarts the chip.**
 An unattended device is more useful restarted than halted.
 
