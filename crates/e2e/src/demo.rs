@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -18,6 +18,22 @@ use crate::system::{
 const MODEL: &str = "demo-keyword-model";
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Front {
+    Web,
+    Terminal,
+}
+
+impl Front {
+    pub fn named(name: Option<&str>) -> anyhow::Result<Self> {
+        match name {
+            None | Some("web") => Ok(Self::Web),
+            Some("term") => Ok(Self::Terminal),
+            Some(other) => anyhow::bail!("unknown front end `{other}`: use `web` or `term`"),
+        }
+    }
+}
+
 pub struct Demo {
     _model: FakeAnthropic,
     ui_linux: PathBuf,
@@ -28,25 +44,38 @@ pub struct Demo {
 }
 
 impl Demo {
-    pub async fn start() -> anyhow::Result<Self> {
+    pub async fn start(front: Front) -> anyhow::Result<Self> {
         let model = FakeAnthropic::serve(KeywordModel).await?;
         let binaries = Binaries::build().await?;
         let dir = tempfile::tempdir()?;
-        build_web_page(&dir.path().join("dist")).await?;
         let ports = Ports::pick()?;
         let config = write_config(dir.path(), model.url(), &ports)?;
         let runner = spawn_in_own_group(runner_command(&binaries.runner, &config), "runner")?;
         wait_for_port(ports.runner).await?;
-        let web = spawn_in_own_group(web_command(&binaries.ui_linux, &config), "ui-linux web")?;
-        wait_for_port(ports.web).await?;
+        let mut services = vec![runner];
+        if front == Front::Web {
+            services.push(start_web(&binaries.ui_linux, &config, dir.path(), &ports).await?);
+        }
         Ok(Self {
             _model: model,
             ui_linux: binaries.ui_linux,
             config,
             ports,
-            services: vec![runner, web],
+            services,
             dir,
         })
+    }
+
+    pub fn chat(&self) -> Command {
+        let mut command = Command::new(&self.ui_linux);
+        command
+            .arg("--config")
+            .arg(&self.config)
+            .arg("chat")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .kill_on_drop(true);
+        command
     }
 
     pub fn url(&self) -> String {
@@ -71,6 +100,18 @@ impl Demo {
         }
         Ok(self.dir.close()?)
     }
+}
+
+async fn start_web(
+    ui_linux: &Path,
+    config: &Path,
+    dir: &Path,
+    ports: &Ports,
+) -> anyhow::Result<Child> {
+    build_web_page(&dir.join("dist")).await?;
+    let web = spawn_in_own_group(web_command(ui_linux, config), "ui-linux web")?;
+    wait_for_port(ports.web).await?;
+    Ok(web)
 }
 
 // In a group of its own, a service misses the terminal's Ctrl-C and waits for the demo to stop it.
@@ -193,6 +234,23 @@ mod tests {
             Some("/d/session.jsonl")
         );
         assert_eq!(config["ui"]["static_dir"].as_str(), Some("/d/dist"));
+    }
+
+    #[test]
+    fn the_front_end_defaults_to_web() {
+        assert_eq!(Front::named(None).unwrap(), Front::Web);
+        assert_eq!(Front::named(Some("web")).unwrap(), Front::Web);
+    }
+
+    #[test]
+    fn term_picks_the_terminal_front_end() {
+        assert_eq!(Front::named(Some("term")).unwrap(), Front::Terminal);
+    }
+
+    #[test]
+    fn an_unknown_front_end_is_an_error() {
+        let error = Front::named(Some("gui")).unwrap_err();
+        assert!(error.to_string().contains("`gui`"), "{error}");
     }
 
     #[tokio::test]

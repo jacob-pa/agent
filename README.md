@@ -35,10 +35,11 @@ A browser lets any web page open a WebSocket to any address, so without a check 
 ### Demo without an API key
 
 ```sh
-script/demo.sh
+script/demo.sh       # or: script/demo.sh web
+script/demo.sh term
 ```
 
-builds everything, starts a runner and the web page on free ports, and prints the address to open. The runner's model is a fake (`crates/e2e/src/keyword_model.rs`) that looks for keywords and calls the matching tool as if it had decided to: "read your status" runs `service_status`, "logs of sshd" runs `service_logs`, "list the files" or "read README.md" runs `read` on this repository, and "remind me in 10 seconds to stretch" sets a wake-up. It then shows the tool's output. Anything else gets a list of what it understands. Ctrl-C stops the runner and web server and removes their temporary files. It needs `trunk`, like the end-to-end tests.
+builds everything and starts a runner on a free port. With `web` (the default) it also serves the web page and prints the address to open; with `term` it opens the terminal chat (`ui-linux chat`) right there. The runner's model is a fake (`crates/e2e/src/keyword_model.rs`) that looks for keywords and calls the matching tool as if it had decided to: "read your status" runs `service_status`, "logs of sshd" runs `service_logs`, "list the files" or "read README.md" runs `read` on this repository, and "remind me in 10 seconds to stretch" sets a wake-up. It then shows the tool's output. Anything else gets a list of what it understands. Ctrl-C (or Ctrl-D in the terminal chat) stops the runner and any web server and removes their temporary files. The web demo needs `trunk`, like the end-to-end tests.
 
 ## Providers
 

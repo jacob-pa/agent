@@ -1,4 +1,4 @@
-use e2e::demo::Demo;
+use e2e::demo::{Demo, Front};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const TRY: &str = r#"Try typing:
@@ -10,20 +10,37 @@ const TRY: &str = r#"Try typing:
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let front = Front::named(std::env::args().nth(1).as_deref())?;
     let mut stop_requests = StopRequests::listen()?;
     println!("Building and starting the demo...");
     let demo = tokio::select! {
-        demo = Demo::start() => demo?,
+        demo = Demo::start(front) => demo?,
         () = stop_requests.next() => return Ok(()),
     };
+    match front {
+        Front::Web => show_page(&demo, &mut stop_requests).await,
+        Front::Terminal => chat(&demo, &mut stop_requests).await?,
+    }
+    println!("\nStopping...");
+    demo.stop().await?;
+    Ok(())
+}
+
+async fn show_page(demo: &Demo, stop_requests: &mut StopRequests) {
     println!(
         "\nThe demo is running. Open {}\n\n{TRY}\n\nPress Ctrl-C to stop.",
         demo.url()
     );
     stop_requests.next().await;
-    println!("\nStopping...");
-    demo.stop().await?;
-    println!("Stopped the runner, the web server and the fake model, and removed their files.");
+}
+
+async fn chat(demo: &Demo, stop_requests: &mut StopRequests) -> anyhow::Result<()> {
+    println!("\nThe demo is running.\n\n{TRY}\n\nPress Ctrl-D or Ctrl-C to stop.\n");
+    let mut chat = demo.chat().spawn()?;
+    tokio::select! {
+        status = chat.wait() => { status?; }
+        () = stop_requests.next() => {}
+    }
     Ok(())
 }
 

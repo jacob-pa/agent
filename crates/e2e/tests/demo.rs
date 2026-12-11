@@ -1,8 +1,8 @@
-use e2e::demo::Demo;
+use e2e::demo::{Demo, Front};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
-    let demo = Demo::start().await.unwrap();
+    let demo = Demo::start(Front::Web).await.unwrap();
 
     let (status, reply) = demo.ask("list the files").await.unwrap();
     assert!(status.success());
@@ -23,4 +23,25 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     for port in ports {
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_terminal_demo_chats_without_serving_the_page() {
+    let demo = Demo::start(Front::Terminal).await.unwrap();
+    let mut chat = demo.chat();
+    chat.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    let mut chat = chat.spawn().unwrap();
+    let mut stdin = chat.stdin.take().unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut stdin, b"list the files\n")
+        .await
+        .unwrap();
+    drop(stdin);
+    let output = chat.wait_with_output().await.unwrap();
+    let shown = String::from_utf8(output.stdout).unwrap();
+    assert!(shown.contains("Cargo.toml"), "{shown}");
+
+    let [_, web] = demo.ports();
+    assert!(std::net::TcpStream::connect(("127.0.0.1", web)).is_err());
+    demo.stop().await.unwrap();
 }

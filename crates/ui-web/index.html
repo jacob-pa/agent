@@ -6,10 +6,7 @@
   <title>Agent</title>
   <link data-trunk rel="rust" data-bin="ui-web">
   <style>
-    :root { color-scheme: light dark; --fg: #1f1f1f; --muted: #8a8a8a; --bg: #fafaf8; --user: #ecebe6; --line: #ddd; }
-    @media (prefers-color-scheme: dark) {
-      :root { --fg: #e6e6e6; --muted: #8c8c8c; --bg: #1c1c1c; --user: #2b2b2b; --line: #333; }
-    }
+    :root { color-scheme: dark; --fg: #e6e6e6; --muted: #8c8c8c; --bg: #1c1c1c; --user: #2b2b2b; --line: #333; }
     * { box-sizing: border-box; }
     html, body { height: 100%; margin: 0; }
     body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
@@ -24,7 +21,7 @@
     .block.thinking { color: var(--muted); font-size: 13px; font-style: italic;
                       border-left: 2px solid var(--line); padding-left: 10px; }
     .note { font-size: 13px; margin: -8px 0 18px; color: var(--muted); }
-    .note.error { color: #c0392b; }
+    .note.error { color: #e57368; }
     footer { border-top: 1px solid var(--line); padding: 12px max(16px, calc(50% - 380px)) 16px; }
     #queued .queued { opacity: 0.55; margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
     #status { font-size: 12px; color: var(--muted); min-height: 18px; }
