@@ -1,0 +1,6 @@
+{
+  "rust-analyzer.linkedProjects": [
+    "Cargo.toml",
+    "crates/runner-esp32/Cargo.toml"
+  ]
+}
