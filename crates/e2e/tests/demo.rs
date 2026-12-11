@@ -24,6 +24,18 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     assert!(reply.contains("helper answered:"), "{reply}");
     assert!(reply.contains("Cargo.toml"), "{reply}");
 
+    let (_, reply) = demo.ask("remember wifi is channel 6").await.unwrap();
+    assert!(reply.contains("Saved \"wifi\" (9 bytes)."), "{reply}");
+    let (_, reply) = demo.ask("list your memories").await.unwrap();
+    assert!(reply.contains("wifi (9 bytes)"), "{reply}");
+    let (_, reply) = demo.ask("recall wifi").await.unwrap();
+    assert!(
+        reply.contains("`memory_get` returned:\n\n```\nchannel 6\n```"),
+        "{reply}"
+    );
+    let (_, reply) = demo.ask("forget wifi").await.unwrap();
+    assert!(reply.contains("Deleted \"wifi\"."), "{reply}");
+
     let (_, reply) = demo.ask("hello").await.unwrap();
     assert!(reply.contains("Try:"), "{reply}");
 

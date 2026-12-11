@@ -10,6 +10,11 @@ const DEFAULT_UNIT: &str = "systemd-journald";
 const DEFAULT_WAKE_SECONDS: u64 = 10;
 const LOG_LINES: u64 = 20;
 const WAKE_UP_HEADER: &str = "[The wake-up you set";
+const DEFAULT_MEMORY_KEY: &str = "note";
+const REMEMBER: &[&str] = &["remember", "save"];
+const RECALL: &[&str] = &["recall"];
+const FORGET: &[&str] = &["forget"];
+const VALUE_JOINERS: [&str; 4] = ["is", "are", "as", "="];
 const FILLER_WORDS: [&str; 6] = ["the", "your", "my", "a", "service", "unit"];
 const UNIT_SUFFIXES: [&str; 6] = [
     ".service", ".socket", ".timer", ".target", ".mount", ".scope",
@@ -35,7 +40,7 @@ struct Plan {
     input: Value,
 }
 
-const RULES: [Rule; 5] = [
+const RULES: [Rule; 9] = [
     Rule {
         keywords: &["ask", "helper", "delegate"],
         tool: ASK_AGENT,
@@ -59,6 +64,30 @@ const RULES: [Rule; 5] = [
         tool: "wake_after",
         example: "\"remind me in 1 minute to stretch\" sets a wake-up",
         plan: plan_wake_up,
+    },
+    Rule {
+        keywords: &["memories", "memory"],
+        tool: "memory_list",
+        example: "\"list your memories\" shows the notes kept across restarts",
+        plan: plan_memory_list,
+    },
+    Rule {
+        keywords: REMEMBER,
+        tool: "memory_set",
+        example: "\"remember wifi is channel 6\" saves a note",
+        plan: plan_remember,
+    },
+    Rule {
+        keywords: RECALL,
+        tool: "memory_get",
+        example: "\"recall wifi\" reads a note back",
+        plan: plan_recall,
+    },
+    Rule {
+        keywords: FORGET,
+        tool: "memory_delete",
+        example: "\"forget wifi\" deletes a note",
+        plan: plan_forget,
     },
     Rule {
         keywords: &["read", "list", "file", "folder"],
@@ -206,6 +235,78 @@ fn plan_read(words: &[String]) -> Plan {
     }
 }
 
+fn plan_memory_list(_: &[String]) -> Plan {
+    Plan {
+        intent: "list the notes in my memory".into(),
+        input: json!({}),
+    }
+}
+
+fn plan_remember(words: &[String]) -> Plan {
+    let key = memory_key(words, REMEMBER);
+    let value = memory_value(words, REMEMBER);
+    Plan {
+        intent: format!("save \"{value}\" under {key}"),
+        input: json!({"key": key, "value": value}),
+    }
+}
+
+fn plan_recall(words: &[String]) -> Plan {
+    let key = memory_key(words, RECALL);
+    Plan {
+        intent: format!("read the note under {key}"),
+        input: json!({"key": key}),
+    }
+}
+
+fn plan_forget(words: &[String]) -> Plan {
+    let key = memory_key(words, FORGET);
+    Plan {
+        intent: format!("delete the note under {key}"),
+        input: json!({"key": key}),
+    }
+}
+
+fn memory_key(words: &[String], keywords: &[&str]) -> String {
+    after_keyword(words, keywords)
+        .first()
+        .map(|word| word.to_lowercase())
+        .unwrap_or_else(|| DEFAULT_MEMORY_KEY.into())
+}
+
+fn memory_value(words: &[String], keywords: &[&str]) -> String {
+    let after_key = after_keyword(words, keywords).get(1..).unwrap_or_default();
+    let value = match after_key {
+        [joiner, rest @ ..] if VALUE_JOINERS.contains(&joiner.to_lowercase().as_str()) => rest,
+        rest => rest,
+    };
+    match value {
+        [] => words.join(" "),
+        value => value.join(" "),
+    }
+}
+
+fn after_keyword<'a>(words: &'a [String], keywords: &[&str]) -> &'a [String] {
+    let start = words
+        .iter()
+        .position(|word| starts_with_any(word, keywords))
+        .map_or(words.len(), |at| at + 1);
+    let skipped = words[start..]
+        .iter()
+        .take_while(|word| is_filler(word) || word.eq_ignore_ascii_case("that"))
+        .count();
+    &words[start + skipped..]
+}
+
+fn starts_with_any(word: &str, keywords: &[&str]) -> bool {
+    let word = word.to_lowercase();
+    keywords.iter().any(|keyword| word.starts_with(keyword))
+}
+
+fn is_filler(word: &str) -> bool {
+    FILLER_WORDS.contains(&word.to_lowercase().as_str())
+}
+
 fn unit(words: &[String]) -> String {
     named_unit(words)
         .or_else(|| word_after(words, &["of", "for", "on"]))
@@ -255,7 +356,7 @@ fn word_after(words: &[String], markers: &[&str]) -> Option<String> {
         .position(|word| markers.contains(&word.to_lowercase().as_str()))?;
     words[marker + 1..]
         .iter()
-        .find(|word| !FILLER_WORDS.contains(&word.to_lowercase().as_str()))
+        .find(|word| !is_filler(word))
         .cloned()
 }
 
@@ -394,12 +495,16 @@ fn text_of(content: &Value) -> String {
 mod tests {
     use super::*;
 
-    const ALL_TOOLS: [&str; 6] = [
+    const ALL_TOOLS: [&str; 10] = [
         "ask_agent",
         "wait_for_agents",
         "service_status",
         "service_logs",
         "wake_after",
+        "memory_list",
+        "memory_set",
+        "memory_get",
+        "memory_delete",
         "read",
     ];
 
@@ -584,7 +689,8 @@ mod tests {
             reply.text,
             format!(
                 "I'm a demo model that acts on keywords. Try:\n- {}\n- {}",
-                RULES[2].example, RULES[4].example
+                example_of("service_logs"),
+                example_of("read")
             )
         );
     }
@@ -814,6 +920,69 @@ mod tests {
             called("[Reply from agent \"x status").name,
             "service_status"
         );
+    }
+
+    fn example_of(tool: &str) -> &'static str {
+        RULES.iter().find(|rule| rule.tool == tool).unwrap().example
+    }
+
+    #[test]
+    fn remembering_saves_what_follows_is_under_the_key() {
+        let reply = asked("Remember that WiFi is channel 6");
+        assert_eq!(reply.text, "Let me save \"channel 6\" under wifi.");
+        let call = reply.tool_call.unwrap();
+        assert_eq!(call.name, "memory_set");
+        assert_eq!(call.input, json!({"key": "wifi", "value": "channel 6"}));
+    }
+
+    #[test]
+    fn remembering_without_a_joiner_saves_the_rest() {
+        assert_eq!(
+            called("save router 192.168.1.1").input,
+            json!({"key": "router", "value": "192.168.1.1"})
+        );
+    }
+
+    #[test]
+    fn remembering_just_a_key_saves_the_whole_message() {
+        assert_eq!(
+            called("remember sshd").input,
+            json!({"key": "sshd", "value": "remember sshd"})
+        );
+    }
+
+    #[test]
+    fn remembering_nothing_saves_the_message_under_the_default_key() {
+        assert_eq!(
+            called("remember that").input,
+            json!({"key": DEFAULT_MEMORY_KEY, "value": "remember that"})
+        );
+    }
+
+    #[test]
+    fn recalling_reads_the_named_note() {
+        let call = called("recall the wifi");
+        assert_eq!(call.name, "memory_get");
+        assert_eq!(call.input, json!({"key": "wifi"}));
+    }
+
+    #[test]
+    fn forgetting_deletes_the_named_note() {
+        let call = called("forget wifi");
+        assert_eq!(call.name, "memory_delete");
+        assert_eq!(call.input, json!({"key": "wifi"}));
+    }
+
+    #[test]
+    fn listing_memories_wins_over_listing_files() {
+        let call = called("list your memories");
+        assert_eq!(call.name, "memory_list");
+        assert_eq!(call.input, json!({}));
+    }
+
+    #[test]
+    fn reminders_are_not_memories() {
+        assert_eq!(called("remind me in 5 seconds").name, "wake_after");
     }
 
     #[test]

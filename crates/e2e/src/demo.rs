@@ -229,6 +229,7 @@ session_file = "{session}"
 read_folder = "{workspace}"
 service_logs = true
 service_status = true
+memory_folder = "{memory}"
 
 [clients]
 allowed_origins = ["{web_origin}"]
@@ -243,6 +244,7 @@ static_dir = "{dist}"
         web_origin = ports.web_origin(),
         runner_url = ports.runner_url(),
         session = dir.join("session.jsonl").display(),
+        memory = dir.join("memory").display(),
         workspace = workspace_root().display(),
         dist = dir.join("dist").display(),
     )
@@ -316,6 +318,7 @@ mod tests {
         let runner = &config()["runner"];
         assert_eq!(runner["service_logs"].as_bool(), Some(true));
         assert_eq!(runner["service_status"].as_bool(), Some(true));
+        assert!(runner.get("memory_folder").is_some());
         assert_eq!(
             runner["read_folder"].as_str(),
             Some(workspace_root().to_str().unwrap())
@@ -343,6 +346,10 @@ mod tests {
             Some("/d/session.jsonl")
         );
         assert_eq!(config["ui"]["static_dir"].as_str(), Some("/d/dist"));
+        assert_eq!(
+            config["runner"]["memory_folder"].as_str(),
+            Some("/d/memory")
+        );
     }
 
     #[test]

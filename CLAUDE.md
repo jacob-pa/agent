@@ -30,6 +30,9 @@
 ## UI parity
 - Keep the terminal chat (`ui-linux`'s `tui/`) and the web page (`ui-web`) in feature parity as much as possible. Put behaviour they share in `ui_lib::chat`, so each UI only draws it. A feature, key or message added to one goes into the other in the same change, unless the medium makes it impossible; then say why in `docs/decisions.md`.
 
+## End-to-end demo
+- Whatever can easily be added to the e2e demo (`crates/e2e`, run by `script/demo.sh`) goes into it in the same change: a new tool gets a keyword rule in `keyword_model.rs`, the setting that turns it on goes into the demo's config, and `tests/demo.rs` exercises it. Leave something out only when the demo cannot reasonably run it, such as hardware the host lacks.
+
 ## Design decisions
 - When you make or change a major design decision, record it in `docs/decisions.md`: what was decided and why, in a few lines. Update or remove entries that no longer hold.
 
