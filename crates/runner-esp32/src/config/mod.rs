@@ -5,13 +5,17 @@
 
 mod rust;
 
+use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
+use runner::tools::ask_agent::PeerSettings;
 use serde::Deserialize;
+
+use crate::agents::PeerUrl;
 
 pub use rust::ToRust;
 
@@ -20,6 +24,9 @@ pub const MAX_REPLY_TOKENS: u32 = 4096;
 /// Each website port has a server task and a socket of its own, set aside when the firmware is
 /// built.
 pub const MAX_SITE_PORTS: usize = 2;
+
+/// Each agent's link holds TCP buffers and a whole message while it runs.
+pub const MAX_AGENTS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +54,9 @@ pub struct ToolsConfig {
     pub status: Option<NoSettings>,
     pub memory: Option<NoSettings>,
     pub files: Option<FilesSettings>,
+    pub network: Option<NoSettings>,
+    pub agents: Option<BTreeMap<String, PeerSettings>>,
+    pub time: Option<TimeSettings>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -60,6 +70,17 @@ pub struct FilesSettings {
 #[serde(deny_unknown_fields)]
 pub struct NoSettings {}
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeSettings {
+    #[serde(default = "default_time_server")]
+    pub server: String,
+}
+
+fn default_time_server() -> String {
+    "pool.ntp.org".into()
+}
+
 impl Config {
     pub fn check(&self) -> Result<(), String> {
         let max_tokens = self.agent.llm.max_tokens;
@@ -68,6 +89,7 @@ impl Config {
                 "[agent].max_tokens is {max_tokens}, but the chip can hold a reply of at most {MAX_REPLY_TOKENS}"
             ));
         }
+        self.tools.agents.as_ref().map_or(Ok(()), check_agents)?;
         self.check_site_ports()
     }
 
@@ -95,6 +117,20 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn check_agents(agents: &BTreeMap<String, PeerSettings>) -> Result<(), String> {
+    runner::tools::ask_agent::peers(agents).map_err(|error| error.to_string())?;
+    if agents.len() > MAX_AGENTS {
+        return Err(format!(
+            "[tools.agents] names {} agents, but the chip can talk to at most {MAX_AGENTS}",
+            agents.len()
+        ));
+    }
+    for (name, peer) in agents {
+        PeerUrl::parse(&peer.url).map_err(|error| format!("[tools.agents.{name}].url {error}"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -149,9 +185,11 @@ mod tests {
 
     #[test]
     fn each_listed_kit_is_turned_on() {
-        let tools = with_tools("[tools.discover]\n[tools.sniff]\n[tools.memory]\n[tools.files]\n")
-            .unwrap()
-            .tools;
+        let tools = with_tools(
+            "[tools.discover]\n[tools.sniff]\n[tools.memory]\n[tools.files]\n[tools.network]\n",
+        )
+        .unwrap()
+        .tools;
         assert_eq!(
             tools,
             ToolsConfig {
@@ -161,20 +199,85 @@ mod tests {
                 status: None,
                 memory: Some(NoSettings {}),
                 files: Some(FilesSettings::default()),
+                network: Some(NoSettings {}),
+                agents: None,
+                time: None,
             }
         );
+    }
+
+    fn agents(sections: &str) -> Config {
+        with_tools(sections).unwrap()
+    }
+
+    fn agent(name: &str, url: &str) -> String {
+        format!("[tools.agents.{name}]\nurl = \"{url}\"\ndescription = \"d\"\n")
+    }
+
+    #[test]
+    fn each_agent_is_read_with_its_settings() {
+        let config = agents(&agent("pi", "ws://pi:7800/ws"));
+        let pi = &config.tools.agents.as_ref().unwrap()["pi"];
+        assert_eq!(pi.url, "ws://pi:7800/ws");
+        assert_eq!(pi.deadline_seconds, 600);
+        assert_eq!(config.check(), Ok(()));
+    }
+
+    #[test]
+    fn an_agents_kit_naming_no_agents_is_refused() {
+        assert_eq!(
+            agents("[tools.agents]\n").check(),
+            Err("[tools.agents] names no agents: add one as [tools.agents.<name>]".into())
+        );
+    }
+
+    #[test]
+    fn more_agents_than_the_chip_can_talk_to_are_refused() {
+        let five: String = (0..5).map(|n| agent(&format!("a{n}"), "ws://a")).collect();
+        assert_eq!(
+            agents(&five).check(),
+            Err("[tools.agents] names 5 agents, but the chip can talk to at most 4".into())
+        );
+    }
+
+    #[test]
+    fn an_agent_the_chip_cannot_reach_is_refused() {
+        assert_eq!(
+            agents(&agent("pi", "wss://pi/ws")).check(),
+            Err(
+                "[tools.agents.pi].url wss://pi/ws: the chip reaches agents only at ws:// URLs"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn the_time_kit_asks_the_ntp_pool_unless_told_otherwise() {
+        let time = with_tools("[tools.time]\n").unwrap().tools.time;
+        assert_eq!(time.unwrap().server, "pool.ntp.org");
+        let time = with_tools("[tools.time]\nserver = \"time.example\"\n")
+            .unwrap()
+            .tools
+            .time;
+        assert_eq!(time.unwrap().server, "time.example");
+    }
+
+    #[test]
+    fn the_time_kit_refuses_unknown_settings() {
+        let error = with_tools("[tools.time]\nzone = \"UTC\"\n").unwrap_err();
+        assert!(error.to_string().contains("unknown field `zone`"));
     }
 
     #[test]
     fn an_unknown_kit_is_refused_and_the_kits_are_named() {
         let error = with_tools("[tools.raed]\n").unwrap_err();
         assert!(error.to_string().contains(
-            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `files`"
+            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `files`, `network`, `agents`, `time`"
         ));
     }
 
     #[test]
-    fn a_kit_takes_no_settings() {
+    fn a_kit_without_settings_refuses_them() {
         let error = with_tools("[tools.sniff]\nseconds = 5\n").unwrap_err();
         assert!(error.to_string().contains("unknown field `seconds`"));
     }

@@ -1,4 +1,4 @@
-//! The `wake_after` tool, offered on every platform. Wake-ups live in memory only, so a restart
+//! The `wake_after` tool, offered on every platform, and the scheduling it shares with `wake_at`. Wake-ups live in memory only, so a restart
 //! forgets them, and a runner told to detach waits for every wake-up it set before it stops.
 
 use alloc::boxed::Box;
@@ -49,14 +49,7 @@ impl Tool for WakeAfterTool {
 
     async fn run(&self, input: WakeAfterInput) -> anyhow::Result<String> {
         let seconds = input.seconds.get();
-        let wake_up = WakeUp {
-            after: Duration::from_secs(seconds),
-            note: input.note,
-        };
-        self.hub
-            .schedule_wake_up(wake_up)
-            .await
-            .map_err(|_| anyhow!("{MAX_PENDING} wake-ups are already set; wait for one first"))?;
+        schedule(self.hub, seconds, input.note).await?;
         Ok(format!(
             "You will be woken in {seconds} seconds with your note. End your turn if there is \
              nothing else to do; a message that arrives sooner wakes you too."
@@ -68,6 +61,16 @@ impl WakeAfterTool {
     pub fn new(hub: &'static Hub) -> Self {
         Self { hub }
     }
+}
+
+pub async fn schedule(hub: &Hub, seconds: u64, note: String) -> anyhow::Result<()> {
+    let wake_up = WakeUp {
+        after: Duration::from_secs(seconds),
+        note,
+    };
+    hub.schedule_wake_up(wake_up)
+        .await
+        .map_err(|_| anyhow!("{MAX_PENDING} wake-ups are already set; wait for one first"))
 }
 
 #[cfg(test)]

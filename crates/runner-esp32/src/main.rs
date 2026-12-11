@@ -19,7 +19,8 @@
 //! network without a TLS-inspecting proxy and convert the last certificate with
 //! `openssl x509 -outform der`. embedded-tls checks the chain and checks the host against the
 //! certificate's Common Name only, so Gemini's wildcard `*.googleapis.com` may be rejected. The
-//! chip has no clock, so expiry is not checked. TLS 1.3 only.
+//! chip has no clock of its own, so expiry is not checked. TLS 1.3 only. With `[tools.time]` the
+//! firmware asks an SNTP server for the time in the background, every few hours.
 //!
 //! The agent's memory notes and files live in the `memory` and `files` partitions of
 //! `partitions.csv`, which `espflash.toml` makes espflash write, and survive restarts and
@@ -36,6 +37,7 @@
 
 extern crate alloc;
 
+mod link;
 mod network;
 mod platform;
 mod secrets;
@@ -58,14 +60,20 @@ use runner::clients::ClientsConfig;
 use runner::hub::Hub;
 use runner::leak;
 use runner::platform::store::MemoryStore;
+use runner::platform::wall_clock::WallClock;
 use runner::session::Session;
 use runner::sites::Sites;
+use runner::tools::ask_agent::{agent_tools, peers};
 use runner::tools::files::{Access, file_tools, site_tools};
+use runner::tools::get_time::GetTimeTool;
 use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
+use runner::tools::wake_at::WakeAtTool;
 use runner::tools::{AnyTool, Toolbox};
-use runner_esp32::config::{Config, ToolsConfig};
+use runner_esp32::agents::Requests;
+use runner_esp32::config::{Config, TimeSettings, ToolsConfig};
 use runner_esp32::memory::FlashMemory;
+use runner_esp32::time::SntpClock;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
 use runner_esp32::tools::sniff::SniffTool;
@@ -79,9 +87,11 @@ use platform::credentials::ApiKey;
 use platform::flash::{Flash, PartitionFlash};
 use platform::http::{EspHttp, TcpState};
 use platform::multicast::EspMulticast;
+use platform::network::EspNetwork;
 use platform::power::WifiPowerSaving;
 use platform::scanner::RadioScanner;
 use platform::sniffer::EspSniffer;
+use platform::time_server::SntpServer;
 use platform::timer::EmbassyTimer;
 use secrets::Secrets;
 use site::SiteFiles;
@@ -130,6 +140,7 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     serve_clients(spawner, stack, hub, clients, config.runner.listen_port)?;
     let sites = leak(Sites::new(config.site_ports().to_vec()));
     serve_sites(spawner, stack, sites, files)?;
+    let clock = start_clock(spawner, stack, &config.tools)?;
     network::announce(stack, config.runner.listen_port).await;
     let devices = Devices {
         stack,
@@ -138,9 +149,13 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
         memory,
         files,
         sites,
+        clock,
     };
-    let tools = device_tools(hub, &config.tools, devices)?;
-    build_agent(hub, stack, config, &secrets, tools).run().await;
+    let mut tools = device_tools(hub, &config.tools, devices)?;
+    tools.extend(peer_tools(spawner, hub, stack, &config.tools)?);
+    build_agent(hub, stack, config, &secrets, Toolbox::new(tools))
+        .run()
+        .await;
     Ok(())
 }
 
@@ -213,19 +228,24 @@ struct Devices {
     memory: Option<&'static FlashMemory<PartitionFlash>>,
     files: Option<&'static SiteFiles>,
     sites: &'static Sites,
+    clock: Option<&'static SntpClock>,
 }
 
 fn device_tools(
     hub: &'static Hub,
     kits: &ToolsConfig,
     devices: Devices,
-) -> anyhow::Result<Toolbox> {
+) -> anyhow::Result<Vec<Box<dyn AnyTool>>> {
     let mut tools = network_tools(kits, devices.stack, devices.sniffer);
     if kits.status.is_some() {
         let chip = EspChip::new(devices.sensor, devices.stack)?;
-        tools.push(Box::new(StatusTool::new(chip)));
+        tools.push(Box::new(status_tool(chip, devices.clock)));
     }
     tools.push(Box::new(WakeAfterTool::new(hub)));
+    if let Some(clock) = devices.clock {
+        tools.push(Box::new(WakeAtTool::new(hub, clock)));
+        tools.push(Box::new(GetTimeTool::new(clock)));
+    }
     if let Some(memory) = devices.memory {
         tools.extend(memory_tools(memory));
     }
@@ -233,7 +253,15 @@ fn device_tools(
         tools.extend(file_tools(files, Access::ReadWrite));
         tools.extend(site_tools(files, devices.sites));
     }
-    Ok(Toolbox::new(tools))
+    Ok(tools)
+}
+
+fn status_tool(chip: EspChip, clock: Option<&'static SntpClock>) -> StatusTool<EspChip> {
+    let tool = StatusTool::new(chip);
+    match clock {
+        Some(clock) => tool.with_time(clock as &'static dyn WallClock),
+        None => tool,
+    }
 }
 
 fn network_tools(
@@ -251,7 +279,48 @@ fn network_tools(
     if kits.sniff.is_some() {
         tools.push(Box::new(SniffTool::new(EspSniffer::new(sniffer))));
     }
+    if kits.network.is_some() {
+        let network = leak(EspNetwork::new(stack));
+        tools.extend(runner::tools::network::network_tools(network));
+    }
     tools
+}
+
+// Each agent gets a task that talks to it when it is asked.
+fn peer_tools(
+    spawner: Spawner,
+    hub: &'static Hub,
+    stack: Stack<'static>,
+    kits: &ToolsConfig,
+) -> anyhow::Result<Vec<Box<dyn AnyTool>>> {
+    let Some(settings) = &kits.agents else {
+        return Ok(Vec::new());
+    };
+    let peers = peers(settings)?;
+    let requests = leak(Requests::new(&peers));
+    for peer in &peers {
+        spawner.spawn(link::serve_peer(hub, stack, requests, leak(peer.clone()))?);
+    }
+    Ok(agent_tools(hub, peers, Box::new(requests)))
+}
+
+fn start_clock(
+    spawner: Spawner,
+    stack: Stack<'static>,
+    kits: &ToolsConfig,
+) -> anyhow::Result<Option<&'static SntpClock>> {
+    let Some(TimeSettings { server }) = &kits.time else {
+        return Ok(None);
+    };
+    let clock = leak(SntpClock::new(server.clone(), leak(EmbassyClock)));
+    let server = leak(SntpServer::new(stack, server.clone()));
+    spawner.spawn(keep_time(clock, server)?);
+    Ok(Some(clock))
+}
+
+#[embassy_executor::task]
+async fn keep_time(clock: &'static SntpClock, server: &'static SntpServer) {
+    runner_esp32::time::keep_synced(clock, server).await
 }
 
 async fn open_memory(

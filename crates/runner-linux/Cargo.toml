@@ -23,6 +23,7 @@ runner = { version = "0.1.0", path = "../runner" }
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+socket2 = "0.6.5"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-tungstenite = "0.30.0"
 toml = "1.2.3"

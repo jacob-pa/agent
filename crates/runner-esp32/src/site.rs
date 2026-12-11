@@ -10,6 +10,7 @@ use runner_esp32::files::FlashFiles;
 
 use crate::platform::flash::PartitionFlash;
 
+pub const SOCKETS: usize = MAX_SITE_PORTS;
 const HTTP_BUFFER: usize = 1024;
 const TCP_BUFFER: usize = 1536;
 const SHUTDOWN_TIMEOUT: embassy_time::Duration = embassy_time::Duration::from_secs(2);

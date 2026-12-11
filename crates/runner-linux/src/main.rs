@@ -5,7 +5,7 @@
 //!
 //! It reads `package/agent.toml`, or the file named by its first argument; the comments there
 //! explain each setting. Its `[tools]` sections decide which of the kits in [`tools`] the agent
-//! gets; `wake_after` it always has.
+//! gets; `wake_after` and `wake_at` it always has.
 //!
 //! It cross compiles to a static binary for a Raspberry Pi Zero 2 W, with zig as the C compiler
 //! that `aws-lc-sys` needs:
@@ -42,6 +42,7 @@ use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
 use runner::tools::Toolbox;
 use runner::tools::wake_after::WakeAfterTool;
+use runner::tools::wake_at::WakeAtTool;
 use tokio::net::TcpListener;
 use tokio::task::JoinError;
 
@@ -51,6 +52,7 @@ use platform::credentials::{Auth, Environment, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
+use platform::wall_clock::SystemClock;
 use tools::Deps;
 
 #[tokio::main]
@@ -148,6 +150,7 @@ fn build_agent(hub: &'static Hub, model: Box<dyn Model>, config: &Config) -> any
 fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
     let mut tools = config.tools.build(&Deps { hub })?;
     tools.push(Box::new(WakeAfterTool::new(hub)));
+    tools.push(Box::new(WakeAtTool::new(hub, &SystemClock)));
     Ok(Toolbox::new(tools))
 }
 
@@ -270,7 +273,7 @@ mod tests {
     async fn without_tool_kits_the_agent_may_only_wake_itself() {
         let folder = tempfile::tempdir().unwrap();
         let toolbox = build_tools(idle_hub().await, &config_in(folder.path())).unwrap();
-        assert_eq!(tool_names(&toolbox), ["wake_after"]);
+        assert_eq!(tool_names(&toolbox), ["wake_after", "wake_at"]);
     }
 
     #[tokio::test]
@@ -280,7 +283,7 @@ mod tests {
         let toolbox = build_tools(idle_hub().await, &config).unwrap();
         assert_eq!(
             tool_names(&toolbox),
-            ["service_logs", "service_status", "wake_after"]
+            ["service_logs", "service_status", "wake_after", "wake_at"]
         );
     }
 

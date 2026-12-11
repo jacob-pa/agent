@@ -17,6 +17,7 @@ use runner::clients::ClientsConfig;
 use runner::hub::Hub;
 
 pub const SERVER_TASKS: usize = 2;
+pub const SOCKETS: usize = SERVER_TASKS;
 const HTTP_BUFFER: usize = 2048;
 const TCP_BUFFER: usize = 2048;
 const MESSAGE_BUFFER: usize = 8192;

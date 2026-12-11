@@ -26,3 +26,4 @@ autospy = "1.6.1"
 critical-section = { version = "1.2.0", features = ["std"] }
 futures-sink = { version = "0.3.34", features = ["alloc"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
+toml = "1.2.3"

@@ -757,6 +757,7 @@ dependencies = [
  "futures-util",
  "llm",
  "reqwest",
+ "runner",
  "rustix",
  "serde",
  "serde_json",
@@ -2540,6 +2541,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "toml",
  "ui-protocol",
 ]
 
@@ -2559,6 +2561,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",

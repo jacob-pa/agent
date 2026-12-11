@@ -4,12 +4,21 @@ use std::time::Duration;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use runner::hub::Hub;
 use runner::peer::Deadline;
+use runner::platform::link::Link;
+use runner::tools::ask_agent::Peer;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::Peer;
 use crate::platform::timer::TokioTimer;
 
-pub async fn talk(hub: &'static Hub, peer: Peer) {
+pub struct TokioLink(pub &'static Hub);
+
+impl Link for TokioLink {
+    fn start(&self, peer: &Peer) {
+        tokio::spawn(talk(self.0, peer.clone()));
+    }
+}
+
+async fn talk(hub: &'static Hub, peer: Peer) {
     match tokio_tungstenite::connect_async(peer.url.as_str()).await {
         Ok((socket, _)) => {
             let (sink, incoming) = socket.split();
@@ -49,11 +58,45 @@ fn binary(message: Option<Message>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use runner::broadcast::Receiver;
+    use runner::hub::EVENT_BACKLOG;
+    use runner::platform::store::MemoryStore;
+    use runner::session::Session;
     use tokio::net::TcpListener;
-    use ui_protocol::{ClientMsg, ClientMsgRef, ServerMsg};
+    use ui_protocol::{ClientMsg, ClientMsgRef, Incoming, Pending, ServerMsg};
 
     use super::*;
-    use crate::tools::agents::ask_agent::tests::{hub, next_queued, peer, unused_url};
+
+    async fn hub() -> &'static Hub {
+        let store = Box::new(MemoryStore::default());
+        Hub::start(Session::load(store).await.unwrap(), EVENT_BACKLOG)
+    }
+
+    fn peer(name: &str, url: &str) -> Peer {
+        Peer {
+            name: name.into(),
+            url: url.into(),
+            description: format!("{name} does things"),
+            deadline_seconds: 5,
+        }
+    }
+
+    async fn next_queued(events: &mut Receiver<'static, ServerMsg>) -> Incoming {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("no reply came")
+                .unwrap();
+            if let ServerMsg::Queued(Pending::Message(incoming)) = event {
+                return incoming;
+            }
+        }
+    }
+
+    async fn unused_url() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        format!("ws://{}/ws", listener.local_addr().unwrap())
+    }
 
     type PeerSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
@@ -155,6 +198,17 @@ mod tests {
                 .text
                 .contains("lost before it answered")
         );
+    }
+
+    #[tokio::test]
+    async fn starting_the_link_returns_at_once_and_the_reply_arrives_later() {
+        let hub = hub().await;
+        let mut events = hub.lock().await.connect_client().events;
+        hub.lock().await.delegate("a", "do it").unwrap();
+        TokioLink(hub).start(&peer("a", &unused_url().await));
+        let reply = next_queued(&mut events).await;
+        assert_eq!(reply.from, "a");
+        assert!(reply.text.contains("could not be reached"));
     }
 
     #[tokio::test]

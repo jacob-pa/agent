@@ -5,13 +5,18 @@ use embassy_net::{Runner, Stack, StackResources};
 use esp_hal::rng::Rng;
 use esp_radio::wifi::Interface;
 
-use runner_esp32::config::MAX_SITE_PORTS;
+use crate::platform::{http, multicast, network, time_server};
+use crate::{link, site, websocket};
 
-use crate::websocket::SERVER_TASKS;
-
-// One socket per client server task and per website port, one for API calls, one for DNS and one
-// for device discovery.
-const SOCKETS: usize = SERVER_TASKS + MAX_SITE_PORTS + 3;
+const SOCKETS: usize = DHCP_AND_DNS_SOCKETS
+    + websocket::SOCKETS
+    + site::SOCKETS
+    + http::SOCKETS
+    + multicast::SOCKETS
+    + network::SOCKETS
+    + time_server::SOCKETS
+    + link::SOCKETS;
+const DHCP_AND_DNS_SOCKETS: usize = 2;
 
 pub fn start(spawner: Spawner, station: Interface) -> anyhow::Result<Stack<'static>> {
     let resources = Box::leak(Box::new(StackResources::<SOCKETS>::new()));

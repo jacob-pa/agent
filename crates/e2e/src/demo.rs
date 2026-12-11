@@ -245,6 +245,10 @@ folder = "{memory}"
 [tools.services]
 services = ["systemd-journald"]
 
+[tools.network]
+
+[tools.time]
+
 [ui]
 listen = "127.0.0.1:{web}"
 runner_url = "{runner_url}"
@@ -332,6 +336,8 @@ mod tests {
         let tools = &config()["tools"];
         assert!(tools.get("services").is_some());
         assert!(tools.get("memory").is_some());
+        assert!(tools.get("network").is_some());
+        assert!(tools.get("time").is_some());
         assert_eq!(
             tools["files"]["serve_on"][0].as_str(),
             Some("127.0.0.1:5555")

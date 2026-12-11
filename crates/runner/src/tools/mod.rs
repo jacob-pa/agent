@@ -1,7 +1,10 @@
+pub mod ask_agent;
 pub mod files;
+pub mod get_time;
 pub mod input;
 pub mod wait_for_agents;
 pub mod wake_after;
+pub mod wake_at;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -16,6 +19,7 @@ use serde_json::Value;
 use llm::conversation::ToolSpec;
 
 pub mod memory;
+pub mod network;
 
 #[derive(Default)]
 pub struct Toolbox {

@@ -1,11 +1,14 @@
 pub mod chip;
 pub mod clock;
 pub mod credentials;
+pub mod entropy;
 pub mod flash;
 pub mod http;
 pub mod multicast;
+pub mod network;
 pub mod power;
 pub mod requests;
 pub mod scanner;
 pub mod sniffer;
+pub mod time_server;
 pub mod timer;

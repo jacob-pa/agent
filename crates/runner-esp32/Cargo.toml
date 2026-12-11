@@ -15,27 +15,30 @@ bench = false
 [dependencies]
 anyhow = { version = "1.0.105", default-features = false }
 async-trait = "0.1.92"
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+embassy-futures = "0.1.2"
 embassy-sync = "0.9.0"
+embedded-io-async = { version = "0.7.0", features = ["alloc"] }
 embedded-storage-async = "0.4.2"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 httparse = { version = "1.10.1", default-features = false }
 llm = { path = "../llm", default-features = false }
+log = "0.4.35"
 runner = { path = "../runner", default-features = false }
 schemars = { version = "1.2.3", default-features = false, features = ["derive"] }
 sequential-storage = { version = "8.0.2", features = ["alloc"] }
 serde = { version = "1.0.230", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["alloc"] }
 simple-dns = { version = "0.13.1", default-features = false, features = ["alloc"] }
+ui-protocol = { path = "../ui-protocol" }
 
 # Only the chip can build these, so the tools and their tests also build on the host.
 [target.'cfg(target_arch = "riscv32")'.dependencies]
 critical-section = "1.2.0"
-embedded-io-async = "0.7.0"
-futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 der = { version = "0.8.3", default-features = false, features = ["heapless"] }
 embassy-embedded-hal = "0.6.0"
 embassy-executor = "0.10.0"
-embassy-futures = "0.1.2"
-embassy-net = { version = "0.9.1", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns"] }
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns", "icmp"] }
 embassy-time = "0.5.2"
 esp-alloc = { version = "0.11.0", features = ["esp32c3"] }
 esp-backtrace = { version = "0.20.0", features = ["custom-halt", "esp32c3", "panic-handler", "println"] }
@@ -45,13 +48,13 @@ esp-println = { version = "0.18.0", features = ["esp32c3", "log-04"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["esp32c3", "log-04", "unstable", "wifi", "sniffer"] }
 esp-storage = { version = "0.10.0", features = ["esp32c3", "embedded-storage"] }
 esp-rtos = { version = "0.4.0", features = ["esp32c3", "esp-radio", "embassy", "log-04"] }
-log = "0.4.35"
 picoserve = { version = "0.21.0", features = ["embassy", "ws"] }
 reqwless = { version = "0.14.0", features = ["alloc", "rsa"] }
 spin = { version = "0.9.9", default-features = false, features = ["portable_atomic"] }
 
 [dev-dependencies]
 autospy = "1.6.1"
+critical-section = { version = "1.2.0", features = ["std"] }
 toml = "1.2.3"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 

@@ -1,6 +1,7 @@
 //! Writes a config out as a Rust expression that builds it. Each struct is taken apart field by
 //! field, so a setting added to any of these types fails to compile here until it is written out.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -9,8 +10,9 @@ use llm::config::{LlmConfig, ThinkingDisplay};
 use llm::providers::Provider;
 use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
+use runner::tools::ask_agent::PeerSettings;
 
-use super::{Config, FilesSettings, NoSettings, RunnerConfig, ToolsConfig};
+use super::{Config, FilesSettings, NoSettings, RunnerConfig, TimeSettings, ToolsConfig};
 
 pub trait ToRust {
     fn to_rust(&self) -> String;
@@ -103,6 +105,9 @@ impl ToRust for ToolsConfig {
             status,
             memory,
             files,
+            network,
+            agents,
+            time,
         } = self;
         structure(
             "::runner_esp32::config::ToolsConfig",
@@ -113,6 +118,27 @@ impl ToRust for ToolsConfig {
                 ("status", status),
                 ("memory", memory),
                 ("files", files),
+                ("network", network),
+                ("agents", agents),
+                ("time", time),
+            ],
+        )
+    }
+}
+
+impl ToRust for PeerSettings {
+    fn to_rust(&self) -> String {
+        let PeerSettings {
+            url,
+            description,
+            deadline_seconds,
+        } = self;
+        structure(
+            "::runner::tools::ask_agent::PeerSettings",
+            &[
+                ("url", url),
+                ("description", description),
+                ("deadline_seconds", deadline_seconds),
             ],
         )
     }
@@ -131,6 +157,16 @@ impl ToRust for FilesSettings {
 impl ToRust for NoSettings {
     fn to_rust(&self) -> String {
         "::runner_esp32::config::NoSettings {}".into()
+    }
+}
+
+impl ToRust for TimeSettings {
+    fn to_rust(&self) -> String {
+        let TimeSettings { server } = self;
+        structure(
+            "::runner_esp32::config::TimeSettings",
+            &[("server", server)],
+        )
     }
 }
 
@@ -166,6 +202,12 @@ impl ToRust for u32 {
     }
 }
 
+impl ToRust for u64 {
+    fn to_rust(&self) -> String {
+        format!("{self}")
+    }
+}
+
 impl ToRust for bool {
     fn to_rust(&self) -> String {
         format!("{self}")
@@ -184,6 +226,18 @@ impl<T: ToRust> ToRust for Option<T> {
 impl<T: ToRust> ToRust for Vec<T> {
     fn to_rust(&self) -> String {
         format!("::alloc::vec![{}]", listed(self.iter().map(T::to_rust)))
+    }
+}
+
+impl<V: ToRust> ToRust for BTreeMap<String, V> {
+    fn to_rust(&self) -> String {
+        let entries = self
+            .iter()
+            .map(|(key, value)| format!("({}, {})", key.to_rust(), value.to_rust()));
+        format!(
+            "::alloc::collections::BTreeMap::from([{}])",
+            listed(entries)
+        )
     }
 }
 
@@ -227,6 +281,7 @@ mod tests {
     fn numbers_and_bools_are_written_as_literals() {
         assert_eq!(7u16.to_rust(), "7");
         assert_eq!(4096u32.to_rust(), "4096");
+        assert_eq!(600u64.to_rust(), "600");
         assert_eq!(true.to_rust(), "true");
     }
 
@@ -240,6 +295,32 @@ mod tests {
     fn a_vec_lists_its_items() {
         assert_eq!(alloc::vec![1u16, 2].to_rust(), "::alloc::vec![1, 2]");
         assert_eq!(Vec::<u16>::new().to_rust(), "::alloc::vec![]");
+    }
+
+    #[test]
+    fn a_map_lists_its_entries_in_order() {
+        let map = BTreeMap::from([(String::from("b"), 2u16), (String::from("a"), 1)]);
+        assert_eq!(
+            map.to_rust(),
+            "::alloc::collections::BTreeMap::from([\
+             (::alloc::string::String::from(\"a\"), 1), \
+             (::alloc::string::String::from(\"b\"), 2)])"
+        );
+    }
+
+    #[test]
+    fn an_agent_is_written_field_by_field() {
+        let peer = PeerSettings {
+            url: "ws://a".into(),
+            description: "d".into(),
+            deadline_seconds: 5,
+        };
+        assert_eq!(
+            peer.to_rust(),
+            "::runner::tools::ask_agent::PeerSettings { \
+             url: ::alloc::string::String::from(\"ws://a\"), \
+             description: ::alloc::string::String::from(\"d\"), deadline_seconds: 5 }"
+        );
     }
 
     #[test]
@@ -304,6 +385,7 @@ mod tests {
                 files: Some(FilesSettings {
                     serve_ports: alloc::vec![8080],
                 }),
+                time: Some(TimeSettings { server: "t".into() }),
                 ..ToolsConfig::default()
             },
         };
@@ -318,7 +400,9 @@ mod tests {
              sniff: ::core::option::Option::Some(::runner_esp32::config::NoSettings {{}}), \
              status: {none}, memory: {none}, \
              files: ::core::option::Option::Some(::runner_esp32::config::FilesSettings {{ \
-             serve_ports: ::alloc::vec![8080] }}) }} }}",
+             serve_ports: ::alloc::vec![8080] }}), network: {none}, agents: {none}, \
+             time: ::core::option::Option::Some(::runner_esp32::config::TimeSettings {{ \
+             server: ::alloc::string::String::from(\"t\") }}) }} }}",
             llm_config().to_rust()
         );
         assert_eq!(config.to_rust(), expected);

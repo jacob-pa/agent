@@ -1,3 +1,6 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use runner::calendar::format_utc;
 use serde_json::{Value, json};
 
 use crate::fake_anthropic::{Reply, Responder, ToolCall};
@@ -14,6 +17,9 @@ const DEFAULT_MEMORY_KEY: &str = "note";
 const REMEMBER: &[&str] = &["remember", "save"];
 const RECALL: &[&str] = &["recall"];
 const FORGET: &[&str] = &["forget"];
+const RESOLVE: &[&str] = &["resolve", "dns"];
+const PING: &[&str] = &["ping"];
+const DEFAULT_HOST: &str = "localhost";
 const DEFAULT_PAGE_TEXT: &str = "Hello from the demo";
 const VALUE_JOINERS: [&str; 4] = ["is", "are", "as", "="];
 const FILLER_WORDS: [&str; 6] = ["the", "your", "my", "a", "service", "unit"];
@@ -41,7 +47,7 @@ struct Plan {
     input: Value,
 }
 
-const RULES: [Rule; 15] = [
+const RULES: [Rule; 19] = [
     Rule {
         keywords: &["ask", "helper", "delegate"],
         tool: ASK_AGENT,
@@ -61,10 +67,22 @@ const RULES: [Rule; 15] = [
         plan: plan_logs,
     },
     Rule {
+        keywords: &["schedule"],
+        tool: "wake_at",
+        example: "\"schedule a wake-up in 1 minute to stretch\" sets one for a time of day",
+        plan: plan_wake_at,
+    },
+    Rule {
         keywords: &["remind", "wake", "alarm", "timer"],
         tool: "wake_after",
         example: "\"remind me in 1 minute to stretch\" sets a wake-up",
         plan: plan_wake_up,
+    },
+    Rule {
+        keywords: &["time", "clock", "date"],
+        tool: "get_time",
+        example: "\"what time is it?\" reads the clock",
+        plan: plan_get_time,
     },
     Rule {
         keywords: &["memories", "memory"],
@@ -89,6 +107,18 @@ const RULES: [Rule; 15] = [
         tool: "memory_delete",
         example: "\"forget wifi\" deletes a note",
         plan: plan_forget,
+    },
+    Rule {
+        keywords: RESOLVE,
+        tool: "dns_lookup",
+        example: "\"resolve localhost\" looks up a host's addresses",
+        plan: plan_resolve,
+    },
+    Rule {
+        keywords: PING,
+        tool: "ping",
+        example: "\"ping localhost\" checks that a host answers",
+        plan: plan_ping,
     },
     Rule {
         keywords: &["unserve"],
@@ -264,6 +294,26 @@ fn plan_wake_up(words: &[String]) -> Plan {
     }
 }
 
+fn plan_wake_at(words: &[String]) -> Plan {
+    let time = format_utc(now_unix_seconds() + seconds(words));
+    Plan {
+        intent: format!("set a wake-up at {time}"),
+        input: json!({"time": time, "note": words.join(" ")}),
+    }
+}
+
+fn now_unix_seconds() -> u64 {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
+    since_epoch.map_or(0, |since| since.as_secs())
+}
+
+fn plan_get_time(_: &[String]) -> Plan {
+    Plan {
+        intent: "read the clock".into(),
+        input: json!({}),
+    }
+}
+
 fn plan_read(words: &[String]) -> Plan {
     let path = path(words);
     Plan {
@@ -376,6 +426,29 @@ fn plan_forget(words: &[String]) -> Plan {
         intent: format!("delete the note under {key}"),
         input: json!({"key": key}),
     }
+}
+
+fn plan_resolve(words: &[String]) -> Plan {
+    let host = host(words, RESOLVE);
+    Plan {
+        intent: format!("look up the addresses of {host}"),
+        input: json!({"host": host}),
+    }
+}
+
+fn plan_ping(words: &[String]) -> Plan {
+    let host = host(words, PING);
+    Plan {
+        intent: format!("ping {host}"),
+        input: json!({"host": host, "count": 1}),
+    }
+}
+
+fn host(words: &[String], keywords: &[&str]) -> String {
+    after_keyword(words, keywords)
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_HOST.into())
 }
 
 fn memory_key(words: &[String], keywords: &[&str]) -> String {
@@ -606,16 +679,20 @@ fn text_of(content: &Value) -> String {
 mod tests {
     use super::*;
 
-    const ALL_TOOLS: [&str; 16] = [
+    const ALL_TOOLS: [&str; 20] = [
         "ask_agent",
         "wait_for_agents",
         "service_status",
         "service_logs",
+        "wake_at",
         "wake_after",
+        "get_time",
         "memory_list",
         "memory_set",
         "memory_get",
         "memory_delete",
+        "dns_lookup",
+        "ping",
         "unserve",
         "serve",
         "file_write",
@@ -713,6 +790,33 @@ mod tests {
     #[test]
     fn minutes_are_turned_into_seconds() {
         assert_eq!(called("wake me in 2 minutes").input["seconds"], 120);
+    }
+
+    #[test]
+    fn scheduling_sets_a_wake_up_for_the_time_that_many_seconds_from_now() {
+        let before = now_unix_seconds();
+        let call = called("schedule a wake-up in 2 minutes to stretch");
+        let after = now_unix_seconds();
+        assert_eq!(call.name, "wake_at");
+        assert_eq!(
+            call.input["note"],
+            "schedule a wake-up in 2 minutes to stretch"
+        );
+        let time = call.input["time"].as_str().unwrap();
+        let at = runner::calendar::parse_rfc3339(time).unwrap();
+        assert!((before + 120..=after + 120).contains(&at), "{time}");
+    }
+
+    #[test]
+    fn asking_the_time_reads_the_clock() {
+        let call = called("what time is it?");
+        assert_eq!(call.name, "get_time");
+        assert_eq!(call.input, json!({}));
+    }
+
+    #[test]
+    fn a_timer_is_a_wake_up_rather_than_the_time() {
+        assert_eq!(called("set a timer").name, "wake_after");
     }
 
     #[test]
@@ -1093,6 +1197,28 @@ mod tests {
 
     fn example_of(tool: &str) -> &'static str {
         RULES.iter().find(|rule| rule.tool == tool).unwrap().example
+    }
+
+    #[test]
+    fn resolving_looks_up_the_host_that_follows() {
+        let reply = asked("resolve example.com");
+        assert_eq!(reply.text, "Let me look up the addresses of example.com.");
+        let call = reply.tool_call.unwrap();
+        assert_eq!(call.name, "dns_lookup");
+        assert_eq!(call.input, json!({"host": "example.com"}));
+    }
+
+    #[test]
+    fn pinging_sends_one_request_to_the_host_that_follows() {
+        let call = called("ping the router.lan");
+        assert_eq!(call.name, "ping");
+        assert_eq!(call.input, json!({"host": "router.lan", "count": 1}));
+    }
+
+    #[test]
+    fn a_network_tool_without_a_host_uses_localhost() {
+        assert_eq!(called("ping").input["host"], DEFAULT_HOST);
+        assert_eq!(called("show dns").input["host"], DEFAULT_HOST);
     }
 
     #[test]
