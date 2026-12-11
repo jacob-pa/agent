@@ -20,14 +20,9 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RunnerConfig {
     pub listen: String,
-    #[serde(default = "default_session_file")]
     pub session_file: PathBuf,
     #[serde(flatten)]
     pub clients: ClientsConfig,
-}
-
-fn default_session_file() -> PathBuf {
-    "session.jsonl".into()
 }
 
 impl Config {
@@ -47,7 +42,8 @@ mod tests {
     use super::*;
     use crate::stub::StubConfig;
 
-    const MINIMAL: &str = "[agent]\nmodel = \"m\"\n[runner]\nlisten = \"127.0.0.1:1\"\n";
+    const MINIMAL: &str =
+        "[agent]\nmodel = \"m\"\n[runner]\nlisten = \"127.0.0.1:1\"\nsession_file = \"s.jsonl\"\n";
 
     const FULL: &str = r#"
         [agent]
@@ -66,7 +62,7 @@ mod tests {
     "#;
 
     #[test]
-    fn only_the_model_and_listen_address_are_required() {
+    fn only_the_model_listen_address_and_session_file_are_required() {
         let config = Config::parse(MINIMAL).unwrap();
         assert_eq!(config.agent.llm.model, "m");
         assert_eq!(config.agent.max_steps_per_turn, 100);
@@ -74,7 +70,7 @@ mod tests {
             config.runner,
             RunnerConfig {
                 listen: "127.0.0.1:1".into(),
-                session_file: "session.jsonl".into(),
+                session_file: "s.jsonl".into(),
                 clients: ClientsConfig::default(),
             }
         );
@@ -90,6 +86,13 @@ mod tests {
     #[test]
     fn a_config_without_a_runner_section_is_refused() {
         assert!(Config::parse("[agent]\nmodel = \"m\"").is_err());
+    }
+
+    #[test]
+    fn a_runner_without_a_session_file_is_refused() {
+        assert!(
+            Config::parse("[agent]\nmodel = \"m\"\n[runner]\nlisten = \"127.0.0.1:1\"").is_err()
+        );
     }
 
     #[test]

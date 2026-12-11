@@ -1,7 +1,7 @@
 # Shared by every binary: the runner reads [agent], [runner] and [tools], the UIs read [ui], the
-# ESP32 firmware reads [agent], [runner].allowed_origins and [esp32]. Where the runner listens and
-# which folders its tools use must be set. A setting shown commented out is its default; under
-# [tools] they are examples.
+# ESP32 firmware reads [agent], [runner].allowed_origins and [esp32]. Where the runner listens,
+# where it keeps the conversation and which folders its tools use must be set. A setting shown
+# commented out is its default; under [tools] they are examples.
 
 [agent]
 model = "claude-opus-5-5"
@@ -27,13 +27,16 @@ effort = "medium"
 
 [runner]
 # Required. Anyone who can reach this address can drive the agent, so keep it on 127.0.0.1 unless
-# other devices must connect; then listen on a network address, such as "0.0.0.0:7801".
+# other devices must connect; then listen on a network address, such as "0.0.0.0:7801", and the
+# runner warns at startup.
 listen = "127.0.0.1:7801"
-# session_file = "session.jsonl"
+# Required. The whole conversation, including whatever the agent read, is kept in this file.
+session_file = "session.jsonl"
 # Both runners read this. A browser names the page that opened a connection (its origin: scheme,
 # host and port), and the runner refuses any page not listed here, so other websites open in the
 # same browser cannot drive the agent. Clients that are not browsers send no origin and are let in.
-# allowed_origins = ["http://127.0.0.1:7800"]
+# No browser is let in unless listed; this is the page `ui-linux web` serves below.
+allowed_origins = ["http://127.0.0.1:7800"]
 
 # Linux only: each [tools.<name>] section present gives the agent that kit of tools; leave a
 # section out and the agent does not get them. The ESP32 has a fixed set of tools of its own.

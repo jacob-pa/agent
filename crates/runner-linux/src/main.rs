@@ -23,6 +23,7 @@ mod stub;
 mod tools;
 mod websocket;
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
@@ -166,9 +167,20 @@ async fn serve(server: Server, listener: TcpListener) -> anyhow::Result<()> {
     let router = Router::new()
         .route("/ws", get(ws_handler))
         .with_state(server);
-    tracing::info!("runner listening on ws://{}/ws", listener.local_addr()?);
+    let address = listener.local_addr()?;
+    tracing::info!("runner listening on ws://{address}/ws");
+    warn_if_reachable_from_other_machines(address);
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+fn warn_if_reachable_from_other_machines(address: SocketAddr) {
+    if !address.ip().is_loopback() {
+        tracing::warn!(
+            %address,
+            "the runner is reachable from other machines, and anyone who reaches it can drive the agent and its tools"
+        );
+    }
 }
 
 async fn ws_handler(
@@ -459,6 +471,27 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let model = model(&config);
         assert!(run_until_detached(&config, model, listener).await.is_err());
+    }
+
+    const EXPOSED: &str = "the runner is reachable from other machines";
+
+    #[test]
+    fn listening_on_a_network_address_is_warned_about() {
+        let logs = Logs::capture();
+        warn_if_reachable_from_other_machines("0.0.0.0:7801".parse().unwrap());
+        assert!(
+            logs.text()
+                .contains(&format!("{EXPOSED}, and anyone who reaches it"))
+        );
+        assert!(logs.text().contains("address=0.0.0.0:7801"));
+    }
+
+    #[test]
+    fn listening_on_loopback_is_not_warned_about() {
+        let logs = Logs::capture();
+        warn_if_reachable_from_other_machines("127.0.0.1:7801".parse().unwrap());
+        warn_if_reachable_from_other_machines("[::1]:7801".parse().unwrap());
+        assert!(!logs.text().contains(EXPOSED));
     }
 
     #[test]
