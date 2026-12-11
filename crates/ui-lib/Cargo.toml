@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
-ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 ui-protocol = { version = "0.1.0", path = "../ui-protocol" }
 
 [dev-dependencies]

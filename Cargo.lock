@@ -3501,7 +3501,6 @@ dependencies = [
  "anyhow",
  "futures-sink",
  "futures-util",
- "ratatui",
  "tokio",
  "ui-protocol",
 ]
@@ -3550,6 +3549,7 @@ dependencies = [
  "autospy",
  "js-sys",
  "serde_json",
+ "ui-lib",
  "ui-protocol",
  "wasm-bindgen",
  "wasm-bindgen-futures",

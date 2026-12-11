@@ -1,12 +1,13 @@
 use ui_protocol::{Block, BlockKind, Entry, Incoming, Pending, Role, ServerMsg};
 
+use crate::chat::transcript::REPLACED;
+
 const DIM_ITALIC: &str = "\x1b[2;3m";
 const DIM: &str = "\x1b[2m";
 const BOLD: &str = "\x1b[1m";
 const RED: &str = "\x1b[31m";
 const RESET: &str = "\x1b[0m";
 const PROMPT: &str = "> ";
-const REPLACED: &str = "This session was opened in another window.";
 
 #[derive(Default)]
 pub struct Renderer {

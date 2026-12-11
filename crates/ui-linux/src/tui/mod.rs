@@ -1,21 +1,41 @@
-//! The full-screen chat for an interactive terminal. Enter sends the line, Ctrl+R starts a new
-//! session, Ctrl+D ends the session (the runner finishes and stops) and Ctrl+C only disconnects.
+//! The full-screen chat for an interactive terminal. Enter sends the message, Shift+Enter (or
+//! Alt+Enter) starts a new line, Ctrl+R starts a new session, Ctrl+D ends the session (the runner finishes and stops) and Ctrl+C only disconnects.
+//!
+//! [`app::App`] holds what is shown and turns keys into commands, and [`transcript`] draws the
+//! shared `ui_lib::chat::transcript`. This module joins them to the terminal and the connection.
 
-use crossterm::event::{Event, EventStream};
+mod app;
+mod transcript;
+
+use app::{App, Command, ENDED, QUIT};
+use crossterm::event::{
+    Event, EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
+};
 use futures_util::{Sink, Stream, StreamExt};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ui_lib::async_client::AsyncClient;
-use ui_lib::tui::app::{App, Command, ENDED, QUIT};
 use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn run(runner_url: &str) -> anyhow::Result<()> {
     let mut client = crate::websocket::connect(runner_url).await?;
     let mut terminal = ratatui::init();
+    let enhanced = enhance_keyboard();
     let ended = drive(&mut terminal, &mut client, EventStream::new()).await;
+    if enhanced {
+        let _ = crossterm::execute!(std::io::stdout(), PopKeyboardEnhancementFlags);
+    }
     ratatui::restore();
     println!("{}", ended?);
     Ok(())
+}
+
+// Without the kitty keyboard protocol a terminal sends Shift+Enter as a plain Enter.
+fn enhance_keyboard() -> bool {
+    let supported = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
+    let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+    supported && crossterm::execute!(std::io::stdout(), PushKeyboardEnhancementFlags(flags)).is_ok()
 }
 
 // The runner's messages go first, so a key is read against what is already on screen.
@@ -37,7 +57,7 @@ where
             biased;
             message = client.next_message() => match message? {
                 Some(message) => app.receive(&message),
-                None => return Ok(ui_lib::tui::app::farewell(client.state())),
+                None => return Ok(app::farewell(client.state())),
             },
             event = keys.next() => match event.transpose()? {
                 Some(Event::Key(key)) => {
@@ -77,10 +97,10 @@ where
 
 #[cfg(test)]
 mod tests {
+    use app::HUNG_UP;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use futures_util::stream;
     use ratatui::backend::TestBackend;
-    use ui_lib::tui::app::HUNG_UP;
     use ui_protocol::{BlockKind, Pending};
 
     use super::*;

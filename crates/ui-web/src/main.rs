@@ -19,7 +19,7 @@ use web_sys::{
 };
 
 use browser::dom::DomView;
-use page::Chat;
+use page::{Chat, Enter};
 
 const RECONNECT_DELAY_MS: i32 = 1000;
 const END_BUTTON: usize = 0;
@@ -144,15 +144,36 @@ fn end_session(page: &mut Page) {
 fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {
     let handler_page = page.clone();
     let on_key = Closure::<dyn FnMut(KeyboardEvent)>::new(move |event: KeyboardEvent| {
-        if page::is_submit_key(&event.key(), event.shift_key(), event.is_composing()) {
-            event.prevent_default();
-            submit(&mut handler_page.borrow_mut());
+        let (shift, alt) = (event.shift_key(), event.alt_key());
+        let page = &mut handler_page.borrow_mut();
+        match page::enter_key(&event.key(), shift, alt, event.is_composing()) {
+            Some(Enter::Send) => {
+                event.prevent_default();
+                submit(page);
+            }
+            Some(Enter::NewLine) => {
+                event.prevent_default();
+                insert_new_line(&page.input);
+            }
+            None => {}
         }
     });
     let input = &page.borrow().input;
     input.add_event_listener_with_callback("keydown", on_key.as_ref().unchecked_ref())?;
     on_key.forget();
     Ok(())
+}
+
+// Browsers type nothing for Alt+Enter, so the page inserts the new line itself, for Shift+Enter too.
+fn insert_new_line(input: &HtmlTextAreaElement) {
+    let inserted = input.selection_start().and_then(|start| {
+        let start = start.unwrap_or(0);
+        let end = input.selection_end()?.unwrap_or(start);
+        input.set_range_text_with_start_and_end_and_mode("\n", start, end, "end")
+    });
+    if let Err(error) = inserted {
+        report("inserting a new line", &error);
+    }
 }
 
 fn submit(page: &mut Page) {

@@ -7,19 +7,21 @@ use ratatui::widgets::{Block, Paragraph, Wrap};
 use ui_protocol::ServerMsg;
 use ui_protocol::client::{Client, Phase, Refusal};
 
-use crate::tui::line_editor::LineEditor;
-use crate::tui::transcript::{REPLACED, Transcript};
+use ui_lib::chat::editor::Editor;
+use ui_lib::chat::transcript::{NoteKind, REPLACED, Transcript};
 
-pub const HINTS: &str = " Enter send · Ctrl+R new session · Ctrl+D end session · Ctrl+C quit ";
+pub const HINTS: &str =
+    " Enter send · Shift+Enter new line · Ctrl+R new session · Ctrl+D end session · Ctrl+C quit ";
+pub const ENDED: &str = "Session ended. The runner stops once it has finished.";
 pub const CONNECTING: &str = "Connecting…";
 pub const WORKING: &str = "Working…";
 pub const WORKING_WITH_QUEUE: &str =
     "Working… Queued messages will be read when the agent is ready.";
-pub const ENDED: &str = "Session ended. The runner stops once it has finished.";
 pub const QUIT: &str = "Disconnected. The runner keeps the session.";
 pub const HUNG_UP: &str = "Disconnected from the runner.";
 const MAX_QUEUED_SHOWN: usize = 5;
 const PAGE: usize = 10;
+const MAX_INPUT_ROWS: usize = 8;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
@@ -33,7 +35,7 @@ pub enum Command {
 #[derive(Debug, Default)]
 pub struct App {
     transcript: Transcript,
-    editor: LineEditor,
+    editor: Editor,
     scroll_back: usize,
 }
 
@@ -46,14 +48,14 @@ impl App {
             return control(key.code);
         }
         match key.code {
-            KeyCode::Enter => self.submit(),
+            KeyCode::Enter => self.enter(key.modifiers),
             KeyCode::Char(character) => self.edit(|editor| editor.insert(character)),
-            KeyCode::Backspace => self.edit(LineEditor::backspace),
-            KeyCode::Delete => self.edit(LineEditor::delete),
-            KeyCode::Left => self.edit(LineEditor::left),
-            KeyCode::Right => self.edit(LineEditor::right),
-            KeyCode::Home => self.edit(LineEditor::home),
-            KeyCode::End => self.edit(LineEditor::end),
+            KeyCode::Backspace => self.edit(Editor::backspace),
+            KeyCode::Delete => self.edit(Editor::delete),
+            KeyCode::Left => self.edit(Editor::left),
+            KeyCode::Right => self.edit(Editor::right),
+            KeyCode::Home => self.edit(Editor::home),
+            KeyCode::End => self.edit(Editor::end),
             KeyCode::PageUp => self.scroll_up(PAGE),
             KeyCode::PageDown => self.scroll_down(PAGE),
             KeyCode::Up => self.scroll_up(1),
@@ -73,14 +75,17 @@ impl App {
                 self.editor.clear();
                 self.scroll_back = 0;
             }
-            Err(refusal) => self.transcript.note(true, &format!("Not sent: {refusal}.")),
+            Err(refusal) => {
+                let note = format!("Not sent: {refusal}.");
+                self.transcript.note(NoteKind::Error, &note);
+            }
         }
     }
 
     pub fn reset_sent(&mut self, result: Result<(), Refusal>) {
         if let Err(refusal) = result {
             let note = format!("Cannot start a new session: {refusal}.");
-            self.transcript.note(true, &note);
+            self.transcript.note(NoteKind::Error, &note);
         }
     }
 
@@ -90,7 +95,7 @@ impl App {
             Constraint::Min(1),
             Constraint::Length(queued.len() as u16),
             Constraint::Length(1),
-            Constraint::Length(3),
+            Constraint::Length(self.input_height()),
         ])
         .areas(frame.area());
         self.render_log(frame, log);
@@ -102,6 +107,15 @@ impl App {
         self.render_input(frame, input);
     }
 
+    // Terminals without the kitty keyboard protocol cannot tell Shift+Enter from Enter, but do send Alt+Enter.
+    fn enter(&mut self, modifiers: KeyModifiers) -> Command {
+        if modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) {
+            self.edit(Editor::newline)
+        } else {
+            self.submit()
+        }
+    }
+
     fn submit(&mut self) -> Command {
         let text = self.editor.text();
         match text.trim() {
@@ -110,7 +124,7 @@ impl App {
         }
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut LineEditor)) -> Command {
+    fn edit(&mut self, change: impl FnOnce(&mut Editor)) -> Command {
         change(&mut self.editor);
         Command::Nothing
     }
@@ -127,7 +141,8 @@ impl App {
 
     // Scrolled back to the top, further presses do nothing, so the way back down is never longer than the log.
     fn render_log(&mut self, frame: &mut Frame, area: Rect) {
-        let log = Paragraph::new(self.transcript.lines()).wrap(Wrap { trim: false });
+        let log = Paragraph::new(crate::tui::transcript::lines(&self.transcript))
+            .wrap(Wrap { trim: false });
         let hidden = log
             .line_count(area.width)
             .saturating_sub(area.height.into());
@@ -139,9 +154,14 @@ impl App {
     fn render_input(&self, frame: &mut Frame, area: Rect) {
         let block = Block::bordered().title(HINTS).dim();
         let inner = block.inner(area);
-        let (shown, cursor) = self.editor.visible(inner.width.into());
-        frame.render_widget(Paragraph::new(shown).block(block), area);
-        frame.set_cursor_position(Position::new(inner.x + cursor as u16, inner.y));
+        let (shown, (column, row)) = self.editor.visible(inner.width.into(), inner.height.into());
+        let lines: Vec<Line> = shown.into_iter().map(Line::from).collect();
+        frame.render_widget(Paragraph::new(lines).block(block), area);
+        frame.set_cursor_position(Position::new(inner.x + column as u16, inner.y + row as u16));
+    }
+
+    fn input_height(&self) -> u16 {
+        self.editor.rows().min(MAX_INPUT_ROWS) as u16 + 2
     }
 }
 
@@ -167,7 +187,7 @@ fn control(code: KeyCode) -> Command {
 }
 
 fn queued_lines(client: &Client) -> Vec<Line<'static>> {
-    let notes = client.queued().iter().map(crate::terminal::queued_note);
+    let notes = client.queued().iter().map(ui_lib::terminal::queued_note);
     let lines = notes.map(|note| Line::styled(format!("[{note}]"), Style::new().dim()));
     lines.take(MAX_QUEUED_SHOWN).collect()
 }
@@ -319,6 +339,38 @@ mod tests {
             app.key(press(KeyCode::Enter)),
             Command::Submit("b_c!".into())
         );
+    }
+
+    #[test]
+    fn shift_or_alt_enter_starts_a_new_line_instead_of_sending() {
+        let mut app = App::default();
+        type_text(&mut app, "a");
+        for modifier in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
+            let newline = KeyEvent::new(KeyCode::Enter, modifier);
+            assert_eq!(app.key(newline), Command::Nothing);
+        }
+        type_text(&mut app, "b");
+        assert_eq!(
+            app.key(press(KeyCode::Enter)),
+            Command::Submit("a\n\nb".into())
+        );
+    }
+
+    #[test]
+    fn the_input_box_grows_with_its_lines_up_to_a_limit() {
+        let mut app = App::default();
+        let newline = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        type_text(&mut app, "one");
+        app.key(newline);
+        type_text(&mut app, "two");
+        let shown = screen(&mut app, &idle(), 20, 8);
+        assert!(shown[5].starts_with("│one "));
+        assert!(shown[6].starts_with("│two "));
+        assert_eq!(cursor(&mut app, &idle()), Position::new(4, 4));
+        (0..20).for_each(|_| {
+            app.key(newline);
+        });
+        assert_eq!(app.input_height(), MAX_INPUT_ROWS as u16 + 2);
     }
 
     #[test]

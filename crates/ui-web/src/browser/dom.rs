@@ -1,16 +1,16 @@
-use ui_protocol::{BlockKind, Entry, Incoming, Pending, Role};
+use ui_lib::chat::transcript::{Item, NoteKind};
+use ui_protocol::{Block, BlockKind, Incoming, Pending};
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::page::{NoteKind, View};
+use crate::page::View;
 
 pub struct DomView {
     document: Document,
     log: Element,
     queued: Element,
     status: Element,
-    current_entry: Option<Element>,
-    current_block: Option<Element>,
+    items: Vec<Element>,
 }
 
 impl DomView {
@@ -20,8 +20,7 @@ impl DomView {
             log,
             queued,
             status,
-            current_entry: None,
-            current_block: None,
+            items: Vec::new(),
         }
     }
 
@@ -32,45 +31,56 @@ impl DomView {
         Ok(element)
     }
 
-    fn append_entry(&self, role: Role) -> Result<Element, JsValue> {
-        let entry = self.element(entry_class(role), "")?;
-        self.log.append_child(&entry)?;
-        Ok(entry)
+    fn append_element(
+        &self,
+        parent: &Element,
+        class_name: &str,
+        text: &str,
+    ) -> Result<(), JsValue> {
+        let child = self.element(class_name, text)?;
+        parent.append_child(&child)?;
+        Ok(())
     }
 
-    fn current_or_new_assistant_entry(&mut self) -> Result<Element, JsValue> {
-        let entry = match self.current_entry.take() {
-            Some(entry) => entry,
-            None => self.append_entry(Role::Assistant)?,
+    fn try_add_item(&mut self, item: &Item) -> Result<(), JsValue> {
+        let element = match item {
+            Item::Message(incoming) => self.message(incoming)?,
+            Item::Reply(blocks) => self.reply(blocks)?,
+            Item::Note { kind, text } => self.element(note_class(*kind), text)?,
         };
-        self.current_entry = Some(entry.clone());
+        self.log.append_child(&element)?;
+        self.items.push(element);
+        Ok(())
+    }
+
+    fn message(&self, Incoming { text, from }: &Incoming) -> Result<Element, JsValue> {
+        let entry = self.element(USER_CLASS, "")?;
+        if let Some(label) = sender_label(from) {
+            entry.set_class_name(REPLY_CLASS);
+            self.append_element(&entry, SENDER_CLASS, &label)?;
+        }
+        self.append_element(&entry, block_class(BlockKind::Text), text)?;
         Ok(entry)
     }
 
-    fn try_render_entry(&mut self, entry: &Entry) -> Result<(), JsValue> {
-        let element = self.append_entry(entry.role)?;
-        if let Some(label) = sender_label(&entry.from) {
-            element.set_class_name(REPLY_CLASS);
-            let sender = self.element(SENDER_CLASS, &label)?;
-            element.append_child(&sender)?;
+    fn reply(&self, blocks: &[Block]) -> Result<Element, JsValue> {
+        let entry = self.element(ASSISTANT_CLASS, "")?;
+        for block in blocks {
+            self.append_element(&entry, block_class(block.kind), &block.text)?;
         }
-        for block in &entry.blocks {
-            let block = self.element(block_class(block.kind), &block.text)?;
-            element.append_child(&block)?;
-        }
-        Ok(())
+        Ok(entry)
     }
 
-    fn try_begin_assistant_block(&mut self, kind: BlockKind) -> Result<(), JsValue> {
-        let entry = self.current_or_new_assistant_entry()?;
-        let block = self.element(block_class(kind), "")?;
-        entry.append_child(&block)?;
-        self.current_block = Some(block);
-        Ok(())
+    fn try_add_block(&self, item: usize, kind: BlockKind) -> Result<(), JsValue> {
+        let Some(entry) = self.items.get(item) else {
+            return Ok(());
+        };
+        self.append_element(entry, block_class(kind), "")
     }
 
-    fn try_append_to_current_block(&self, text: &str) -> Result<(), JsValue> {
-        match &self.current_block {
+    fn try_append(&self, item: usize, text: &str) -> Result<(), JsValue> {
+        let block = self.items.get(item).and_then(Element::last_element_child);
+        match block {
             Some(block) => block.insert_adjacent_text("beforeend", text),
             None => Ok(()),
         }
@@ -84,12 +94,6 @@ impl DomView {
         }
         Ok(())
     }
-
-    fn try_add_note(&self, kind: NoteKind, text: &str) -> Result<(), JsValue> {
-        let note = self.element(kind.class_name(), text)?;
-        self.log.append_child(&note)?;
-        Ok(())
-    }
 }
 
 // The chat logic has nowhere better to send a failed page update, so it goes to the console.
@@ -100,38 +104,24 @@ fn report(result: Result<(), JsValue>) {
 }
 
 impl View for DomView {
-    fn clear(&mut self) {
+    fn show_items(&mut self, items: &[Item]) {
         self.log.set_inner_html("");
-        self.end_current_entry();
+        self.items.clear();
+        for item in items {
+            self.add_item(item);
+        }
     }
 
-    fn render_entry(&mut self, entry: &Entry) {
-        report(self.try_render_entry(entry));
+    fn add_item(&mut self, item: &Item) {
+        report(self.try_add_item(item));
     }
 
-    fn begin_assistant_block(&mut self, kind: BlockKind) {
-        report(self.try_begin_assistant_block(kind));
+    fn add_block(&mut self, item: usize, kind: BlockKind) {
+        report(self.try_add_block(item, kind));
     }
 
-    fn append_to_current_block(&mut self, text: &str) {
-        report(self.try_append_to_current_block(text));
-    }
-
-    fn end_current_entry(&mut self) {
-        self.current_entry = None;
-        self.current_block = None;
-    }
-
-    fn resume_last_entry(&mut self) {
-        self.current_entry = self.log.last_element_child();
-        self.current_block = self
-            .current_entry
-            .as_ref()
-            .and_then(Element::last_element_child);
-    }
-
-    fn add_note(&mut self, kind: NoteKind, text: &str) {
-        report(self.try_add_note(kind, text));
+    fn append(&mut self, item: usize, text: &str) {
+        report(self.try_append(item, text));
     }
 
     fn show_queued(&mut self, queued: &[Pending]) {
@@ -146,6 +136,9 @@ impl View for DomView {
         self.log.set_scroll_top(self.log.scroll_height());
     }
 }
+
+const USER_CLASS: &str = "entry user";
+const ASSISTANT_CLASS: &str = "entry assistant";
 
 const QUEUED_CLASS: &str = "entry user queued";
 const QUEUED_RESET: &str = "New session: the conversation clears once the agent finishes.";
@@ -166,10 +159,10 @@ fn queued_text(pending: &Pending) -> String {
     }
 }
 
-fn entry_class(role: Role) -> &'static str {
-    match role {
-        Role::User => "entry user",
-        Role::Assistant => "entry assistant",
+fn note_class(kind: NoteKind) -> &'static str {
+    match kind {
+        NoteKind::Notice => "note notice",
+        NoteKind::Error => "note error",
     }
 }
 
@@ -185,9 +178,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn entry_classes() {
-        assert_eq!(entry_class(Role::User), "entry user");
-        assert_eq!(entry_class(Role::Assistant), "entry assistant");
+    fn note_classes() {
+        assert_eq!(note_class(NoteKind::Notice), "note notice");
+        assert_eq!(note_class(NoteKind::Error), "note error");
     }
 
     #[test]

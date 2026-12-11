@@ -27,6 +27,9 @@
 - Tests must assert real behaviour. A test that only runs code to raise the coverage number, without checking what it did, doesn't count.
 - Put dependencies behind traits so they can be mocked, and use the `autospy` crate for test doubles where it fits.
 
+## UI parity
+- Keep the terminal chat (`ui-linux`'s `tui/`) and the web page (`ui-web`) in feature parity as much as possible. Put behaviour they share in `ui_lib::chat`, so each UI only draws it. A feature, key or message added to one goes into the other in the same change, unless the medium makes it impossible; then say why in `docs/decisions.md`.
+
 ## Design decisions
 - When you make or change a major design decision, record it in `docs/decisions.md`: what was decided and why, in a few lines. Update or remove entries that no longer hold.
 

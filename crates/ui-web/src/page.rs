@@ -1,32 +1,15 @@
+use ui_lib::chat::transcript::{Change, Item, NoteKind, Transcript};
 use ui_protocol::client::Phase;
-use ui_protocol::{Block, DecodeError, Entry, Incoming, Pending, Role, ServerMsg};
+use ui_protocol::{BlockKind, DecodeError, Pending, ServerMsg};
 
 use crate::page_client::{PageClient, Sent, Socket};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum NoteKind {
-    Notice,
-    Error,
-}
-
-impl NoteKind {
-    pub fn class_name(self) -> &'static str {
-        match self {
-            NoteKind::Notice => "note notice",
-            NoteKind::Error => "note error",
-        }
-    }
-}
-
 #[cfg_attr(test, autospy::autospy)]
 pub trait View {
-    fn clear(&mut self);
-    fn render_entry(&mut self, entry: &Entry);
-    fn begin_assistant_block(&mut self, kind: ui_protocol::BlockKind);
-    fn append_to_current_block(&mut self, text: &str);
-    fn end_current_entry(&mut self);
-    fn resume_last_entry(&mut self);
-    fn add_note(&mut self, kind: NoteKind, text: &str);
+    fn show_items(&mut self, items: &[Item]);
+    fn add_item(&mut self, item: &Item);
+    fn add_block(&mut self, item: usize, kind: BlockKind);
+    fn append(&mut self, item: usize, text: &str);
     fn show_queued(&mut self, queued: &[Pending]);
     fn set_status(&mut self, text: &str);
     fn scroll_to_bottom(&mut self);
@@ -46,6 +29,7 @@ pub const CONFIRM_RESET: &str = "Start a new session? The conversation so far wi
 pub struct Chat<V, S> {
     view: V,
     client: PageClient<S>,
+    transcript: Transcript,
     ended: bool,
 }
 
@@ -54,6 +38,7 @@ impl<V: View, S: Socket> Chat<V, S> {
         Self {
             view,
             client: PageClient::default(),
+            transcript: Transcript::default(),
             ended: false,
         }
     }
@@ -81,8 +66,7 @@ impl<V: View, S: Socket> Chat<V, S> {
         match self.client.submit(text) {
             Ok(sent) => sent.is_ok(),
             Err(error) => {
-                let note = format!("Sending the message failed: {error}");
-                self.view.add_note(NoteKind::Error, &note);
+                self.note_error(&format!("Sending the message failed: {error}"));
                 false
             }
         }
@@ -107,79 +91,54 @@ impl<V: View, S: Socket> Chat<V, S> {
             Ok(Err(refusal)) => refusal.to_string(),
             Err(error) => error,
         };
-        let note = format!("{action} failed: {failure}");
-        self.view.add_note(NoteKind::Error, &note);
+        self.note_error(&format!("{action} failed: {failure}"));
         false
     }
 
     pub fn failed(&mut self, error: &str) {
-        self.view.add_note(NoteKind::Error, error);
+        self.note_error(error);
         self.view.set_status(error);
     }
 
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), DecodeError> {
         let message = self.client.receive(bytes)?;
-        self.show(message);
+        self.show(&message);
         self.view.scroll_to_bottom();
         Ok(())
     }
 
-    fn show(&mut self, message: ServerMsg) {
+    fn show(&mut self, message: &ServerMsg) {
+        let change = self.transcript.receive(message);
+        self.draw(change);
         match message {
-            ServerMsg::History { entries, busy, .. } => self.show_history(&entries, busy),
-            ServerMsg::TurnStarted { text } => self.start_turn(Incoming::user(text)),
-            ServerMsg::Inserted(incoming) => self.start_turn(incoming),
-            ServerMsg::Queued(_) => self.show_queue(),
-            ServerMsg::BlockStart { kind } => self.view.begin_assistant_block(kind),
-            ServerMsg::Delta { text } => self.view.append_to_current_block(&text),
-            ServerMsg::TurnDone => self.finish_turn(),
-            ServerMsg::Notice { text } => self.view.add_note(NoteKind::Notice, &text),
-            ServerMsg::Error { message } | ServerMsg::Refused { message } => {
-                self.view.add_note(NoteKind::Error, &message)
-            }
-            ServerMsg::Replaced => self.give_way(),
+            ServerMsg::History { .. }
+            | ServerMsg::TurnStarted { .. }
+            | ServerMsg::Inserted(_)
+            | ServerMsg::Queued(_) => self.show_queue(),
+            ServerMsg::TurnDone => self.show_status(),
+            ServerMsg::Replaced => self.view.set_status(REPLACED),
+            _ => {}
         }
     }
 
-    fn show_history(&mut self, entries: &[Entry], busy: bool) {
-        self.view.clear();
-        entries
-            .iter()
-            .for_each(|entry| self.view.render_entry(entry));
-        self.show_queue();
-        if busy
-            && entries
-                .last()
-                .is_some_and(|entry| entry.role == Role::Assistant)
-        {
-            self.view.resume_last_entry();
+    fn draw(&mut self, change: Change) {
+        match change {
+            Change::Nothing => {}
+            Change::Rebuilt => self.view.show_items(self.transcript.items()),
+            Change::Added(index) => self.view.add_item(&self.transcript.items()[index]),
+            Change::BlockStarted { item, kind } => self.view.add_block(item, kind),
+            Change::Appended { item, text } => self.view.append(item, text),
         }
     }
 
-    fn start_turn(&mut self, Incoming { text, from }: Incoming) {
-        self.view.end_current_entry();
-        self.view.render_entry(&Entry {
-            from,
-            role: Role::User,
-            blocks: vec![Block::text(text)],
-        });
-        self.view.end_current_entry();
-        self.show_queue();
-    }
-
-    fn finish_turn(&mut self) {
-        self.view.end_current_entry();
-        self.show_status();
+    fn note_error(&mut self, text: &str) {
+        let change = self.transcript.note(NoteKind::Error, text);
+        self.draw(change);
     }
 
     fn show_queue(&mut self) {
         self.view.show_queued(self.client.state().queued());
         self.show_status();
-    }
-
-    fn give_way(&mut self) {
-        self.view.add_note(NoteKind::Notice, REPLACED);
-        self.view.set_status(REPLACED);
     }
 
     fn show_status(&mut self) {
@@ -193,13 +152,24 @@ impl<V: View, S: Socket> Chat<V, S> {
     }
 }
 
-pub fn is_submit_key(key: &str, shift: bool, composing: bool) -> bool {
-    key == "Enter" && !shift && !composing
+#[derive(Debug, PartialEq, Eq)]
+pub enum Enter {
+    Send,
+    NewLine,
+}
+
+// While an input method is composing, Enter belongs to it.
+pub fn enter_key(key: &str, shift: bool, alt: bool, composing: bool) -> Option<Enter> {
+    match (key, composing, shift || alt) {
+        ("Enter", false, false) => Some(Enter::Send),
+        ("Enter", false, true) => Some(Enter::NewLine),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use ui_protocol::{BlockKind, ClientMsg};
+    use ui_protocol::{Block, ClientMsg, Entry, Incoming, Role};
 
     use super::*;
     use crate::page_client::SocketSpy;
@@ -222,13 +192,10 @@ mod tests {
 
     fn spy() -> ViewSpy {
         let view = ViewSpy::default();
-        view.clear.returns.set_fn(|_| ());
-        view.render_entry.returns.set_fn(|_| ());
-        view.begin_assistant_block.returns.set_fn(|_| ());
-        view.append_to_current_block.returns.set_fn(|_| ());
-        view.end_current_entry.returns.set_fn(|_| ());
-        view.resume_last_entry.returns.set_fn(|_| ());
-        view.add_note.returns.set_fn(|_| ());
+        view.show_items.returns.set_fn(|_| ());
+        view.add_item.returns.set_fn(|_| ());
+        view.add_block.returns.set_fn(|_| ());
+        view.append.returns.set_fn(|_| ());
         view.show_queued.returns.set_fn(|_| ());
         view.set_status.returns.set_fn(|_| ());
         view.scroll_to_bottom.returns.set_fn(|_| ());
@@ -240,6 +207,19 @@ mod tests {
         let mut chat = Chat::new(view.clone());
         chat.connect(socket(true));
         (chat, view)
+    }
+
+    fn synced_chat() -> (TestChat, ViewSpy) {
+        let (mut chat, view) = chat();
+        chat.handle(history(vec![], false));
+        (chat, view)
+    }
+
+    fn synced_on(socket: &SocketSpy) -> TestChat {
+        let mut chat = Chat::new(spy());
+        chat.connect(socket.clone());
+        chat.handle(history(vec![], false));
+        chat
     }
 
     fn entry(role: Role, text: &str) -> Entry {
@@ -258,58 +238,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn history_replaces_log() {
-        let (mut chat, view) = chat();
-        chat.handle(history(
-            vec![entry(Role::User, "q"), entry(Role::Assistant, "a")],
-            false,
-        ));
-        assert_eq!(view.clear.arguments.len(), 1);
-        assert_eq!(
-            view.render_entry.arguments,
-            [entry(Role::User, "q"), entry(Role::Assistant, "a")]
-        );
-        assert_eq!(view.set_status.arguments, [""]);
-    }
-
-    #[test]
-    fn busy_history_resumes_streaming_assistant_entry() {
-        let (mut chat, view) = chat();
-        chat.handle(history(vec![entry(Role::Assistant, "par")], true));
-        assert_eq!(view.resume_last_entry.arguments.len(), 1);
-        assert_eq!(view.set_status.arguments, [WORKING]);
-    }
-
-    #[test]
-    fn busy_history_ending_with_user_does_not_resume() {
-        let (mut chat, view) = chat();
-        chat.handle(history(vec![entry(Role::User, "q")], true));
-        assert!(view.resume_last_entry.arguments.is_empty());
-    }
-
-    #[test]
-    fn idle_history_does_not_resume() {
-        let (mut chat, view) = chat();
-        chat.handle(history(vec![entry(Role::Assistant, "a")], false));
-        assert!(view.resume_last_entry.arguments.is_empty());
-    }
-
-    #[test]
-    fn turn_started_renders_user_entry_and_goes_busy() {
-        let (mut chat, view) = chat();
-        chat.handle(ServerMsg::TurnStarted { text: "hi".into() });
-        assert_eq!(view.render_entry.arguments, [entry(Role::User, "hi")]);
-        assert_eq!(view.end_current_entry.arguments.len(), 2);
-        assert_eq!(view.set_status.arguments, [WORKING]);
-    }
-
     fn queued(text: &str) -> ServerMsg {
         ServerMsg::Queued(Pending::user(text))
     }
 
     fn queues(view: &ViewSpy) -> Vec<Vec<Pending>> {
         view.show_queued.arguments.take()
+    }
+
+    fn note(kind: NoteKind, text: &str) -> Item {
+        Item::Note {
+            kind,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn history_redraws_the_log() {
+        let (mut chat, view) = chat();
+        chat.handle(history(
+            vec![entry(Role::User, "q"), entry(Role::Assistant, "a")],
+            false,
+        ));
+        assert_eq!(
+            view.show_items.arguments,
+            [vec![
+                Item::Message(Incoming::user("q")),
+                Item::Reply(vec![Block::text("a")])
+            ]]
+        );
+        assert_eq!(view.set_status.arguments, [""]);
+    }
+
+    #[test]
+    fn a_busy_history_says_the_agent_is_working() {
+        let (mut chat, view) = chat();
+        chat.handle(history(vec![entry(Role::Assistant, "par")], true));
+        assert_eq!(view.set_status.arguments, [WORKING]);
+    }
+
+    #[test]
+    fn a_turn_adds_the_message_and_streams_the_reply_into_it() {
+        let (mut chat, view) = synced_chat();
+        chat.handle(ServerMsg::TurnStarted { text: "hi".into() });
+        chat.handle(ServerMsg::BlockStart {
+            kind: BlockKind::Text,
+        });
+        chat.handle(ServerMsg::Delta { text: "x".into() });
+        chat.handle(ServerMsg::BlockStart {
+            kind: BlockKind::Thinking,
+        });
+        assert_eq!(
+            view.add_item.arguments,
+            [
+                Item::Message(Incoming::user("hi")),
+                Item::Reply(vec![Block::text("")])
+            ]
+        );
+        assert_eq!(view.append.arguments, [(1, "x".to_owned())]);
+        assert_eq!(view.add_block.arguments, [(1, BlockKind::Thinking)]);
+    }
+
+    #[test]
+    fn turn_started_goes_busy_and_turn_done_idle() {
+        let (mut chat, view) = synced_chat();
+        chat.handle(ServerMsg::TurnStarted { text: "hi".into() });
+        chat.handle(ServerMsg::TurnDone);
+        assert_eq!(view.set_status.arguments.take()[1..], [WORKING, ""]);
     }
 
     #[test]
@@ -325,29 +320,16 @@ mod tests {
     }
 
     #[test]
-    fn an_inserted_reply_is_logged_marked_with_its_sender() {
-        let (mut chat, view) = synced_chat();
-        chat.handle(ServerMsg::Inserted(Incoming::from_peer("helper", "done")));
-        let logged = view.render_entry.arguments.take();
-        assert_eq!(logged.last().unwrap().from, "helper");
-        assert_eq!(logged.last().unwrap().blocks, [Block::text("done")]);
-    }
-
-    #[test]
     fn an_inserted_message_leaves_the_queue_for_the_log() {
         let (mut chat, view) = synced_chat();
         chat.handle(ServerMsg::TurnStarted { text: "a".into() });
-        chat.handle(ServerMsg::BlockStart {
-            kind: BlockKind::Text,
-        });
         chat.handle(queued("b"));
-        chat.handle(ServerMsg::Inserted(Incoming::user("b")));
+        chat.handle(ServerMsg::Inserted(Incoming::from_peer("helper", "b")));
         assert_eq!(queues(&view).last().unwrap(), &[] as &[Pending]);
         assert_eq!(
-            view.render_entry.arguments.take().last().unwrap(),
-            &entry(Role::User, "b")
+            view.add_item.arguments.take().last().unwrap(),
+            &Item::Message(Incoming::from_peer("helper", "b"))
         );
-        assert_eq!(view.end_current_entry.arguments.len(), 4);
         assert_eq!(view.set_status.arguments.take().last().unwrap(), WORKING);
     }
 
@@ -364,55 +346,25 @@ mod tests {
     }
 
     #[test]
-    fn a_queue_left_after_the_turn_shows_no_status() {
-        let (mut chat, view) = chat();
-        chat.handle(ServerMsg::History {
-            entries: vec![],
-            busy: false,
-            queued: vec![Pending::user("q")],
-        });
-        assert_eq!(view.set_status.arguments, [""]);
-    }
-
-    #[test]
-    fn block_start_begins_assistant_block() {
-        let (mut chat, view) = chat();
-        chat.handle(ServerMsg::BlockStart {
-            kind: BlockKind::Thinking,
-        });
-        assert_eq!(view.begin_assistant_block.arguments, [BlockKind::Thinking]);
-    }
-
-    #[test]
-    fn delta_appends_to_current_block() {
-        let (mut chat, view) = chat();
-        chat.handle(ServerMsg::Delta { text: "x".into() });
-        assert_eq!(view.append_to_current_block.arguments, ["x"]);
-    }
-
-    #[test]
-    fn turn_done_ends_entry_and_goes_idle() {
-        let (mut chat, view) = chat();
-        chat.handle(ServerMsg::TurnStarted { text: "hi".into() });
-        chat.handle(ServerMsg::TurnDone);
-        assert_eq!(view.end_current_entry.arguments.len(), 3);
-        assert_eq!(view.set_status.arguments, [WORKING, ""]);
-    }
-
-    #[test]
-    fn notice_and_error_become_notes() {
+    fn notices_and_errors_become_notes() {
         let (mut chat, view) = chat();
         chat.handle(ServerMsg::Notice { text: "n".into() });
         chat.handle(ServerMsg::Error {
             message: "e".into(),
         });
         assert_eq!(
-            view.add_note.arguments,
-            [
-                (NoteKind::Notice, "n".to_owned()),
-                (NoteKind::Error, "e".to_owned())
-            ]
+            view.add_item.arguments,
+            [note(NoteKind::Notice, "n"), note(NoteKind::Error, "e")]
         );
+        assert!(view.set_status.arguments.is_empty());
+    }
+
+    #[test]
+    fn a_message_that_changes_nothing_draws_nothing() {
+        let (mut chat, view) = synced_chat();
+        chat.handle(ServerMsg::Delta { text: "x".into() });
+        assert!(view.append.arguments.is_empty());
+        assert!(view.add_item.arguments.is_empty());
     }
 
     #[test]
@@ -441,12 +393,12 @@ mod tests {
     }
 
     #[test]
-    fn replaced_explains_itself() {
+    fn replaced_explains_itself_and_how_to_continue() {
         let (mut chat, view) = chat();
         chat.handle(ServerMsg::Replaced);
         assert_eq!(
-            view.add_note.arguments,
-            [(NoteKind::Notice, REPLACED.to_owned())]
+            view.add_item.arguments,
+            [note(NoteKind::Notice, ui_lib::chat::transcript::REPLACED)]
         );
         assert_eq!(view.set_status.arguments, [REPLACED]);
     }
@@ -457,19 +409,6 @@ mod tests {
         chat.handle(ServerMsg::Delta { text: "x".into() });
         chat.handle(ServerMsg::Notice { text: "n".into() });
         assert_eq!(view.scroll_to_bottom.arguments.len(), 2);
-    }
-
-    fn synced_chat() -> (TestChat, ViewSpy) {
-        let (mut chat, view) = chat();
-        chat.handle(history(vec![], false));
-        (chat, view)
-    }
-
-    fn synced_on(socket: &SocketSpy) -> TestChat {
-        let mut chat = Chat::new(spy());
-        chat.connect(socket.clone());
-        chat.handle(history(vec![], false));
-        chat
     }
 
     #[test]
@@ -503,8 +442,8 @@ mod tests {
             message: "disk full".into(),
         });
         assert_eq!(
-            view.add_note.arguments,
-            [(NoteKind::Error, "disk full".to_owned())]
+            view.add_item.arguments,
+            [note(NoteKind::Error, "disk full")]
         );
         assert!(chat.submit("a"));
     }
@@ -548,11 +487,8 @@ mod tests {
         chat.handle(history(vec![], false));
         assert!(!chat.submit("hi"));
         assert_eq!(
-            view.add_note.arguments,
-            [(
-                NoteKind::Error,
-                "Sending the message failed: closing".to_owned()
-            )]
+            view.add_item.arguments,
+            [note(NoteKind::Error, "Sending the message failed: closing")]
         );
     }
 
@@ -561,12 +497,12 @@ mod tests {
         let socket = socket(true);
         let mut chat = synced_on(&socket);
         let view = chat.view.clone();
+        chat.handle(ServerMsg::Notice { text: "n".into() });
         chat.reset();
         assert_eq!(socket.send.arguments, [ClientMsg::Reset.encode()]);
-        let _ = view.clear.arguments.take();
+        let _ = view.show_items.arguments.take();
         chat.handle(history(vec![], false));
-        assert_eq!(view.clear.arguments.len(), 1);
-        assert!(view.render_entry.arguments.is_empty());
+        assert_eq!(view.show_items.arguments, [Vec::<Item>::new()]);
     }
 
     #[test]
@@ -583,10 +519,10 @@ mod tests {
         let (mut chat, view) = chat();
         chat.reset();
         assert_eq!(
-            view.add_note.arguments,
-            [(
+            view.add_item.arguments,
+            [note(
                 NoteKind::Error,
-                "Resetting the session failed: not connected to the runner yet".to_owned()
+                "Resetting the session failed: not connected to the runner yet"
             )]
         );
     }
@@ -619,31 +555,17 @@ mod tests {
         let connection = chat.connect(socket);
         assert!(!chat.end_session());
         assert_eq!(
-            view.add_note.arguments,
-            [(
-                NoteKind::Error,
-                "Ending the session failed: closing".to_owned()
-            )]
+            view.add_item.arguments,
+            [note(NoteKind::Error, "Ending the session failed: closing")]
         );
         assert!(chat.closed(connection));
-    }
-
-    #[test]
-    fn received_bytes_are_decoded_and_handled() {
-        let (mut chat, view) = chat();
-        let bytes = ServerMsg::Notice { text: "n".into() }.encode();
-        assert_eq!(chat.receive(&bytes), Ok(()));
-        assert_eq!(
-            view.add_note.arguments,
-            [(NoteKind::Notice, "n".to_owned())]
-        );
     }
 
     #[test]
     fn undecodable_bytes_are_an_error() {
         let (mut chat, view) = chat();
         assert_eq!(chat.receive(&[]), Err(DecodeError::NoKind));
-        assert!(view.add_note.arguments.is_empty());
+        assert!(view.add_item.arguments.is_empty());
     }
 
     #[test]
@@ -657,23 +579,20 @@ mod tests {
     }
 
     #[test]
-    fn enter_submits() {
-        assert!(is_submit_key("Enter", false, false));
+    fn enter_sends_and_shift_or_alt_enter_starts_a_new_line() {
+        assert_eq!(enter_key("Enter", false, false, false), Some(Enter::Send));
+        assert_eq!(enter_key("Enter", true, false, false), Some(Enter::NewLine));
+        assert_eq!(enter_key("Enter", false, true, false), Some(Enter::NewLine));
     }
 
     #[test]
-    fn shift_enter_inserts_newline() {
-        assert!(!is_submit_key("Enter", true, false));
+    fn enter_while_composing_is_left_to_the_input_method() {
+        assert_eq!(enter_key("Enter", false, false, true), None);
     }
 
     #[test]
-    fn enter_while_composing_does_not_submit() {
-        assert!(!is_submit_key("Enter", false, true));
-    }
-
-    #[test]
-    fn other_keys_do_not_submit() {
-        assert!(!is_submit_key("a", false, false));
+    fn other_keys_are_left_to_the_text_area() {
+        assert_eq!(enter_key("a", false, false, false), None);
     }
 
     #[test]
@@ -681,14 +600,9 @@ mod tests {
         let (mut chat, view) = chat();
         chat.failed("no config");
         assert_eq!(
-            view.add_note.arguments,
-            [(NoteKind::Error, "no config".to_owned())]
+            view.add_item.arguments,
+            [note(NoteKind::Error, "no config")]
         );
         assert_eq!(view.set_status.arguments, ["no config"]);
-    }
-    #[test]
-    fn note_class_names() {
-        assert_eq!(NoteKind::Notice.class_name(), "note notice");
-        assert_eq!(NoteKind::Error.class_name(), "note error");
     }
 }
