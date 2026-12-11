@@ -1,6 +1,7 @@
 # Shared by every binary: the runner reads [agent], [runner] and [tools], the UIs read [ui], the
-# ESP32 firmware reads [agent], [runner].allowed_origins and [esp32]. Only [agent].model is
-# required; a setting shown commented out is its default.
+# ESP32 firmware reads [agent], [runner].allowed_origins and [esp32]. Where the runner listens and
+# which folders its tools use must be set. A setting shown commented out is its default; under
+# [tools] they are examples.
 
 [agent]
 model = "claude-opus-5-5"
@@ -25,9 +26,9 @@ effort = "medium"
 # system_prompt = "You are a helpful assistant running as an agent. Answer the user's messages directly and concisely."
 
 [runner]
-# Browsers connect to the runner directly, so to reach it from another device listen on a
-# network address, such as "0.0.0.0:7801".
-# listen = "127.0.0.1:7801"
+# Required. Anyone who can reach this address can drive the agent, so keep it on 127.0.0.1 unless
+# other devices must connect; then listen on a network address, such as "0.0.0.0:7801".
+listen = "127.0.0.1:7801"
 # session_file = "session.jsonl"
 # Both runners read this. A browser names the page that opened a connection (its origin: scheme,
 # host and port), and the runner refuses any page not listed here, so other websites open in the
@@ -37,13 +38,14 @@ effort = "medium"
 # Linux only: each [tools.<name>] section present gives the agent that kit of tools; leave a
 # section out and the agent does not get them. The ESP32 has a fixed set of tools of its own.
 
-# read: lets the agent read files and list folders inside this folder, and nowhere else. The
+# read: lets the agent read files and list folders inside folder (required), and nowhere else. The
 # agent is not told where the folder is.
 # [tools.read]
 # folder = "workspace"
 
-# memory: named text notes that survive restarts, kept here as one file per note (a / in a note's
-# key is a subfolder). Created if missing. The ESP32 always has them, in its own flash partition.
+# memory: named text notes that survive restarts, kept in folder (required) as one file per note
+# (a / in a note's key is a subfolder). Created if missing. The ESP32 always has them, in its own
+# flash partition.
 # [tools.memory]
 # folder = "memory"
 
@@ -72,4 +74,4 @@ static_dir = "crates/ui-web/dist"
 # Only the ESP32 firmware reads this; max_tokens replaces [agent].max_tokens to fit the chip's RAM.
 [esp32]
 max_tokens = 4096
-# listen_port = 7801
+listen_port = 7801

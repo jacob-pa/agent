@@ -8,12 +8,7 @@ use crate::tools::{Deps, ToolKit, Tools};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadKit {
-    #[serde(default = "default_folder")]
     folder: PathBuf,
-}
-
-fn default_folder() -> PathBuf {
-    "workspace".into()
 }
 
 impl ToolKit for ReadKit {
@@ -37,8 +32,8 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_defaults_to_workspace() {
-        assert_eq!(kit("").folder, PathBuf::from("workspace"));
+    fn the_folder_must_be_named() {
+        assert!(section("").try_into::<ReadKit>().is_err());
     }
 
     #[tokio::test]

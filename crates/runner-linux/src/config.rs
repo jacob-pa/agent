@@ -10,7 +10,6 @@ use crate::tools::ToolsConfig;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Config {
     pub agent: AgentConfig,
-    #[serde(default)]
     pub runner: RunnerConfig,
     #[serde(default)]
     pub tools: ToolsConfig,
@@ -19,22 +18,16 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
 pub struct RunnerConfig {
     pub listen: String,
+    #[serde(default = "default_session_file")]
     pub session_file: PathBuf,
     #[serde(flatten)]
     pub clients: ClientsConfig,
 }
 
-impl Default for RunnerConfig {
-    fn default() -> Self {
-        Self {
-            listen: "127.0.0.1:7801".into(),
-            session_file: "session.jsonl".into(),
-            clients: ClientsConfig::default(),
-        }
-    }
+fn default_session_file() -> PathBuf {
+    "session.jsonl".into()
 }
 
 impl Config {
@@ -54,7 +47,7 @@ mod tests {
     use super::*;
     use crate::stub::StubConfig;
 
-    const MINIMAL: &str = "[agent]\nmodel = \"m\"\n";
+    const MINIMAL: &str = "[agent]\nmodel = \"m\"\n[runner]\nlisten = \"127.0.0.1:1\"\n";
 
     const FULL: &str = r#"
         [agent]
@@ -73,11 +66,18 @@ mod tests {
     "#;
 
     #[test]
-    fn only_the_model_is_required() {
+    fn only_the_model_and_listen_address_are_required() {
         let config = Config::parse(MINIMAL).unwrap();
         assert_eq!(config.agent.llm.model, "m");
         assert_eq!(config.agent.max_steps_per_turn, 100);
-        assert_eq!(config.runner, RunnerConfig::default());
+        assert_eq!(
+            config.runner,
+            RunnerConfig {
+                listen: "127.0.0.1:1".into(),
+                session_file: "session.jsonl".into(),
+                clients: ClientsConfig::default(),
+            }
+        );
         assert_eq!(config.tools, ToolsConfig::default());
         assert_eq!(config.stub, None);
     }
@@ -88,11 +88,13 @@ mod tests {
     }
 
     #[test]
-    fn the_runner_defaults_to_the_shipped_address_and_session_file() {
-        let runner = RunnerConfig::default();
-        assert_eq!(runner.listen, "127.0.0.1:7801");
-        assert_eq!(runner.session_file, PathBuf::from("session.jsonl"));
-        assert_eq!(runner.clients, ClientsConfig::default());
+    fn a_config_without_a_runner_section_is_refused() {
+        assert!(Config::parse("[agent]\nmodel = \"m\"").is_err());
+    }
+
+    #[test]
+    fn a_runner_without_a_listen_address_is_refused() {
+        assert!(Config::parse("[agent]\nmodel = \"m\"\n[runner]\nsession_file = \"s\"").is_err());
     }
 
     #[test]
@@ -110,14 +112,6 @@ mod tests {
             }
         );
         assert_ne!(config.tools, ToolsConfig::default());
-    }
-
-    #[test]
-    fn runner_settings_left_out_keep_their_defaults() {
-        let config = Config::parse(&format!("{MINIMAL}[runner]\nlisten = \"0.0.0.0:1\"")).unwrap();
-        assert_eq!(config.runner.listen, "0.0.0.0:1");
-        assert_eq!(config.runner.session_file, PathBuf::from("session.jsonl"));
-        assert_eq!(config.runner.clients, ClientsConfig::default());
     }
 
     #[test]

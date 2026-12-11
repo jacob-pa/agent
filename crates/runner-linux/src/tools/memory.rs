@@ -1,5 +1,4 @@
-//! The `[tools.memory]` kit: the agent's notes, one file per note in `folder` ("memory" unless
-//! set), created if missing.
+//! The `[tools.memory]` kit: the agent's notes, one file per note in `folder`, created if missing.
 
 use std::path::PathBuf;
 
@@ -11,12 +10,7 @@ use crate::tools::{Deps, ToolKit, Tools};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryKit {
-    #[serde(default = "default_folder")]
     folder: PathBuf,
-}
-
-fn default_folder() -> PathBuf {
-    "memory".into()
 }
 
 impl ToolKit for MemoryKit {
@@ -42,9 +36,8 @@ mod tests {
     }
 
     #[test]
-    fn the_folder_defaults_to_memory() {
-        let kit: MemoryKit = section("").try_into().unwrap();
-        assert_eq!(kit.folder, PathBuf::from("memory"));
+    fn the_folder_must_be_named() {
+        assert!(section("").try_into::<MemoryKit>().is_err());
     }
 
     #[tokio::test]

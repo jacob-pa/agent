@@ -16,12 +16,7 @@ pub struct Config {
 #[derive(Deserialize)]
 pub struct Esp32Config {
     pub max_tokens: u32,
-    #[serde(default = "default_listen_port")]
     pub listen_port: u16,
-}
-
-fn default_listen_port() -> u16 {
-    7801
 }
 
 pub fn built_in() -> anyhow::Result<Config> {

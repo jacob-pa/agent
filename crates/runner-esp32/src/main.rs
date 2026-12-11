@@ -12,7 +12,7 @@
 //! `[runner].allowed_origins` from `package/agent.toml`, and the key and CA certificate of its provider
 //! (`<PROVIDER>_API_KEY` and `<PROVIDER>_CA_CERT`). Only Anthropic has been tried on the chip.
 //! The serial log prints the device's address once DHCP is done; point a client at
-//! `ws://<address>:<listen_port>/ws`, with the port from `[esp32]` (7801 unless set).
+//! `ws://<address>:<listen_port>/ws`, with the port from `[esp32]`.
 //!
 //! Without a CA certificate the device refuses to call the API. The certificate is the DER root
 //! of the API host's chain: run `openssl s_client -connect <api host>:443 -showcerts` on a
