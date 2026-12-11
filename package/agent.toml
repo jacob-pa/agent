@@ -41,10 +41,19 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # Each [tools.<name>] section present gives the agent that kit of tools; leave a section out and
 # the agent does not get them.
 
-# read: lets the agent read files and list folders inside folder (required), and nowhere else. The
-# agent is not told where the folder is.
-# [tools.read]
+# files: lets the agent list, read, write, edit and delete text files inside folder (required),
+# and nowhere else; links leading out are refused. The agent is not told where the folder is.
+# read_only = true leaves it file_list and file_read, and the folder must exist; otherwise it is
+# made if missing. serve_on gives the agent serve and unserve, to serve a folder of its files as a
+# static website on one of these addresses, each with a port of its own. An address is listened on
+# only while a folder is served there, and nothing is served after a restart until the agent
+# serves it again. Anyone who reaches the address can
+# read that folder: visitors can only GET files, and pages run sandboxed, unable to open
+# connections or send forms.
+# [tools.files]
 # folder = "workspace"
+# read_only = false
+# serve_on = ["127.0.0.1:7810"]
 
 # memory: named text notes that survive restarts, kept in folder (required) as one file per note
 # (a / in a note's key is a subfolder). Created if missing.

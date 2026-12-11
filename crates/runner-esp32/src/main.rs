@@ -22,9 +22,11 @@
 //! chip has no clock of its own, so expiry is not checked. TLS 1.3 only. With `[tools.time]` the
 //! firmware asks an SNTP server for the time in the background, every few hours.
 //!
-//! The agent's memory notes live in the `memory` partition of `partitions.csv`, which
-//! `espflash.toml` makes espflash write, and survive restarts and reflashing; erase them with
-//! `espflash erase-parts memory`. The session lives in RAM, so a restart loses it.
+//! The agent's memory notes and files live in the `memory` and `files` partitions of
+//! `partitions.csv`, which `espflash.toml` makes espflash write, and survive restarts and
+//! reflashing; erase them with `espflash erase-parts memory` or `files`. The websites the agent
+//! serves from its files, on the ports in `[tools.files].serve_ports`, are served at
+//! `http://<address>:<port>/`. The session lives in RAM, so a restart loses it.
 //! Running out of heap cannot be returned as an error: the panic handler prints a backtrace and
 //! restarts the chip, as does any startup error after a 10 second pause. While idle, Wi-Fi modem
 //! power saving lets the radio sleep between DTIM beacons; deep sleep would drop Wi-Fi and the
@@ -39,6 +41,7 @@ mod link;
 mod network;
 mod platform;
 mod secrets;
+mod site;
 mod websocket;
 mod wifi;
 
@@ -47,7 +50,7 @@ use alloc::vec::Vec;
 
 use embassy_executor::Spawner;
 use embassy_net::Stack;
-use esp_hal::peripherals::{FLASH, TSENS};
+use esp_hal::peripherals::TSENS;
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::wifi::sniffer::Sniffer as RadioSniffer;
@@ -59,7 +62,9 @@ use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::platform::wall_clock::WallClock;
 use runner::session::Session;
+use runner::sites::Sites;
 use runner::tools::ask_agent::{agent_tools, peers};
+use runner::tools::files::{Access, file_tools, site_tools};
 use runner::tools::get_time::GetTimeTool;
 use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
@@ -79,8 +84,8 @@ use esp_backtrace as _;
 use platform::chip::EspChip;
 use platform::clock::EmbassyClock;
 use platform::credentials::ApiKey;
+use platform::flash::{Flash, PartitionFlash};
 use platform::http::{EspHttp, TcpState};
-use platform::memory::PartitionFlash;
 use platform::multicast::EspMulticast;
 use platform::network::EspNetwork;
 use platform::power::WifiPowerSaving;
@@ -89,6 +94,7 @@ use platform::sniffer::EspSniffer;
 use platform::time_server::SntpServer;
 use platform::timer::EmbassyTimer;
 use secrets::Secrets;
+use site::SiteFiles;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -122,7 +128,9 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     );
     let config = config::built_in();
     let secrets = secrets::built_in()?;
-    let memory = open_memory(&config.tools, peripherals.FLASH).await?;
+    let flash = Flash::open(peripherals.FLASH)?;
+    let memory = open_memory(&config.tools, &flash).await?;
+    let files = open_files(&config.tools, &flash).await?;
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
     let sniffer = controller.sniffer();
     spawner.spawn(wifi::stay_connected(controller)?);
@@ -130,6 +138,8 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let hub = start_hub().await?;
     let clients = leak(config.runner.clients.clone());
     serve_clients(spawner, stack, hub, clients, config.runner.listen_port)?;
+    let sites = leak(Sites::new(config.site_ports().to_vec()));
+    serve_sites(spawner, stack, sites, files)?;
     let clock = start_clock(spawner, stack, &config.tools)?;
     network::announce(stack, config.runner.listen_port).await;
     let devices = Devices {
@@ -137,6 +147,8 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
         sniffer,
         sensor: peripherals.TSENS,
         memory,
+        files,
+        sites,
         clock,
     };
     let mut tools = device_tools(hub, &config.tools, devices)?;
@@ -170,6 +182,21 @@ fn serve_clients(
     Ok(())
 }
 
+fn serve_sites(
+    spawner: Spawner,
+    stack: Stack<'static>,
+    sites: &'static Sites,
+    files: Option<&'static SiteFiles>,
+) -> anyhow::Result<()> {
+    let Some(files) = files else {
+        return Ok(());
+    };
+    for &port in sites.ports() {
+        spawner.spawn(site::serve(stack, port, sites, files)?);
+    }
+    Ok(())
+}
+
 fn build_agent(
     hub: &'static Hub,
     stack: Stack<'static>,
@@ -199,6 +226,8 @@ struct Devices {
     sniffer: RadioSniffer,
     sensor: TSENS<'static>,
     memory: Option<&'static FlashMemory<PartitionFlash>>,
+    files: Option<&'static SiteFiles>,
+    sites: &'static Sites,
     clock: Option<&'static SntpClock>,
 }
 
@@ -219,6 +248,10 @@ fn device_tools(
     }
     if let Some(memory) = devices.memory {
         tools.extend(memory_tools(memory));
+    }
+    if let Some(files) = devices.files {
+        tools.extend(file_tools(files, Access::ReadWrite));
+        tools.extend(site_tools(files, devices.sites));
     }
     Ok(tools)
 }
@@ -292,10 +325,20 @@ async fn keep_time(clock: &'static SntpClock, server: &'static SntpServer) {
 
 async fn open_memory(
     kits: &ToolsConfig,
-    flash: FLASH<'static>,
+    flash: &Flash,
 ) -> anyhow::Result<Option<&'static FlashMemory<PartitionFlash>>> {
     match kits.memory {
-        Some(_) => Ok(Some(platform::memory::open(flash).await?)),
+        Some(_) => Ok(Some(flash.memory().await?)),
+        None => Ok(None),
+    }
+}
+
+async fn open_files(
+    kits: &ToolsConfig,
+    flash: &Flash,
+) -> anyhow::Result<Option<&'static SiteFiles>> {
+    match kits.files {
+        Some(_) => Ok(Some(flash.files().await?)),
         None => Ok(None),
     }
 }

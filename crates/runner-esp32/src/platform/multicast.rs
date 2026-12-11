@@ -11,6 +11,7 @@ use runner_esp32::tools::discover::{Datagram, Exchange, Multicast};
 
 use crate::platform::timer::embassy_duration;
 
+pub const SOCKETS: usize = 1;
 const MAX_DATAGRAMS: usize = 48;
 const MAX_DATAGRAM_BYTES: usize = 1500;
 const RECEIVE_BUFFER: usize = 6 * 1024;

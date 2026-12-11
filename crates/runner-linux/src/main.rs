@@ -432,7 +432,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let config = config_with(
             folder.path(),
-            "[tools.read]\nfolder = \"/no/such/folder\"\n",
+            "[tools.files]\nfolder = \"/no/such/folder\"\nread_only = true\n",
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let model = model(&config);

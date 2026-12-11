@@ -17,10 +17,10 @@ pub struct RamFlash {
     bytes: Rc<RefCell<Vec<u8>>>,
     capacity: usize,
     reads_left: Rc<Cell<usize>>,
-    writes_fail: Rc<Cell<bool>>,
+    writes_left: Rc<Cell<usize>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Failed;
 
 impl NorFlashError for Failed {
@@ -42,7 +42,7 @@ impl RamFlash {
             bytes: Rc::default(),
             capacity,
             reads_left: Rc::new(Cell::new(usize::MAX)),
-            writes_fail: Rc::default(),
+            writes_left: Rc::new(Cell::new(usize::MAX)),
         }
     }
 
@@ -51,7 +51,16 @@ impl RamFlash {
     }
 
     pub fn fail_writes(&self) {
-        self.writes_fail.set(true);
+        self.fail_after_writes(0);
+    }
+
+    pub fn fail_after_writes(&self, writes: usize) {
+        self.writes_left.set(writes);
+    }
+
+    pub fn heal(&self) {
+        self.fail_after_reads(usize::MAX);
+        self.fail_after_writes(usize::MAX);
     }
 
     pub fn fill_with_zeros(&self) {
@@ -68,10 +77,12 @@ impl RamFlash {
     }
 
     fn check_write(&self) -> Result<(), Failed> {
-        match self.writes_fail.get() {
-            true => Err(Failed),
-            false => Ok(()),
+        let left = self.writes_left.get();
+        if left == 0 {
+            return Err(Failed);
         }
+        self.writes_left.set(left.saturating_sub(1));
+        Ok(())
     }
 }
 

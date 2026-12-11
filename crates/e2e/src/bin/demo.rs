@@ -27,13 +27,18 @@ async fn main() -> anyhow::Result<()> {
 
 async fn show_page(demo: &Demo, stop_requests: &mut StopRequests) {
     println!(
-        "The demo is running at {}\nPress Ctrl-C to stop.",
-        demo.url()
+        "The demo is running at {}\nThe agent serves its websites on port {}.\nPress Ctrl-C to stop.",
+        demo.url(),
+        demo.site_port()
     );
     stop_requests.next().await;
 }
 
 async fn chat(demo: &Demo, stop_requests: &mut StopRequests) -> anyhow::Result<()> {
+    println!(
+        "The agent serves its websites on port {}.",
+        demo.site_port()
+    );
     let mut chat = demo.chat().spawn()?;
     tokio::select! {
         status = chat.wait() => { status?; }

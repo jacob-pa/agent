@@ -12,7 +12,7 @@ use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
 use runner::tools::ask_agent::PeerSettings;
 
-use super::{Config, NoSettings, RunnerConfig, TimeSettings, ToolsConfig};
+use super::{Config, FilesSettings, NoSettings, RunnerConfig, TimeSettings, ToolsConfig};
 
 pub trait ToRust {
     fn to_rust(&self) -> String;
@@ -104,6 +104,7 @@ impl ToRust for ToolsConfig {
             sniff,
             status,
             memory,
+            files,
             network,
             agents,
             time,
@@ -116,6 +117,7 @@ impl ToRust for ToolsConfig {
                 ("sniff", sniff),
                 ("status", status),
                 ("memory", memory),
+                ("files", files),
                 ("network", network),
                 ("agents", agents),
                 ("time", time),
@@ -138,6 +140,16 @@ impl ToRust for PeerSettings {
                 ("description", description),
                 ("deadline_seconds", deadline_seconds),
             ],
+        )
+    }
+}
+
+impl ToRust for FilesSettings {
+    fn to_rust(&self) -> String {
+        let FilesSettings { serve_ports } = self;
+        structure(
+            "::runner_esp32::config::FilesSettings",
+            &[("serve_ports", serve_ports)],
         )
     }
 }
@@ -370,6 +382,9 @@ mod tests {
             },
             tools: ToolsConfig {
                 sniff: Some(NoSettings {}),
+                files: Some(FilesSettings {
+                    serve_ports: alloc::vec![8080],
+                }),
                 time: Some(TimeSettings { server: "t".into() }),
                 ..ToolsConfig::default()
             },
@@ -383,7 +398,9 @@ mod tests {
              allowed_origins: ::alloc::vec![::alloc::string::String::from(\"http://a\")] }} }}, \
              tools: ::runner_esp32::config::ToolsConfig {{ discover: {none}, scan: {none}, \
              sniff: ::core::option::Option::Some(::runner_esp32::config::NoSettings {{}}), \
-             status: {none}, memory: {none}, network: {none}, agents: {none}, \
+             status: {none}, memory: {none}, \
+             files: ::core::option::Option::Some(::runner_esp32::config::FilesSettings {{ \
+             serve_ports: ::alloc::vec![8080] }}), network: {none}, agents: {none}, \
              time: ::core::option::Option::Some(::runner_esp32::config::TimeSettings {{ \
              server: ::alloc::string::String::from(\"t\") }}) }} }}",
             llm_config().to_rust()

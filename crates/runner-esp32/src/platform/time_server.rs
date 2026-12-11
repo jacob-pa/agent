@@ -11,6 +11,7 @@ use embassy_time::{Duration, with_timeout};
 use runner_esp32::time::TimeServer;
 use runner_esp32::time::sntp::{PACKET_BYTES, PORT};
 
+pub const SOCKETS: usize = 1;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 const BUFFER_BYTES: usize = 128;
 

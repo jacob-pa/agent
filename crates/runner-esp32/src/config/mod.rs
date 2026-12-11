@@ -8,6 +8,7 @@ mod rust;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
@@ -20,6 +21,9 @@ pub use rust::ToRust;
 
 /// A whole reply is held in RAM, and the C3 has about 300 KiB in total.
 pub const MAX_REPLY_TOKENS: u32 = 4096;
+/// Each website port has a server task and a socket of its own, set aside when the firmware is
+/// built.
+pub const MAX_SITE_PORTS: usize = 2;
 
 /// Each agent's link holds TCP buffers and a whole message while it runs.
 pub const MAX_AGENTS: usize = 4;
@@ -49,9 +53,17 @@ pub struct ToolsConfig {
     pub sniff: Option<NoSettings>,
     pub status: Option<NoSettings>,
     pub memory: Option<NoSettings>,
+    pub files: Option<FilesSettings>,
     pub network: Option<NoSettings>,
     pub agents: Option<BTreeMap<String, PeerSettings>>,
     pub time: Option<TimeSettings>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesSettings {
+    #[serde(default)]
+    pub serve_ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -77,7 +89,33 @@ impl Config {
                 "[agent].max_tokens is {max_tokens}, but the chip can hold a reply of at most {MAX_REPLY_TOKENS}"
             ));
         }
-        self.tools.agents.as_ref().map_or(Ok(()), check_agents)
+        self.tools.agents.as_ref().map_or(Ok(()), check_agents)?;
+        self.check_site_ports()
+    }
+
+    pub fn site_ports(&self) -> &[u16] {
+        self.tools
+            .files
+            .as_ref()
+            .map_or(&[], |files| &files.serve_ports)
+    }
+
+    fn check_site_ports(&self) -> Result<(), String> {
+        let ports = self.site_ports();
+        if ports.len() > MAX_SITE_PORTS {
+            return Err(format!(
+                "[tools.files].serve_ports lists {} ports, but the chip serves at most {MAX_SITE_PORTS}",
+                ports.len()
+            ));
+        }
+        for (index, port) in ports.iter().enumerate() {
+            if *port == self.runner.listen_port || ports[..index].contains(port) {
+                return Err(format!(
+                    "[tools.files].serve_ports lists port {port} twice or as the runner's listen_port"
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -147,10 +185,11 @@ mod tests {
 
     #[test]
     fn each_listed_kit_is_turned_on() {
-        let tools =
-            with_tools("[tools.discover]\n[tools.sniff]\n[tools.memory]\n[tools.network]\n")
-                .unwrap()
-                .tools;
+        let tools = with_tools(
+            "[tools.discover]\n[tools.sniff]\n[tools.memory]\n[tools.files]\n[tools.network]\n",
+        )
+        .unwrap()
+        .tools;
         assert_eq!(
             tools,
             ToolsConfig {
@@ -159,6 +198,7 @@ mod tests {
                 sniff: Some(NoSettings {}),
                 status: None,
                 memory: Some(NoSettings {}),
+                files: Some(FilesSettings::default()),
                 network: Some(NoSettings {}),
                 agents: None,
                 time: None,
@@ -232,7 +272,7 @@ mod tests {
     fn an_unknown_kit_is_refused_and_the_kits_are_named() {
         let error = with_tools("[tools.raed]\n").unwrap_err();
         assert!(error.to_string().contains(
-            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `network`, `agents`, `time`"
+            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `files`, `network`, `agents`, `time`"
         ));
     }
 
@@ -240,6 +280,36 @@ mod tests {
     fn a_kit_without_settings_refuses_them() {
         let error = with_tools("[tools.sniff]\nseconds = 5\n").unwrap_err();
         assert!(error.to_string().contains("unknown field `seconds`"));
+    }
+
+    #[test]
+    fn files_may_name_the_ports_their_websites_are_served_on() {
+        let config = with_tools("[tools.files]\nserve_ports = [80, 8080]\n").unwrap();
+        assert_eq!(config.site_ports(), [80, 8080]);
+        assert_eq!(config.check(), Ok(()));
+        assert!(parse(MINIMAL).unwrap().site_ports().is_empty());
+    }
+
+    #[test]
+    fn more_site_ports_than_the_chip_serves_are_refused() {
+        let config = with_tools("[tools.files]\nserve_ports = [80, 81, 82]\n").unwrap();
+        assert_eq!(
+            config.check(),
+            Err("[tools.files].serve_ports lists 3 ports, but the chip serves at most 2".into())
+        );
+    }
+
+    #[test]
+    fn a_site_port_listed_twice_or_taken_by_the_runner_is_refused() {
+        for ports in ["[80, 80]", "[1]"] {
+            let config = with_tools(&format!("[tools.files]\nserve_ports = {ports}\n")).unwrap();
+            assert!(
+                config
+                    .check()
+                    .unwrap_err()
+                    .contains("twice or as the runner's listen_port")
+            );
+        }
     }
 
     #[test]

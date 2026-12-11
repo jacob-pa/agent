@@ -211,6 +211,7 @@ async fn run_quietly(command: &mut Command, name: &str) -> anyhow::Result<String
 pub(crate) struct Ports {
     pub(crate) runner: u16,
     pub(crate) web: u16,
+    pub(crate) site: u16,
 }
 
 impl Ports {
@@ -218,6 +219,7 @@ impl Ports {
         Ok(Self {
             runner: free_port()?,
             web: free_port()?,
+            site: free_port()?,
         })
     }
 
@@ -372,6 +374,7 @@ mod tests {
         Ports {
             runner: 1111,
             web: 2222,
+            site: 5555,
         }
     }
 

@@ -13,6 +13,7 @@ use runner::platform::network::{Host, Network};
 
 use crate::platform::timer::embassy_duration;
 
+pub const SOCKETS: usize = 1;
 const PACKET_BUFFER: usize = 256;
 
 // The stack has no IPv6, so names are looked up as A records only.

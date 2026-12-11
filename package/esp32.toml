@@ -64,6 +64,16 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # reflashing. Erase them with `espflash erase-parts memory`.
 [tools.memory]
 
+# files: text files of up to 16 KiB in the 1 MiB `files` flash partition, which the agent lists,
+# reads, writes, edits and deletes; they survive restarts and reflashing. Erase them with
+# `espflash erase-parts files`. serve_ports (at most 2) gives the agent serve and unserve, to serve
+# a folder of them as a static website at http://<address>:<port>/. Anyone on the network can then
+# read that folder: visitors can only GET files, and pages run sandboxed, unable to open
+# connections or send forms. A port is listened on only while a folder is served there, and
+# nothing is served after a restart until the agent serves it again.
+[tools.files]
+# serve_ports = [80]
+
 # agents: other runners this agent may ask for help with ask_agent, each under the name the agent
 # knows it by, as in package/agent.toml. At most 4, each at a ws:// URL (no wss://), which the chip
 # looks up over DNS unless it is an address. deadline_seconds is how long a reply may take.

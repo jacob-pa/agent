@@ -1,5 +1,9 @@
 # Name,   Type, SubType,   Offset,   Size
+# The app got twice the size of the image when the files partition was added (1,318,432 bytes,
+# so 2.6 MB); the largest power of two left over went to the files, and the rest back to the app.
+# script/check.sh fails if the image outgrows the factory partition.
 nvs,      data, nvs,       0x9000,   0x6000
 phy_init, data, phy,       0xf000,   0x1000
-factory,  app,  factory,   0x10000,  0x3B0000
+factory,  app,  factory,   0x10000,  0x2B0000
+files,    data, undefined, 0x2C0000, 0x100000
 memory,   data, undefined, 0x3C0000, 0x40000

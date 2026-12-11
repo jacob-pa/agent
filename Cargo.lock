@@ -756,6 +756,7 @@ dependencies = [
  "axum",
  "futures-util",
  "llm",
+ "reqwest",
  "runner",
  "rustix",
  "serde",

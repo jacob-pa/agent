@@ -3,11 +3,11 @@
 //! section and builds its own tools, so adding one is a folder here and a line in [`KITS`].
 
 mod agents;
+mod files;
 mod input;
 mod lines;
 mod memory;
 mod network;
-mod read;
 mod services;
 mod time;
 
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 const KITS: [Kit; 6] = [
-    Kit::of::<read::ReadKit>(),
+    Kit::of::<files::FilesKit>(),
     Kit::of::<memory::MemoryKit>(),
     Kit::of::<services::ServicesKit>(),
     Kit::of::<agents::AgentsKit>(),
@@ -132,10 +132,10 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn listed_kits_give_their_tools_in_the_order_of_the_kits() {
-        let text = "[services]\nservices = \"all\"\n[read]\nfolder = \"/\"";
+        let text = "[services]\nservices = \"all\"\n[files]\nfolder = \"/\"\nread_only = true";
         assert_eq!(
             tool_names(text).await.unwrap(),
-            ["read", "service_logs", "service_status"]
+            ["file_list", "file_read", "service_logs", "service_status"]
         );
     }
 
@@ -144,7 +144,7 @@ pub(crate) mod tests {
         let error = tool_names("[raed]").await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "there are no tools called [tools.raed]; the tools are read, memory, services, agents, network, time"
+            "there are no tools called [tools.raed]; the tools are files, memory, services, agents, network, time"
         );
     }
 
@@ -157,7 +157,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_kit_that_fails_to_build_is_an_error() {
         assert!(
-            tool_names("[read]\nfolder = \"/no/such/folder\"")
+            tool_names("[files]\nfolder = \"/no/such/folder\"\nread_only = true")
                 .await
                 .is_err()
         );

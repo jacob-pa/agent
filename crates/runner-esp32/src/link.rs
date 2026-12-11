@@ -14,6 +14,7 @@ use runner_esp32::config::MAX_AGENTS;
 use crate::platform::entropy::RadioEntropy;
 use crate::platform::timer::EmbassyTimer;
 
+pub const SOCKETS: usize = MAX_AGENTS;
 const TCP_BUFFER: usize = 2048;
 const CONNECT_SECONDS: u64 = 10;
 const CLOSE_SECONDS: u64 = 2;
