@@ -56,6 +56,7 @@ pub struct RecordedRequest {
 pub struct FakeAnthropic {
     url: String,
     api: Arc<Api>,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 struct Api {
@@ -75,12 +76,16 @@ impl FakeAnthropic {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
-        tokio::spawn(axum::serve(listener, router(api.clone())).into_future());
-        Ok(Self { url, api })
+        let server = tokio::spawn(axum::serve(listener, router(api.clone())).into_future());
+        Ok(Self { url, api, server })
     }
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    pub async fn stopped(&mut self) {
+        let _ = (&mut self.server).await;
     }
 
     pub fn requests(&self) -> Vec<RecordedRequest> {

@@ -1,3 +1,5 @@
+use e2e::browser::Browser;
+use e2e::chat_page::ChatPage;
 use e2e::demo::{Demo, Front};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -52,5 +54,19 @@ async fn the_terminal_demo_chats_without_serving_the_page() {
 
     let [_, _, web] = demo.ports();
     assert!(std::net::TcpStream::connect(("127.0.0.1", web)).is_err());
+    demo.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ending_the_session_on_the_page_stops_the_demo() {
+    let mut demo = Demo::start(Front::Web).await.unwrap();
+    let browser = Browser::launch().await.unwrap();
+    let mut page = ChatPage::open(browser, &demo.url()).await.unwrap();
+    page.idle_with_entries(0).await.unwrap();
+
+    page.click_confirmed("end").await.unwrap();
+
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(10), demo.first_to_stop());
+    assert_eq!(stopped.await.unwrap(), "runner");
     demo.stop().await.unwrap();
 }

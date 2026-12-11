@@ -17,6 +17,10 @@ use crate::system::{
 
 const MODEL: &str = "demo-keyword-model";
 const HELPER_DESCRIPTION: &str = "Another agent on the same keyword model, with the same tools.";
+const MODEL_NAME: &str = "keyword model";
+const HELPER_NAME: &str = "helper runner";
+const RUNNER_NAME: &str = "runner";
+const WEB_NAME: &str = "ui-linux web";
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,13 +40,18 @@ impl Front {
 }
 
 pub struct Demo {
-    _model: FakeAnthropic,
+    model: FakeAnthropic,
     ui_linux: PathBuf,
     config: PathBuf,
     ports: Ports,
     helper_port: u16,
-    services: Vec<Child>,
+    services: Vec<Service>,
     dir: TempDir,
+}
+
+struct Service {
+    name: &'static str,
+    process: Child,
 }
 
 impl Demo {
@@ -55,13 +64,13 @@ impl Demo {
         let ports = Ports::pick()?;
         let text = lead_config_text(dir.path(), model.url(), &ports, &helper_ports);
         let config = write_config(dir.path(), &text)?;
-        let runner = start_runner(&binaries.runner, &config, ports.runner, "runner").await?;
+        let runner = start_runner(&binaries.runner, &config, ports.runner, RUNNER_NAME).await?;
         let mut services = vec![helper, runner];
         if front == Front::Web {
             services.push(start_web(&binaries.ui_linux, &config, dir.path(), &ports).await?);
         }
         Ok(Self {
-            _model: model,
+            model,
             ui_linux: binaries.ui_linux,
             config,
             ports,
@@ -99,12 +108,29 @@ impl Demo {
         ask(&self.ui_linux, &self.config, message).await
     }
 
+    pub async fn first_to_stop(&mut self) -> &'static str {
+        tokio::select! {
+            () = self.model.stopped() => MODEL_NAME,
+            name = first_to_exit(&mut self.services) => name,
+        }
+    }
+
     pub async fn stop(mut self) -> anyhow::Result<()> {
         for service in self.services.iter_mut().rev() {
-            stop_gracefully(service).await?;
+            stop_gracefully(&mut service.process).await?;
         }
         Ok(self.dir.close()?)
     }
+}
+
+async fn first_to_exit(services: &mut [Service]) -> &'static str {
+    let exits = services.iter_mut().map(|service| {
+        Box::pin(async move {
+            let _ = service.process.wait().await;
+            service.name
+        })
+    });
+    futures_util::future::select_all(exits).await.0
 }
 
 async fn start_helper(
@@ -112,22 +138,22 @@ async fn start_helper(
     dir: &Path,
     model_url: &str,
     ports: &Ports,
-) -> anyhow::Result<Child> {
+) -> anyhow::Result<Service> {
     let helper_dir = dir.join(HELPER);
     std::fs::create_dir(&helper_dir)?;
     let config = write_config(&helper_dir, &config_text(&helper_dir, model_url, ports))?;
-    start_runner(runner, &config, ports.runner, "helper runner").await
+    start_runner(runner, &config, ports.runner, HELPER_NAME).await
 }
 
 async fn start_runner(
     binary: &Path,
     config: &Path,
     port: u16,
-    name: &str,
-) -> anyhow::Result<Child> {
-    let runner = spawn_in_own_group(runner_command(binary, config), name)?;
+    name: &'static str,
+) -> anyhow::Result<Service> {
+    let process = spawn_in_own_group(runner_command(binary, config), name)?;
     wait_for_port(port).await?;
-    Ok(runner)
+    Ok(Service { name, process })
 }
 
 async fn start_web(
@@ -135,11 +161,14 @@ async fn start_web(
     config: &Path,
     dir: &Path,
     ports: &Ports,
-) -> anyhow::Result<Child> {
+) -> anyhow::Result<Service> {
     build_web_page(&dir.join("dist")).await?;
-    let web = spawn_in_own_group(web_command(ui_linux, config), "ui-linux web")?;
+    let process = spawn_in_own_group(web_command(ui_linux, config), WEB_NAME)?;
     wait_for_port(ports.web).await?;
-    Ok(web)
+    Ok(Service {
+        name: WEB_NAME,
+        process,
+    })
 }
 
 // In a group of its own, a service misses the terminal's Ctrl-C and waits for the demo to stop it.
@@ -331,6 +360,21 @@ mod tests {
     fn an_unknown_front_end_is_an_error() {
         let error = Front::named(Some("gui")).unwrap_err();
         assert!(error.to_string().contains("`gui`"), "{error}");
+    }
+
+    fn service(name: &'static str, program: &str, args: &[&str]) -> Service {
+        let process = Command::new(program).args(args).spawn().unwrap();
+        Service { name, process }
+    }
+
+    #[tokio::test]
+    async fn the_first_service_to_exit_is_named() {
+        let mut services = [
+            service("sleeper", "sleep", &["60"]),
+            service("quitter", "true", &[]),
+        ];
+        assert_eq!(first_to_exit(&mut services).await, "quitter");
+        services[0].process.kill().await.unwrap();
     }
 
     #[tokio::test]
