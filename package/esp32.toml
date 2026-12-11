@@ -32,8 +32,8 @@ listen_port = 7801
 allowed_origins = ["http://127.0.0.1:7800"]
 
 # Each [tools.<name>] section present gives the agent that kit of tools; leave a section out and
-# the firmware does not build them. None takes settings. The network kits (discover, scan, sniff)
-# are left out here: list them only on networks you own or may test.
+# the firmware does not build them. Only agents takes settings. The network kits (discover, scan,
+# sniff) are left out here: list them only on networks you own or may test.
 
 # discover: discover_devices asks the local network over mDNS and SSDP which devices are on it.
 # [tools.discover]
@@ -51,3 +51,11 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # memory: named text notes kept in the `memory` flash partition, which survive restarts and
 # reflashing. Erase them with `espflash erase-parts memory`.
 [tools.memory]
+
+# agents: other runners this agent may ask for help with ask_agent, each under the name the agent
+# knows it by, as in package/agent.toml. At most 4, each at a ws:// URL (no wss://), which the chip
+# looks up over DNS unless it is an address. deadline_seconds is how long a reply may take.
+# [tools.agents.pi]
+# url = "ws://192.168.1.20:7800/ws"
+# description = "Runs on the Raspberry Pi and can read its files and service logs."
+# deadline_seconds = 600

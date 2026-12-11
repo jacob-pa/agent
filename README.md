@@ -43,7 +43,7 @@ To try it without an API key, run `script/demo.sh` (the web page) or `script/dem
 
 ## To do
 
-- Try the ESP32 network tools on a real board. So far they have only been unit tested and built.
+- Try the ESP32 network tools and `ask_agent` on a real board. So far they have only been unit tested and built.
 - `sniff_stations`: check that promiscuous mode works while the device stays connected to Wi-Fi, and that it doesn't drop the connection.
 - `discover_devices`: check that devices answer mDNS queries sent from an ordinary port rather than 5353 (legacy unicast). Replies too big for one packet are lost, because the network stack doesn't reassemble IP fragments.
 - `scan_wifi`: check how long the connection stalls while a scan runs.

@@ -34,6 +34,7 @@
 
 extern crate alloc;
 
+mod link;
 mod network;
 mod platform;
 mod secrets;
@@ -56,9 +57,11 @@ use runner::hub::Hub;
 use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::session::Session;
+use runner::tools::ask_agent::{agent_tools, peers};
 use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::{AnyTool, Toolbox};
+use runner_esp32::agents::Requests;
 use runner_esp32::config::{Config, ToolsConfig};
 use runner_esp32::memory::FlashMemory;
 use runner_esp32::tools::discover::DiscoverTool;
@@ -127,8 +130,11 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
         sensor: peripherals.TSENS,
         memory,
     };
-    let tools = device_tools(hub, &config.tools, devices)?;
-    build_agent(hub, stack, config, &secrets, tools).run().await;
+    let mut tools = device_tools(hub, &config.tools, devices)?;
+    tools.extend(peer_tools(spawner, hub, stack, &config.tools)?);
+    build_agent(hub, stack, config, &secrets, Toolbox::new(tools))
+        .run()
+        .await;
     Ok(())
 }
 
@@ -190,7 +196,7 @@ fn device_tools(
     hub: &'static Hub,
     kits: &ToolsConfig,
     devices: Devices,
-) -> anyhow::Result<Toolbox> {
+) -> anyhow::Result<Vec<Box<dyn AnyTool>>> {
     let mut tools = network_tools(kits, devices.stack, devices.sniffer);
     if kits.status.is_some() {
         let chip = EspChip::new(devices.sensor, devices.stack)?;
@@ -200,7 +206,7 @@ fn device_tools(
     if let Some(memory) = devices.memory {
         tools.extend(memory_tools(memory));
     }
-    Ok(Toolbox::new(tools))
+    Ok(tools)
 }
 
 fn network_tools(
@@ -219,6 +225,24 @@ fn network_tools(
         tools.push(Box::new(SniffTool::new(EspSniffer::new(sniffer))));
     }
     tools
+}
+
+// Each agent gets a task that talks to it when it is asked.
+fn peer_tools(
+    spawner: Spawner,
+    hub: &'static Hub,
+    stack: Stack<'static>,
+    kits: &ToolsConfig,
+) -> anyhow::Result<Vec<Box<dyn AnyTool>>> {
+    let Some(settings) = &kits.agents else {
+        return Ok(Vec::new());
+    };
+    let peers = peers(settings)?;
+    let requests = leak(Requests::new(&peers));
+    for peer in &peers {
+        spawner.spawn(link::serve_peer(hub, stack, requests, leak(peer.clone()))?);
+    }
+    Ok(agent_tools(hub, peers, Box::new(requests)))
 }
 
 async fn open_memory(

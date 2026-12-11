@@ -1,6 +1,7 @@
 pub mod chip;
 pub mod clock;
 pub mod credentials;
+pub mod entropy;
 pub mod http;
 pub mod memory;
 pub mod multicast;

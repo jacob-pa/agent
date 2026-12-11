@@ -3,6 +3,13 @@ extern crate alloc;
 #[path = "src/config/mod.rs"]
 mod config;
 
+#[path = "src/agents/url.rs"]
+mod peer_url;
+
+mod agents {
+    pub use super::peer_url::PeerUrl;
+}
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow};
