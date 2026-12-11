@@ -1,4 +1,4 @@
-use ui_protocol::{BlockKind, Entry, Incoming, Role};
+use ui_protocol::{BlockKind, Entry, Incoming, Pending, Role};
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
@@ -76,10 +76,10 @@ impl DomView {
         }
     }
 
-    fn try_show_queued(&self, queued: &[Incoming]) -> Result<(), JsValue> {
+    fn try_show_queued(&self, queued: &[Pending]) -> Result<(), JsValue> {
         self.queued.set_inner_html("");
-        for incoming in queued {
-            let message = self.element(QUEUED_CLASS, &queued_text(incoming))?;
+        for pending in queued {
+            let message = self.element(QUEUED_CLASS, &queued_text(pending))?;
             self.queued.append_child(&message)?;
         }
         Ok(())
@@ -134,7 +134,7 @@ impl View for DomView {
         report(self.try_add_note(kind, text));
     }
 
-    fn show_queued(&mut self, queued: &[Incoming]) {
+    fn show_queued(&mut self, queued: &[Pending]) {
         report(self.try_show_queued(queued));
     }
 
@@ -148,6 +148,7 @@ impl View for DomView {
 }
 
 const QUEUED_CLASS: &str = "entry user queued";
+const QUEUED_RESET: &str = "New session: the conversation clears once the agent finishes.";
 const REPLY_CLASS: &str = "entry user reply";
 const SENDER_CLASS: &str = "sender";
 
@@ -156,8 +157,13 @@ fn sender_label(from: &str) -> Option<String> {
 }
 
 // A queued reply is shown in full once the agent reads it, so while it waits only its sender is.
-fn queued_text(incoming: &Incoming) -> String {
-    sender_label(&incoming.from).unwrap_or_else(|| incoming.text.clone())
+fn queued_text(pending: &Pending) -> String {
+    match pending {
+        Pending::Message(Incoming { text, from }) => {
+            sender_label(from).unwrap_or_else(|| text.clone())
+        }
+        Pending::Reset => QUEUED_RESET.into(),
+    }
 }
 
 fn entry_class(role: Role) -> &'static str {
@@ -192,11 +198,16 @@ mod tests {
 
     #[test]
     fn a_queued_message_shows_its_text_and_a_queued_reply_its_sender() {
-        assert_eq!(queued_text(&Incoming::user("hi")), "hi");
+        assert_eq!(queued_text(&Pending::user("hi")), "hi");
         assert_eq!(
-            queued_text(&Incoming::from_peer("helper", "long")),
+            queued_text(&Pending::Message(Incoming::from_peer("helper", "long"))),
             "Reply from helper"
         );
+    }
+
+    #[test]
+    fn a_queued_reset_says_what_will_happen() {
+        assert_eq!(queued_text(&Pending::Reset), QUEUED_RESET);
     }
 
     #[test]

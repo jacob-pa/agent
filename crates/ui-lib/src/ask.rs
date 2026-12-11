@@ -146,7 +146,7 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
 
     use super::*;
-    use ui_protocol::{Block, BlockKind, Incoming, Role};
+    use ui_protocol::{Block, BlockKind, Incoming, Pending, Role};
 
     type Inbox = futures_util::stream::Iter<std::vec::IntoIter<anyhow::Result<ServerMsg>>>;
     type Outbox<'a> = SinkMapErr<&'a mut Vec<ClientMsg>, fn(Infallible) -> anyhow::Error>;
@@ -171,12 +171,12 @@ mod tests {
         ServerMsg::History {
             entries,
             busy,
-            queued: queued.into_iter().map(Incoming::user).collect(),
+            queued: queued.into_iter().map(Pending::user).collect(),
         }
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued(Incoming::user(text))
+        ServerMsg::Queued(Pending::user(text))
     }
 
     fn inserted(text: &str) -> ServerMsg {

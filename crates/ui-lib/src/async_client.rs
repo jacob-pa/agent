@@ -43,7 +43,20 @@ where
     }
 
     pub async fn submit(&mut self, text: &str) -> Result<Result<(), Refusal>, E> {
-        match self.client.submit(text) {
+        let request = self.client.submit(text);
+        self.send(request).await
+    }
+
+    pub async fn reset(&mut self) -> Result<Result<(), Refusal>, E> {
+        let request = self.client.reset();
+        self.send(request).await
+    }
+
+    async fn send(
+        &mut self,
+        request: Result<ClientMsg, Refusal>,
+    ) -> Result<Result<(), Refusal>, E> {
+        match request {
             Ok(message) => self.outbox.send(message).await.map(Ok),
             Err(refusal) => Ok(Err(refusal)),
         }
@@ -60,6 +73,11 @@ where
 
     pub async fn send_and_detach(mut self, text: &str) -> Result<(), E> {
         self.request(text).await?;
+        self.detach().await
+    }
+
+    // The runner finishes any turn under way, then stops.
+    pub async fn detach(&mut self) -> Result<(), E> {
         self.outbox.send(ClientMsg::Detach).await?;
         self.outbox.close().await
     }
@@ -108,7 +126,7 @@ mod tests {
     use futures_util::FutureExt;
 
     use super::*;
-    use ui_protocol::Incoming;
+    use ui_protocol::Pending;
     use ui_protocol::client::Phase;
 
     #[derive(Debug, PartialEq)]
@@ -230,11 +248,11 @@ mod tests {
 
     #[test]
     fn request_to_a_busy_agent_is_accepted_once_queued() {
-        let queued = ServerMsg::Queued(Incoming::user("hi"));
+        let queued = ServerMsg::Queued(Pending::user("hi"));
         let mut client = client(vec![history(true), queued]);
         assert_eq!(request(&mut client), Ok(()));
         assert_eq!(client.outbox.sent, [user_message("hi")]);
-        assert_eq!(client.state().queued(), [Incoming::user("hi")]);
+        assert_eq!(client.state().queued(), [Pending::user("hi")]);
     }
 
     #[test]
@@ -295,6 +313,31 @@ mod tests {
         client.next_message().now_or_never().unwrap().unwrap();
         let submitted = client.submit("hi").now_or_never().unwrap();
         assert_eq!(submitted, Err(TestError::Broken));
+    }
+
+    #[test]
+    fn reset_sends_when_ready() {
+        let mut client = client(vec![history(true)]);
+        client.next_message().now_or_never().unwrap().unwrap();
+        let reset = client.reset().now_or_never().unwrap();
+        assert_eq!(reset, Ok(Ok(())));
+        assert_eq!(client.outbox.sent, [ClientMsg::Reset]);
+    }
+
+    #[test]
+    fn reset_reports_a_refusal_without_sending() {
+        let mut client = client(vec![]);
+        let reset = client.reset().now_or_never().unwrap();
+        assert_eq!(reset, Ok(Err(Refusal::NotConnected)));
+        assert!(client.outbox.sent.is_empty());
+    }
+
+    #[test]
+    fn detach_sends_detach_and_closes() {
+        let mut client = client(vec![]);
+        assert_eq!(client.detach().now_or_never().unwrap(), Ok(()));
+        assert_eq!(client.outbox.sent, [ClientMsg::Detach]);
+        assert!(client.outbox.closed);
     }
 
     #[test]

@@ -125,7 +125,7 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
         Ok(Flow::Continue)
     }
 
-    // A reset that goes ahead is answered by the empty history it broadcasts.
+    // A reset that goes ahead is answered by the empty history it broadcasts, and one that waits by `Queued`.
     async fn reset(&mut self) -> anyhow::Result<Flow> {
         if let Err(error) = self.hub.reset().await {
             let message = format!("{error:#}");
@@ -152,7 +152,7 @@ impl<S: Sink<Vec<u8>, Error: Debug> + Unpin> Connection<'_, S> {
 mod tests {
     use std::convert::Infallible;
 
-    use ui_protocol::{ClientMsg, Incoming};
+    use ui_protocol::{ClientMsg, Pending};
 
     use super::*;
     use crate::hub::{EVENT_BACKLOG, test_hub};
@@ -226,7 +226,7 @@ mod tests {
         let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
         let sent = serve_with(hub, vec![user_message("one"), user_message("two")]).await;
-        assert_eq!(sent[2], ServerMsg::Queued(Incoming::user("two")));
+        assert_eq!(sent[2], ServerMsg::Queued(Pending::user("two")));
     }
 
     #[tokio::test]
@@ -263,14 +263,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reset_while_busy_is_refused_with_the_reason() {
+    async fn reset_while_busy_is_queued() {
         let (hub, store) = test_hub(vec![]);
         saving_ok(&store);
         let sent = serve_with(hub, vec![user_message("hi"), reset()]).await;
+        assert_eq!(sent[2], ServerMsg::Queued(Pending::Reset));
+    }
+
+    #[tokio::test]
+    async fn reset_once_detached_is_refused_with_the_reason() {
+        let (hub, _) = test_hub(vec![]);
+        hub.detach().await;
+        let sent = serve_with(hub, vec![reset()]).await;
         assert_eq!(
-            sent[2],
+            sent[1],
             ServerMsg::Refused {
-                message: "The agent is busy, so its conversation cannot be reset.".into()
+                message: "The runner is finishing its last turn and will then stop.".into()
             }
         );
     }

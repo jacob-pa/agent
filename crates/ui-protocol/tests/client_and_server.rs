@@ -1,8 +1,12 @@
 use std::collections::VecDeque;
 
 use ui_protocol::client::{Client, Phase};
-use ui_protocol::server::{Admission, Server};
-use ui_protocol::{Block, BlockKind, ClientMsg, Entry, Incoming, Role, ServerMsg, push_entry};
+use ui_protocol::server::{Admission, ResetAdmission, Server};
+use ui_protocol::{
+    Block, BlockKind, ClientMsg, Entry, Incoming, Pending, Role, ServerMsg, push_entry,
+};
+
+const RESET: &str = "<reset>";
 
 #[test]
 fn a_message_round_trips_into_the_same_transcript() {
@@ -78,7 +82,7 @@ fn a_message_sent_mid_turn_waits_in_the_queue_then_joins_the_turn() {
     world.check();
     assert_eq!(
         world.connections[alice].client.queued(),
-        [Incoming::user("also")]
+        [Pending::user("also")]
     );
     world.agent(Agent::TakeQueued);
     world.agent(Agent::Finish);
@@ -108,7 +112,7 @@ fn a_client_joining_while_messages_wait_sees_them_queued() {
     world.check();
     assert_eq!(
         world.connections[bob].client.queued(),
-        [Incoming::user("later")]
+        [Pending::user("later")]
     );
 }
 
@@ -136,6 +140,79 @@ fn messages_left_queued_when_a_turn_stops_start_the_next_turn() {
 }
 
 #[test]
+fn a_reset_while_idle_clears_every_view_at_once() {
+    let mut world = World::default();
+    let alice = world.connect();
+    world.deliver_all(alice);
+    world.submit(alice, "hi");
+    world.server_reads(alice);
+    world.agent(Agent::Finish);
+    world.deliver_all(alice);
+    world.reset(alice);
+    world.server_reads(alice);
+    world.deliver_all(alice);
+    world.check();
+    assert!(world.saved.is_empty());
+    assert!(world.connections[alice].view.is_empty());
+}
+
+#[test]
+fn a_reset_mid_turn_waits_then_messages_after_it_start_afresh() {
+    let mut world = World::default();
+    let alice = world.connect();
+    world.deliver_all(alice);
+    world.submit(alice, "hi");
+    world.server_reads(alice);
+    world.deliver_all(alice);
+    world.submit(alice, "before");
+    world.server_reads(alice);
+    world.deliver_all(alice);
+    world.reset(alice);
+    world.server_reads(alice);
+    world.deliver_all(alice);
+    world.submit(alice, "after");
+    world.server_reads(alice);
+    world.deliver_all(alice);
+    world.check();
+    assert_eq!(
+        world.connections[alice].client.queued(),
+        [
+            Pending::user("before"),
+            Pending::Reset,
+            Pending::user("after")
+        ]
+    );
+    world.agent(Agent::TakeQueued);
+    world.agent_resets();
+    world.agent(Agent::Finish);
+    world.agent_resets();
+    world.agent(Agent::TakeQueued);
+    world.deliver_all(alice);
+    world.check();
+    assert_eq!(world.entered, ["hi", "before", RESET, "after"]);
+    assert_eq!(world.connections[alice].view.len(), 1);
+}
+
+#[test]
+fn a_reset_sent_to_a_detached_runner_is_refused() {
+    let mut world = World::default();
+    let sender = world.connect();
+    world.deliver_all(sender);
+    world.detach(sender);
+    world.server_reads(sender);
+    let next = world.connect();
+    world.deliver_all(next);
+    world.reset(next);
+    world.server_reads(next);
+    world.deliver_all(next);
+    world.check();
+    assert!(matches!(
+        world.connections[next].received.last(),
+        Some(ServerMsg::Refused { .. })
+    ));
+}
+
+#[test]
 fn a_replaced_client_learns_it_and_stays_replaced() {
     let mut world = World::default();
     let alice = world.connect();
@@ -148,7 +225,7 @@ fn a_replaced_client_learns_it_and_stays_replaced() {
 
 #[test]
 fn random_interleavings_keep_clients_and_server_in_agreement() {
-    let (mut settled, mut settled_mid_turn) = (0, 0);
+    let (mut settled, mut settled_mid_turn, mut resets) = (0, 0, 0);
     for seed in 1..=1000 {
         let mut world = World::default();
         let mut rng = Rng(seed);
@@ -162,9 +239,11 @@ fn random_interleavings_keep_clients_and_server_in_agreement() {
                 settled_mid_turn += checked;
             }
         }
+        resets += world.resets;
     }
     assert!(settled > 9_000, "only {settled} settled checks");
     assert!(settled_mid_turn > 1_000, "only {settled_mid_turn} mid-turn");
+    assert!(resets > 150, "only {resets} resets");
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -172,11 +251,13 @@ enum Step {
     Connect,
     Reconnect(usize),
     Submit(usize),
+    Reset(usize),
     ServerReads(usize),
     Deliver(usize),
     Lag(usize),
     Detach(usize),
     Agent(Agent),
+    AgentResets,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -206,6 +287,7 @@ struct World {
     unsaved: Vec<Block>,
     deltas: usize,
     submissions: usize,
+    resets: usize,
     accepted: Vec<String>,
     entered: Vec<String>,
     connections: Vec<Connection>,
@@ -218,11 +300,13 @@ impl World {
             Step::Connect => drop(self.connect()),
             Step::Reconnect(index) => self.reconnect(index),
             Step::Submit(index) => self.submit_next(index),
+            Step::Reset(index) => self.reset(index),
             Step::ServerReads(index) => self.server_reads(index),
             Step::Deliver(index) => self.deliver(index),
             Step::Lag(index) => self.lag(index),
             Step::Detach(index) => self.detach(index),
             Step::Agent(agent) => self.agent(agent),
+            Step::AgentResets => self.agent_resets(),
         }
     }
 
@@ -232,10 +316,12 @@ impl World {
             return Step::Connect;
         }
         let index = rng.below(count);
-        match rng.below(21) {
+        match rng.below(23) {
             0 => Step::Connect,
             1 => Step::Reconnect(index),
             2 | 3 => Step::Submit(index),
+            21 => Step::Reset(index),
+            22 => Step::AgentResets,
             4..=6 => Step::ServerReads(index),
             7..=11 => Step::Deliver(index),
             12 => Step::Lag(index),
@@ -300,6 +386,13 @@ impl World {
         }
     }
 
+    fn reset(&mut self, index: usize) {
+        let connection = &mut self.connections[index];
+        if let Ok(message) = connection.client.reset() {
+            connection.to_server.push_back(message);
+        }
+    }
+
     fn detach(&mut self, index: usize) {
         self.connections[index]
             .to_server
@@ -320,8 +413,36 @@ impl World {
                 self.server.detach();
                 self.connections[index].closed_by_server = true;
             }
-            ClientMsg::Reset => unreachable!("no client in this world resets"),
+            ClientMsg::Reset => self.server_resets(index),
         }
+    }
+
+    fn server_resets(&mut self, index: usize) {
+        match self.server.check_reset() {
+            Ok(ResetAdmission::Now) => {
+                self.accepted.push(RESET.into());
+                self.clear();
+            }
+            Ok(ResetAdmission::Queue) => {
+                self.accepted.push(RESET.into());
+                let queued = self.server.queue_reset();
+                self.broadcast(queued);
+            }
+            Err(refusal) => {
+                let message = refusal.to_string();
+                self.connections[index]
+                    .to_client
+                    .push_back(ServerMsg::Refused { message });
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.resets += 1;
+        self.saved.clear();
+        self.entered.push(RESET.into());
+        let history = self.server.history(Vec::new());
+        self.broadcast(history);
     }
 
     fn server_takes(&mut self, index: usize, text: &str) {
@@ -349,7 +470,8 @@ impl World {
     // The agent acts during a turn, or starts one from messages a stopped turn left queued.
     // It only adds text to a block it started, and takes queued messages between model calls.
     fn agent(&mut self, agent: Agent) {
-        let starts_from_queue = matches!(agent, Agent::TakeQueued) && self.server.has_queued();
+        let starts_from_queue =
+            matches!(agent, Agent::TakeQueued) && self.server.has_message_next();
         if !self.server.is_busy() && !starts_from_queue {
             return;
         }
@@ -397,6 +519,13 @@ impl World {
         while let Some((incoming, inserted)) = self.server.take_queued() {
             self.enter(&incoming.text);
             self.broadcast(inserted);
+        }
+    }
+
+    // Between turns, the agent applies a reset that reached the front of the queue.
+    fn agent_resets(&mut self) {
+        if self.server.take_reset() {
+            self.clear();
         }
     }
 

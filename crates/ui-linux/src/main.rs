@@ -6,7 +6,9 @@
 //! the page's origin in `[clients].allowed_origins`. Add `?runner=ws://<host>:<port>/ws` to the
 //! page's address to point it at another runner.
 //!
-//! In `chat`, a line typed while the agent works is queued and read before its next model call.
+//! In a terminal, `chat` is full screen: Enter sends a line, Ctrl+R starts a new session, Ctrl+D
+//! ends the session (the runner finishes and stops) and Ctrl+C only disconnects. A line sent
+//! while the agent works is queued and read before its next model call.
 //! Piped input instead waits for each turn to finish and exits when the input ends, which suits
 //! scripts: `printf 'hello\n' | ui-linux chat`. `ask` prints only the reply's text to stdout, and
 //! notices and errors to stderr. `send` detaches once the runner has accepted the message: the
@@ -19,6 +21,7 @@ mod config;
 mod fake_runner;
 #[cfg(test)]
 mod log_capture;
+mod tui;
 mod web;
 mod websocket;
 

@@ -6,7 +6,7 @@ use core::fmt::{Display, Formatter};
 
 use crate::client::Client;
 use crate::reply::ReplyText;
-use crate::{ClientMsg, Entry, Incoming, Role, ServerMsg};
+use crate::{ClientMsg, Entry, Incoming, Pending, Role, ServerMsg};
 
 #[derive(Debug, Default)]
 pub struct Delegations {
@@ -176,7 +176,8 @@ impl Delegation {
     fn awaiting_entry(&mut self, message: &ServerMsg) -> Progress {
         match message {
             ServerMsg::Refused { message } => return failed(message),
-            ServerMsg::TurnStarted { text } | ServerMsg::Queued(Incoming { text, .. })
+            ServerMsg::TurnStarted { text }
+            | ServerMsg::Queued(Pending::Message(Incoming { text, .. }))
                 if *text == self.request =>
             {
                 self.stage = Stage::Accepted
@@ -197,11 +198,15 @@ impl Delegation {
     }
 
     // A client that falls behind misses the broadcast that took the request, and gets the history instead.
-    fn was_taken(&self, entries: &[Entry], queued: &[Incoming]) -> bool {
+    fn was_taken(&self, entries: &[Entry], queued: &[Pending]) -> bool {
         let is_request = |entry: &Entry| {
             entry.role == Role::User && entry.blocks.iter().any(|block| block.text == self.request)
         };
-        let is_queued = |incoming: &Incoming| incoming.text == self.request;
+        let is_queued = |pending: &Pending| {
+            pending
+                .message()
+                .is_some_and(|incoming| incoming.text == self.request)
+        };
         queued.iter().any(is_queued) || entries.iter().any(is_request)
     }
 
@@ -262,7 +267,7 @@ mod tests {
         ServerMsg::History {
             entries,
             busy,
-            queued: queued.into_iter().map(Incoming::user).collect(),
+            queued: queued.into_iter().map(Pending::user).collect(),
         }
     }
 
@@ -293,7 +298,7 @@ mod tests {
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued(Incoming::user(text))
+        ServerMsg::Queued(Pending::user(text))
     }
 
     fn text_block() -> ServerMsg {
@@ -453,6 +458,30 @@ mod tests {
         assert_eq!(
             delegations.receive(PEER, &old_history()),
             sends(ClientMsg::Reset)
+        );
+    }
+
+    #[test]
+    fn a_busy_peer_is_asked_once_its_queued_reset_clears_it() {
+        let mut delegations = asked();
+        let busy = history(vec![entry(Role::User, "earlier")], true, vec![]);
+        let steps = receive_all(
+            &mut delegations,
+            &[
+                busy,
+                ServerMsg::Queued(Pending::Reset),
+                ServerMsg::TurnDone,
+                reset_history(),
+            ],
+        );
+        assert_eq!(
+            steps,
+            [
+                sends(ClientMsg::Reset),
+                Step::default(),
+                Step::default(),
+                sends(request()),
+            ]
         );
     }
 

@@ -14,16 +14,21 @@ use std::rc::Rc;
 
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{BinaryType, Document, HtmlTextAreaElement, KeyboardEvent, MessageEvent, WebSocket};
+use web_sys::{
+    BinaryType, Document, Element, HtmlTextAreaElement, KeyboardEvent, MessageEvent, WebSocket,
+};
 
 use browser::dom::DomView;
 use page::Chat;
 
 const RECONNECT_DELAY_MS: i32 = 1000;
+const END_BUTTON: usize = 0;
+const RESET_BUTTON: usize = 1;
 
 struct Page {
     chat: Chat<DomView, WebSocket>,
     input: HtmlTextAreaElement,
+    buttons: [Element; 2],
     runner_url: String,
 }
 
@@ -41,6 +46,10 @@ fn start() -> Result<(), JsValue> {
         .ok_or_else(|| JsValue::from("the page has no document"))?;
     let page = Rc::new(RefCell::new(build_page(&document)?));
     install_key_handler(&page)?;
+    install_button(&page, END_BUTTON, page::CONFIRM_END, end_session)?;
+    install_button(&page, RESET_BUTTON, page::CONFIRM_RESET, |page| {
+        page.chat.reset()
+    })?;
     wasm_bindgen_futures::spawn_local(find_runner_and_connect(page.clone()));
     page.borrow().input.focus()
 }
@@ -89,8 +98,47 @@ fn build_page(document: &Document) -> Result<Page, JsValue> {
     Ok(Page {
         chat: Chat::new(view),
         input,
+        buttons: [by_id("end")?, by_id("reset")?],
         runner_url: String::new(),
     })
+}
+
+fn install_button(
+    page: &SharedPage,
+    button: usize,
+    question: &'static str,
+    action: fn(&mut Page),
+) -> Result<(), JsValue> {
+    let handler_page = page.clone();
+    let on_click = Closure::<dyn FnMut()>::new(move || {
+        if confirmed(question) {
+            action(&mut handler_page.borrow_mut());
+        }
+    });
+    let element = &page.borrow().buttons[button];
+    element.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())?;
+    on_click.forget();
+    Ok(())
+}
+
+fn confirmed(question: &str) -> bool {
+    window()
+        .and_then(|window| window.confirm_with_message(question))
+        .unwrap_or(false)
+}
+
+// Browsers let a script close only a tab a script opened, so otherwise the page stays, saying the session ended.
+fn end_session(page: &mut Page) {
+    if !page.chat.end_session() {
+        return;
+    }
+    page.input.set_disabled(true);
+    for button in &page.buttons {
+        let _ = button.set_attribute("disabled", "");
+    }
+    if let Ok(window) = window() {
+        let _ = window.close();
+    }
 }
 
 fn install_key_handler(page: &SharedPage) -> Result<(), JsValue> {

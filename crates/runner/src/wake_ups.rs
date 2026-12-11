@@ -89,7 +89,7 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    use ui_protocol::{Incoming, ServerMsg};
+    use ui_protocol::{Incoming, Pending, ServerMsg};
 
     use super::*;
     use crate::hub::{drain, test_hub};
@@ -103,7 +103,10 @@ mod tests {
     }
 
     fn queued(wake_up: &WakeUp) -> ServerMsg {
-        ServerMsg::Queued(Incoming::from_peer(SENDER, message(wake_up)))
+        ServerMsg::Queued(Pending::Message(Incoming::from_peer(
+            SENDER,
+            message(wake_up),
+        )))
     }
 
     #[test]

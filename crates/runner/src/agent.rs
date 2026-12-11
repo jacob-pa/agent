@@ -57,8 +57,12 @@ impl Agent {
     }
 
     async fn serve_turns(&self) {
-        while self.next_work().await == Work::Turn {
-            self.serve_turn().await;
+        loop {
+            match self.next_work().await {
+                Work::Turn => self.serve_turn().await,
+                Work::Reset => self.reset().await,
+                Work::Stop => return,
+            }
         }
     }
 
@@ -83,6 +87,13 @@ impl Agent {
         self.hub.lock().await.finish_turn();
     }
 
+    async fn reset(&self) {
+        let reset = self.hub.lock().await.apply_queued_reset().await;
+        if let Err(error) = reset {
+            self.fail(error).await;
+        }
+    }
+
     async fn run_turn(&self) {
         if let Err(error) = self.run_steps().await {
             self.fail(error).await;
@@ -93,7 +104,7 @@ impl Agent {
     async fn run_steps(&self) -> anyhow::Result<()> {
         for _ in 0..self.max_steps {
             self.hub.lock().await.insert_queued().await?;
-            if self.step().await?.is_break() && !self.hub.lock().await.has_queued() {
+            if self.step().await?.is_break() && !self.hub.lock().await.has_message_next() {
                 return Ok(());
             }
         }
@@ -214,7 +225,7 @@ fn without_tool_calls(content: Vec<Content>) -> Vec<Content> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use ui_protocol::{BlockKind, Incoming, ServerMsg};
+    use ui_protocol::{BlockKind, Incoming, Pending, ServerMsg};
 
     use super::*;
     use crate::broadcast::Receiver;
@@ -731,7 +742,7 @@ mod tests {
             drain(&mut harness.events),
             [
                 ServerMsg::TurnStarted { text: "go".into() },
-                ServerMsg::Queued(Incoming::user("also")),
+                ServerMsg::Queued(Pending::user("also")),
                 ServerMsg::Inserted(Incoming::user("also")),
                 ServerMsg::TurnDone
             ]
@@ -769,6 +780,57 @@ mod tests {
         let (seen, _) = harness.model.stream.arguments.take().remove(0);
         let text = crate::wake_ups::message(&wake_up);
         assert_eq!(seen.last(), Some(&Message::from_peer("timer", text)));
+    }
+
+    #[tokio::test]
+    async fn a_reset_queued_mid_turn_clears_the_conversation_before_the_next_message() {
+        let harness = harness().await;
+        harness.store.clear.returns.set([Ok(())]);
+        harness
+            .model
+            .stream
+            .returns
+            .set_fn(|_| reply(StopReason::EndTurn, vec![]));
+        let hub = harness.agent.hub;
+        hub.submit("go").await.unwrap();
+        hub.reset().await.unwrap();
+        hub.submit("after").await.unwrap();
+        hub.detach().await;
+        harness.agent.run().await;
+        let seen: Vec<Vec<Message>> = harness
+            .model
+            .stream
+            .arguments
+            .take()
+            .into_iter()
+            .map(|(messages, _)| messages)
+            .collect();
+        let first = vec![Message::user_text("hi"), Message::user_text("go")];
+        assert_eq!(seen, [first, vec![Message::user_text("after")]]);
+    }
+
+    #[tokio::test]
+    async fn a_queued_reset_that_fails_is_reported() {
+        let mut harness = harness().await;
+        harness
+            .store
+            .clear
+            .returns
+            .set([Err(anyhow::anyhow!("read-only"))]);
+        harness
+            .model
+            .stream
+            .returns
+            .set_fn(|_| reply(StopReason::EndTurn, vec![]));
+        let hub = harness.agent.hub;
+        hub.submit("go").await.unwrap();
+        hub.reset().await.unwrap();
+        hub.detach().await;
+        harness.agent.run().await;
+        let error = ServerMsg::Error {
+            message: "clearing session: read-only".into(),
+        };
+        assert!(drain(&mut harness.events).contains(&error));
     }
 
     fn power_saving(harness: Harness) -> (Agent, PowerSavingSpy) {

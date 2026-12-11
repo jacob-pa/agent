@@ -1,7 +1,7 @@
 use ui_protocol::client::Phase;
-use ui_protocol::{Block, DecodeError, Entry, Incoming, Role, ServerMsg};
+use ui_protocol::{Block, DecodeError, Entry, Incoming, Pending, Role, ServerMsg};
 
-use crate::page_client::{PageClient, Socket};
+use crate::page_client::{PageClient, Sent, Socket};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NoteKind {
@@ -27,7 +27,7 @@ pub trait View {
     fn end_current_entry(&mut self);
     fn resume_last_entry(&mut self);
     fn add_note(&mut self, kind: NoteKind, text: &str);
-    fn show_queued(&mut self, queued: &[Incoming]);
+    fn show_queued(&mut self, queued: &[Pending]);
     fn set_status(&mut self, text: &str);
     fn scroll_to_bottom(&mut self);
 }
@@ -37,10 +37,16 @@ pub const WORKING_WITH_QUEUE: &str =
     "Working… Queued messages will be read when the agent is ready.";
 pub const RECONNECTING: &str = "Disconnected, reconnecting…";
 pub const REPLACED: &str = "This session was opened in another window. Reload to continue here.";
+pub const ENDED: &str =
+    "Session ended. The runner stops once it has finished; you can close this tab.";
+pub const CONFIRM_END: &str =
+    "End this session? The runner finishes what it is doing and then stops.";
+pub const CONFIRM_RESET: &str = "Start a new session? The conversation so far will be cleared.";
 
 pub struct Chat<V, S> {
     view: V,
     client: PageClient<S>,
+    ended: bool,
 }
 
 impl<V: View, S: Socket> Chat<V, S> {
@@ -48,6 +54,7 @@ impl<V: View, S: Socket> Chat<V, S> {
         Self {
             view,
             client: PageClient::default(),
+            ended: false,
         }
     }
 
@@ -62,7 +69,7 @@ impl<V: View, S: Socket> Chat<V, S> {
     // Reconnecting after being replaced would take the session back, and the two windows would trade it forever.
     pub fn closed(&mut self, connection: u32) -> bool {
         let replaced = self.client.state().phase() == Phase::Replaced;
-        if replaced || !self.client.is_current(connection) {
+        if self.ended || replaced || !self.client.is_current(connection) {
             return false;
         }
         self.client.disconnected();
@@ -79,6 +86,30 @@ impl<V: View, S: Socket> Chat<V, S> {
                 false
             }
         }
+    }
+
+    // The display clears when the runner sends the empty history that answers the reset.
+    pub fn reset(&mut self) {
+        self.request("Resetting the session", PageClient::reset);
+    }
+
+    pub fn end_session(&mut self) -> bool {
+        self.ended = self.request("Ending the session", PageClient::end);
+        if self.ended {
+            self.view.set_status(ENDED);
+        }
+        self.ended
+    }
+
+    fn request(&mut self, action: &str, send: impl FnOnce(&mut PageClient<S>) -> Sent) -> bool {
+        let failure = match send(&mut self.client) {
+            Ok(Ok(())) => return true,
+            Ok(Err(refusal)) => refusal.to_string(),
+            Err(error) => error,
+        };
+        let note = format!("{action} failed: {failure}");
+        self.view.add_note(NoteKind::Error, &note);
+        false
     }
 
     pub fn failed(&mut self, error: &str) {
@@ -185,6 +216,7 @@ mod tests {
         let socket = SocketSpy::default();
         socket.is_open.returns.set_fn(move |_| open);
         socket.send.returns.set_fn(|_| Ok(()));
+        socket.close.returns.set_fn(|_| ());
         socket
     }
 
@@ -273,10 +305,10 @@ mod tests {
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued(Incoming::user(text))
+        ServerMsg::Queued(Pending::user(text))
     }
 
-    fn queues(view: &ViewSpy) -> Vec<Vec<Incoming>> {
+    fn queues(view: &ViewSpy) -> Vec<Vec<Pending>> {
         view.show_queued.arguments.take()
     }
 
@@ -285,7 +317,7 @@ mod tests {
         let (mut chat, view) = synced_chat();
         chat.handle(ServerMsg::TurnStarted { text: "a".into() });
         chat.handle(queued("b"));
-        assert_eq!(queues(&view).last().unwrap(), &[Incoming::user("b")]);
+        assert_eq!(queues(&view).last().unwrap(), &[Pending::user("b")]);
         assert_eq!(
             view.set_status.arguments.take().last().unwrap(),
             WORKING_WITH_QUEUE
@@ -310,7 +342,7 @@ mod tests {
         });
         chat.handle(queued("b"));
         chat.handle(ServerMsg::Inserted(Incoming::user("b")));
-        assert_eq!(queues(&view).last().unwrap(), &[] as &[Incoming]);
+        assert_eq!(queues(&view).last().unwrap(), &[] as &[Pending]);
         assert_eq!(
             view.render_entry.arguments.take().last().unwrap(),
             &entry(Role::User, "b")
@@ -325,9 +357,9 @@ mod tests {
         chat.handle(ServerMsg::History {
             entries: vec![],
             busy: true,
-            queued: vec![Incoming::user("q")],
+            queued: vec![Pending::user("q")],
         });
-        assert_eq!(queues(&view), [[Incoming::user("q")]]);
+        assert_eq!(queues(&view), [[Pending::user("q")]]);
         assert_eq!(view.set_status.arguments, [WORKING_WITH_QUEUE]);
     }
 
@@ -337,7 +369,7 @@ mod tests {
         chat.handle(ServerMsg::History {
             entries: vec![],
             busy: false,
-            queued: vec![Incoming::user("q")],
+            queued: vec![Pending::user("q")],
         });
         assert_eq!(view.set_status.arguments, [""]);
     }
@@ -522,6 +554,78 @@ mod tests {
                 "Sending the message failed: closing".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn reset_sends_a_reset_and_the_empty_history_clears_the_log() {
+        let socket = socket(true);
+        let mut chat = synced_on(&socket);
+        let view = chat.view.clone();
+        chat.reset();
+        assert_eq!(socket.send.arguments, [ClientMsg::Reset.encode()]);
+        let _ = view.clear.arguments.take();
+        chat.handle(history(vec![], false));
+        assert_eq!(view.clear.arguments.len(), 1);
+        assert!(view.render_entry.arguments.is_empty());
+    }
+
+    #[test]
+    fn a_reset_while_busy_is_shown_queued() {
+        let (mut chat, view) = synced_chat();
+        chat.handle(ServerMsg::TurnStarted { text: "a".into() });
+        chat.reset();
+        chat.handle(ServerMsg::Queued(Pending::Reset));
+        assert_eq!(queues(&view).last().unwrap(), &[Pending::Reset]);
+    }
+
+    #[test]
+    fn a_reset_that_cannot_be_sent_is_noted() {
+        let (mut chat, view) = chat();
+        chat.reset();
+        assert_eq!(
+            view.add_note.arguments,
+            [(
+                NoteKind::Error,
+                "Resetting the session failed: not connected to the runner yet".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn ending_the_session_detaches_and_says_so() {
+        let socket = socket(true);
+        let mut chat = synced_on(&socket);
+        let view = chat.view.clone();
+        assert!(chat.end_session());
+        assert_eq!(socket.send.arguments, [ClientMsg::Detach.encode()]);
+        assert_eq!(socket.close.arguments.len(), 1);
+        assert_eq!(view.set_status.arguments.take().last().unwrap(), ENDED);
+    }
+
+    #[test]
+    fn an_ended_session_does_not_reconnect() {
+        let mut chat = Chat::new(spy());
+        let connection = chat.connect(socket(true));
+        chat.end_session();
+        assert!(!chat.closed(connection));
+    }
+
+    #[test]
+    fn ending_that_fails_to_send_is_noted_and_still_reconnects() {
+        let socket = socket(true);
+        socket.send.returns.set_fn(|_| Err("closing".into()));
+        let mut chat = Chat::new(spy());
+        let view = chat.view.clone();
+        let connection = chat.connect(socket);
+        assert!(!chat.end_session());
+        assert_eq!(
+            view.add_note.arguments,
+            [(
+                NoteKind::Error,
+                "Ending the session failed: closing".to_owned()
+            )]
+        );
+        assert!(chat.closed(connection));
     }
 
     #[test]

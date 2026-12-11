@@ -56,16 +56,38 @@ impl ChatPage {
         self.browser.type_text(&format!("{text}\n")).await
     }
 
-    pub async fn idle_with_entries(&mut self, count: usize) -> anyhow::Result<RenderedChat> {
-        tokio::time::timeout(RENDER_TIMEOUT, self.poll_until_idle_with(count))
-            .await
-            .with_context(|| format!("the page never showed {count} entries while idle"))?
+    // The page asks before acting on either session button, so the question is answered yes first.
+    pub async fn click_confirmed(&mut self, button: &str) -> anyhow::Result<()> {
+        let script =
+            format!(r#"window.confirm = () => true; document.getElementById("{button}").click()"#);
+        self.browser.evaluate(&script).await.map(drop)
     }
 
-    async fn poll_until_idle_with(&mut self, count: usize) -> anyhow::Result<RenderedChat> {
+    pub async fn idle_with_entries(&mut self, count: usize) -> anyhow::Result<RenderedChat> {
+        tokio::time::timeout(
+            RENDER_TIMEOUT,
+            self.poll_until(|chat| chat.is_idle_with(count)),
+        )
+        .await
+        .with_context(|| format!("the page never showed {count} entries while idle"))?
+    }
+
+    pub async fn with_status(&mut self, status: &str) -> anyhow::Result<RenderedChat> {
+        tokio::time::timeout(
+            RENDER_TIMEOUT,
+            self.poll_until(|chat| chat.status == status),
+        )
+        .await
+        .with_context(|| format!("the page never showed the status {status:?}"))?
+    }
+
+    async fn poll_until(
+        &mut self,
+        done: impl Fn(&RenderedChat) -> bool,
+    ) -> anyhow::Result<RenderedChat> {
         loop {
             let chat = self.rendered().await?;
-            if chat.is_idle_with(count) {
+            if done(&chat) {
                 return Ok(chat);
             }
             tokio::time::sleep(POLL_INTERVAL).await;

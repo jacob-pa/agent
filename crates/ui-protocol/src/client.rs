@@ -1,13 +1,13 @@
 use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
 
-use crate::{ClientMsg, Incoming, ServerMsg};
+use crate::{ClientMsg, Pending, ServerMsg};
 
 #[derive(Debug, Default)]
 pub struct Client {
     phase: Phase,
     waiting: bool,
-    queued: Vec<Incoming>,
+    queued: Vec<Pending>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl Client {
         self.waiting || self.phase == Phase::Running
     }
 
-    pub fn queued(&self) -> &[Incoming] {
+    pub fn queued(&self) -> &[Pending] {
         &self.queued
     }
 
@@ -49,16 +49,25 @@ impl Client {
         if text.is_empty() {
             return Err(Refusal::Blank);
         }
+        self.request(ClientMsg::UserMessage { text: text.into() })
+    }
+
+    // The runner answers with the empty history if it resets at once, or with `Queued` if it is busy.
+    pub fn reset(&mut self) -> Result<ClientMsg, Refusal> {
+        self.request(ClientMsg::Reset)
+    }
+
+    fn request(&mut self, message: ClientMsg) -> Result<ClientMsg, Refusal> {
         self.check_ready()?;
         self.waiting = true;
-        Ok(ClientMsg::UserMessage { text: text.into() })
+        Ok(message)
     }
 
     pub fn receive(&mut self, message: &ServerMsg) {
         match message {
             ServerMsg::History { busy, queued, .. } => self.synced(*busy, queued),
             ServerMsg::TurnStarted { .. } => self.turn_started(),
-            ServerMsg::Queued(incoming) => self.queue(incoming),
+            ServerMsg::Queued(pending) => self.queue(pending),
             ServerMsg::Inserted(_) => self.inserted(),
             ServerMsg::Refused { .. } => self.waiting = false,
             ServerMsg::TurnDone => self.enter(Phase::Idle),
@@ -85,7 +94,7 @@ impl Client {
     }
 
     // A resent history holds any request of ours the runner took, so nothing is left waiting.
-    fn synced(&mut self, busy: bool, queued: &[Incoming]) {
+    fn synced(&mut self, busy: bool, queued: &[Pending]) {
         self.enter(if busy { Phase::Running } else { Phase::Idle });
         self.waiting = false;
         self.queued = queued.to_vec();
@@ -96,8 +105,8 @@ impl Client {
         self.waiting = false;
     }
 
-    fn queue(&mut self, incoming: &Incoming) {
-        self.queued.push(incoming.clone());
+    fn queue(&mut self, pending: &Pending) {
+        self.queued.push(pending.clone());
         self.waiting = false;
     }
 
@@ -138,12 +147,16 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::BlockKind;
+    use crate::{BlockKind, Incoming};
 
-    fn texts(queued: &[Incoming]) -> Vec<&str> {
+    fn texts(queued: &[Pending]) -> Vec<&str> {
         queued
             .iter()
-            .map(|incoming| incoming.text.as_str())
+            .map(|pending| {
+                pending
+                    .message()
+                    .map_or("<reset>", |incoming| &incoming.text)
+            })
             .collect()
     }
 
@@ -151,12 +164,12 @@ mod tests {
         ServerMsg::History {
             entries: vec![],
             busy,
-            queued: queued.iter().copied().map(Incoming::user).collect(),
+            queued: queued.iter().copied().map(Pending::user).collect(),
         }
     }
 
     fn queued(text: &str) -> ServerMsg {
-        ServerMsg::Queued(Incoming::user(text))
+        ServerMsg::Queued(Pending::user(text))
     }
 
     fn inserted(text: &str) -> ServerMsg {
@@ -231,6 +244,39 @@ mod tests {
     fn one_request_waits_for_its_answer_before_the_next() {
         assert_eq!(waiting(idle()).submit("again"), Err(Refusal::Waiting));
         assert_eq!(waiting(running()).submit("again"), Err(Refusal::Waiting));
+    }
+
+    #[test]
+    fn a_reset_is_a_request_that_waits_for_its_answer() {
+        let mut client = running();
+        assert_eq!(client.reset(), Ok(ClientMsg::Reset));
+        assert!(client.is_waiting());
+        assert_eq!(client.reset(), Err(Refusal::Waiting));
+        assert_eq!(client.submit("more"), Err(Refusal::Waiting));
+    }
+
+    #[test]
+    fn a_reset_is_refused_before_connecting_and_once_replaced() {
+        assert_eq!(Client::default().reset(), Err(Refusal::NotConnected));
+        assert_eq!(replaced().reset(), Err(Refusal::Replaced));
+    }
+
+    #[test]
+    fn a_queued_reset_answers_the_request_and_joins_the_queue() {
+        let mut client = running();
+        client.reset().unwrap();
+        let client = after(client, &[ServerMsg::Queued(Pending::Reset)]);
+        assert!(!client.is_waiting());
+        assert_eq!(texts(client.queued()), ["<reset>"]);
+    }
+
+    #[test]
+    fn the_empty_history_after_a_reset_answers_it() {
+        let mut client = idle();
+        client.reset().unwrap();
+        let client = after(client, &[history(false, &[])]);
+        assert!(!client.is_waiting());
+        assert!(client.queued().is_empty());
     }
 
     #[test]

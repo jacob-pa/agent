@@ -1,11 +1,14 @@
 use ui_protocol::client::{Client, Refusal};
-use ui_protocol::{DecodeError, ServerMsg};
+use ui_protocol::{ClientMsg, DecodeError, ServerMsg};
 
 #[cfg_attr(test, autospy::autospy)]
 pub trait Socket {
     fn is_open(&self) -> bool;
     fn send(&self, bytes: &[u8]) -> Result<(), String>;
+    fn close(&self);
 }
+
+pub type Sent = Result<Result<(), Refusal>, String>;
 
 pub struct PageClient<S> {
     client: Client,
@@ -38,11 +41,28 @@ impl<S: Socket> PageClient<S> {
         connection == self.connection
     }
 
-    pub fn submit(&mut self, text: &str) -> Result<Result<(), Refusal>, String> {
+    pub fn submit(&mut self, text: &str) -> Sent {
+        self.send(|client| client.submit(text))
+    }
+
+    pub fn reset(&mut self) -> Sent {
+        self.send(Client::reset)
+    }
+
+    // The runner finishes any turn under way and then stops, so nothing is left to reconnect to.
+    pub fn end(&mut self) -> Sent {
+        let sent = self.send(|_| Ok(ClientMsg::Detach));
+        if let (Ok(Ok(())), Some(socket)) = (&sent, &self.socket) {
+            socket.close();
+        }
+        sent
+    }
+
+    fn send(&mut self, request: impl FnOnce(&mut Client) -> Result<ClientMsg, Refusal>) -> Sent {
         let Some(socket) = self.socket.as_ref().filter(|socket| socket.is_open()) else {
             return Ok(Err(Refusal::NotConnected));
         };
-        match self.client.submit(text) {
+        match request(&mut self.client) {
             Ok(message) => socket.send(&message.encode()).map(Ok),
             Err(refusal) => Ok(Err(refusal)),
         }
@@ -70,6 +90,7 @@ mod tests {
         let socket = SocketSpy::default();
         socket.is_open.returns.set_fn(move |_| open);
         socket.send.returns.set_fn(|_| Ok(()));
+        socket.close.returns.set_fn(|_| ());
         socket
     }
 
@@ -127,6 +148,50 @@ mod tests {
         socket.send.returns.set_fn(|_| Err("closing".into()));
         let mut client = connected(&socket);
         assert_eq!(client.submit("hi"), Err("closing".into()));
+    }
+
+    #[test]
+    fn reset_sends_a_reset_and_waits_for_the_answer() {
+        let socket = socket(true);
+        let mut client = connected(&socket);
+        assert_eq!(client.reset(), Ok(Ok(())));
+        assert_eq!(socket.send.arguments, [ClientMsg::Reset.encode()]);
+        assert!(client.state().is_waiting());
+    }
+
+    #[test]
+    fn reset_without_an_open_socket_is_refused() {
+        let socket = socket(false);
+        let mut client = connected(&socket);
+        assert_eq!(client.reset(), Ok(Err(Refusal::NotConnected)));
+        assert!(socket.send.arguments.is_empty());
+    }
+
+    #[test]
+    fn ending_sends_detach_then_closes_the_socket() {
+        let socket = socket(true);
+        let mut client = connected(&socket);
+        assert_eq!(client.end(), Ok(Ok(())));
+        assert_eq!(socket.send.arguments, [ClientMsg::Detach.encode()]);
+        assert_eq!(socket.close.arguments.len(), 1);
+    }
+
+    #[test]
+    fn ending_without_an_open_socket_sends_and_closes_nothing() {
+        let socket = socket(false);
+        let mut client = connected(&socket);
+        assert_eq!(client.end(), Ok(Err(Refusal::NotConnected)));
+        assert!(socket.send.arguments.is_empty());
+        assert!(socket.close.arguments.is_empty());
+    }
+
+    #[test]
+    fn ending_that_fails_to_send_leaves_the_socket_open() {
+        let socket = socket(true);
+        socket.send.returns.set_fn(|_| Err("closing".into()));
+        let mut client = connected(&socket);
+        assert_eq!(client.end(), Err("closing".into()));
+        assert!(socket.close.arguments.is_empty());
     }
 
     #[test]

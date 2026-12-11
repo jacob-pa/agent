@@ -12,6 +12,9 @@ struct Turn {
     answer: &'static str,
 }
 
+const PAGE_ENDED: &str =
+    "Session ended. The runner stops once it has finished; you can close this tab.";
+
 const TURNS: [Turn; 3] = [
     Turn {
         question: "What is 2 + 2?",
@@ -77,6 +80,32 @@ async fn a_sent_message_is_answered_and_then_the_runner_stops() {
     let session = system.saved_session().unwrap();
     assert!(session.contains(turn.question));
     assert!(session.contains(turn.answer));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_buttons_start_a_new_session_and_end_it() {
+    let mut system = System::start(Model::Stub(scripted_replies(&TURNS[..2])))
+        .await
+        .unwrap();
+    let browser = Browser::launch().await.unwrap();
+    let mut page = ChatPage::open(browser, &system.web_url()).await.unwrap();
+    page.idle_with_entries(0).await.unwrap();
+    page.type_message(TURNS[0].question).await.unwrap();
+    page.idle_with_entries(2).await.unwrap();
+
+    page.click_confirmed("reset").await.unwrap();
+    page.idle_with_entries(0).await.unwrap();
+    page.type_message(TURNS[1].question).await.unwrap();
+    page.idle_with_entries(2).await.unwrap();
+    let calls = system.stub_calls().unwrap();
+    assert_eq!(
+        calls.last().unwrap().messages,
+        [Message::user_text(TURNS[1].question)]
+    );
+
+    page.click_confirmed("end").await.unwrap();
+    page.with_status(PAGE_ENDED).await.unwrap();
+    assert!(system.runner_exit().await.unwrap().success());
 }
 
 #[tokio::test(flavor = "multi_thread")]

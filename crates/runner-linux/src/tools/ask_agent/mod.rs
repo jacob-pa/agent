@@ -94,7 +94,7 @@ pub(crate) mod tests {
     use runner::hub::EVENT_BACKLOG;
     use runner::platform::store::MemoryStore;
     use runner::session::Session;
-    use ui_protocol::{Incoming, ServerMsg};
+    use ui_protocol::{Incoming, Pending, ServerMsg};
 
     use super::*;
 
@@ -118,7 +118,7 @@ pub(crate) mod tests {
                 .await
                 .expect("no reply came")
                 .unwrap();
-            if let ServerMsg::Queued(incoming) = event {
+            if let ServerMsg::Queued(Pending::Message(incoming)) = event {
                 return incoming;
             }
         }

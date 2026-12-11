@@ -1,4 +1,4 @@
-use ui_protocol::{Block, BlockKind, Entry, Incoming, Role, ServerMsg};
+use ui_protocol::{Block, BlockKind, Entry, Incoming, Pending, Role, ServerMsg};
 
 const DIM_ITALIC: &str = "\x1b[2;3m";
 const DIM: &str = "\x1b[2m";
@@ -61,7 +61,7 @@ impl Renderer {
                 self.blocks_in_message = 0;
                 format!("{}\n\n{}", self.style(RESET), self.prompt())
             }
-            ServerMsg::Queued(incoming) => self.queued(incoming),
+            ServerMsg::Queued(pending) => self.queued(pending),
             ServerMsg::Inserted(incoming) => self.inserted(incoming),
             ServerMsg::Notice { text } => self.note(DIM, text),
             ServerMsg::Error { message } | ServerMsg::Refused { message } => {
@@ -72,12 +72,12 @@ impl Renderer {
     }
 
     // Queued messages are listed before the streaming reply, whose last block the next Delta continues.
-    fn history(&mut self, entries: &[Entry], busy: bool, queued: &[Incoming]) -> String {
+    fn history(&mut self, entries: &[Entry], busy: bool, queued: &[Pending]) -> String {
         let streaming = if busy { streaming_entry(entries) } else { None };
         self.blocks_in_message = streaming.map_or(0, |entry| entry.blocks.len());
         let finished = &entries[..entries.len() - usize::from(streaming.is_some())];
         let mut out: String = finished.iter().map(|entry| self.entry(entry)).collect();
-        out.extend(queued.iter().map(|incoming| self.queued(incoming)));
+        out.extend(queued.iter().map(|pending| self.queued(pending)));
         match streaming {
             Some(entry) => out.push_str(&self.open_blocks(&entry.blocks)),
             None if !busy => out.push_str(self.prompt()),
@@ -86,15 +86,8 @@ impl Renderer {
         out
     }
 
-    // A reply is shown in full once the agent reads it, so its queued note stays short.
-    fn queued(&self, incoming: &Incoming) -> String {
-        let Incoming { text, from } = incoming;
-        let note = if from.is_empty() {
-            format!("Queued until the agent is ready to read it: {text}")
-        } else {
-            format!("A reply from {from} is queued until the agent is ready to read it.")
-        };
-        self.note(DIM, &note)
+    fn queued(&self, pending: &Pending) -> String {
+        self.note(DIM, &queued_note(pending))
     }
 
     fn inserted(&mut self, incoming: &Incoming) -> String {
@@ -170,6 +163,21 @@ impl Renderer {
 
     pub fn disconnected(&self) -> String {
         self.note(DIM, "Disconnected from the runner.")
+    }
+}
+
+// A reply is shown in full once the agent reads it, so its queued note stays short.
+pub fn queued_note(pending: &Pending) -> String {
+    match pending {
+        Pending::Message(Incoming { text, from }) if from.is_empty() => {
+            format!("Queued until the agent is ready to read it: {text}")
+        }
+        Pending::Message(Incoming { from, .. }) => {
+            format!("A reply from {from} is queued until the agent is ready to read it.")
+        }
+        Pending::Reset => {
+            "A reset is queued: the conversation clears once the agent finishes.".into()
+        }
     }
 }
 
@@ -396,7 +404,7 @@ mod tests {
     #[test]
     fn a_queued_message_is_a_note() {
         assert_eq!(
-            plain().render(&ServerMsg::Queued(Incoming::user("q"))),
+            plain().render(&ServerMsg::Queued(Pending::user("q"))),
             "\n[Queued until the agent is ready to read it: q]\n"
         );
     }
@@ -428,7 +436,7 @@ mod tests {
                 blocks: vec![Block::text("work")],
             }],
             busy: true,
-            queued: vec![Incoming::user("q")],
+            queued: vec![Pending::user("q")],
         };
         assert_eq!(
             plain().render(&history),
@@ -438,10 +446,21 @@ mod tests {
 
     #[test]
     fn a_queued_reply_from_another_agent_is_a_short_note() {
-        let reply = ServerMsg::Queued(Incoming::from_peer("helper", "long answer"));
+        let reply = ServerMsg::Queued(Pending::Message(Incoming::from_peer(
+            "helper",
+            "long answer",
+        )));
         assert_eq!(
             plain().render(&reply),
             "\n[A reply from helper is queued until the agent is ready to read it.]\n"
+        );
+    }
+
+    #[test]
+    fn a_queued_reset_is_a_note() {
+        assert_eq!(
+            plain().render(&ServerMsg::Queued(Pending::Reset)),
+            "\n[A reset is queued: the conversation clears once the agent finishes.]\n"
         );
     }
 

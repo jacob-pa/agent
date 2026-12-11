@@ -25,9 +25,18 @@
     footer { border-top: 1px solid var(--line); padding: 12px max(16px, calc(50% - 380px)) 16px; }
     #queued .queued { opacity: 0.55; margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
     #status { font-size: 12px; color: var(--muted); min-height: 18px; }
-    #input { width: 100%; resize: none; font: inherit; padding: 10px 12px; border-radius: 10px;
+    .composer { position: relative; }
+    #input { width: 100%; resize: none; font: inherit; padding: 10px 64px 10px 12px; border-radius: 10px;
              border: 1px solid var(--line); background: transparent; color: inherit; }
     #input:focus { outline: none; border-color: var(--muted); }
+    #input:disabled { opacity: 0.5; }
+    .session-buttons { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; }
+    .session-buttons button { width: 24px; height: 24px; padding: 4px; border: 0; border-radius: 6px;
+                              background: transparent; color: #e57368; cursor: pointer; }
+    .session-buttons button:hover { background: var(--user); }
+    .session-buttons button:disabled { opacity: 0.4; cursor: default; background: transparent; }
+    .session-buttons svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor;
+                           stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   </style>
 </head>
 <body>
@@ -35,7 +44,17 @@
   <footer>
     <div id="queued"></div>
     <div id="status">Connecting…</div>
-    <textarea id="input" rows="3" placeholder="Message the agent (Enter to send, Shift+Enter for a new line)"></textarea>
+    <div class="composer">
+      <textarea id="input" rows="3" placeholder="Message the agent (Enter to send, Shift+Enter for a new line)"></textarea>
+      <div class="session-buttons">
+        <button id="reset" type="button" title="New session: clear the conversation and start over" aria-label="New session">
+          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+        </button>
+        <button id="end" type="button" title="End the session and stop the runner" aria-label="End session">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </div>
   </footer>
 </body>
 </html>
