@@ -1,3 +1,10 @@
+//! The chat page: Rust compiled to wasm with web-sys and built with `trunk`, which connects
+//! straight to the runner's WebSocket.
+//!
+//! The chat logic ([`page`], behind a `View` trait) and the client ([`page_client`], behind a
+//! `Socket` trait) are plain Rust and tested on the host. [`browser`] and this file hold the
+//! browser bindings.
+
 mod browser;
 mod page;
 mod page_client;

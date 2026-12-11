@@ -1,3 +1,6 @@
+//! The `service_status` tool, offered when `[runner].service_status` is true. It runs
+//! `systemctl show` for a fixed set of properties only.
+
 mod render;
 mod services;
 mod systemctl;

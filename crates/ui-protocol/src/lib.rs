@@ -1,3 +1,11 @@
+//! What the clients and the runner say to each other: protobuf messages in binary WebSocket
+//! frames, `no_std`.
+//!
+//! The schema is `messages.proto`, and `buffa` generates its bindings at build time. Both ends
+//! are sans-io state machines: [`client`], which every client drives, and [`server`], which the
+//! runner's hub drives. `tests/client_and_server.rs` runs them against each other.
+//! [`page_config`] is the `config.json` that tells the web page which runner to connect to.
+
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;

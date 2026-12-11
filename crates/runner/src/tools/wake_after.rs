@@ -1,3 +1,6 @@
+//! The `wake_after` tool, offered on every platform. Wake-ups live in memory only, so a restart
+//! forgets them, and a runner told to detach waits for every wake-up it set before it stops.
+
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;

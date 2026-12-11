@@ -1,3 +1,7 @@
+//! The `service_logs` tool, offered when `[runner].service_logs` is true. It reads through
+//! `journalctl`, so the agent sees only what the runner's user may read in the journal: add that
+//! user to the `systemd-journal` group to show it every service's logs.
+
 mod journal;
 mod journalctl;
 mod render;

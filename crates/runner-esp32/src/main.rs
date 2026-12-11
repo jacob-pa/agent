@@ -1,3 +1,32 @@
+//! The runner as firmware for the ESP32-C3, over Wi-Fi, with HTTPS through reqwless and
+//! embedded-tls and the WebSocket served by picoserve. It is kept outside the workspace because it
+//! only builds for the chip; its tools, in the library, also build and test on the host.
+//!
+//! ```sh
+//! export WIFI_SSID=... WIFI_PASSWORD=... ANTHROPIC_API_KEY=...
+//! export ANTHROPIC_CA_CERT=/path/to/root-ca.der
+//! cargo run --release   # flashes with espflash and opens the serial monitor
+//! ```
+//!
+//! Secrets and config are read at build time and end up in the image: `[agent]`, `[esp32]` and
+//! `[clients]` from `package/agent.toml`, and the key and CA certificate of its provider
+//! (`<PROVIDER>_API_KEY` and `<PROVIDER>_CA_CERT`). Only Anthropic has been tried on the chip.
+//! The serial log prints the device's address once DHCP is done; point a client at
+//! `ws://<address>:<listen_port>/ws`, with the port from `[esp32]`.
+//!
+//! Without a CA certificate the device refuses to call the API. The certificate is the DER root
+//! of the API host's chain: run `openssl s_client -connect <api host>:443 -showcerts` on a
+//! network without a TLS-inspecting proxy and convert the last certificate with
+//! `openssl x509 -outform der`. embedded-tls checks the chain and checks the host against the
+//! certificate's Common Name only, so Gemini's wildcard `*.googleapis.com` may be rejected. The
+//! chip has no clock, so expiry is not checked. TLS 1.3 only.
+//!
+//! The session lives in RAM, so a restart loses it, and `[esp32].max_tokens` replaces
+//! `[agent].max_tokens` because a whole reply is held in memory. Running out of heap cannot be
+//! returned as an error: the panic handler prints a backtrace and restarts the chip, as does any
+//! startup error after a 10 second pause. While idle, Wi-Fi modem power saving lets the radio
+//! sleep between DTIM beacons; deep sleep would drop Wi-Fi and the session.
+
 #![no_std]
 #![no_main]
 

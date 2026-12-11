@@ -1,3 +1,10 @@
+//! The demo behind `script/demo.sh`: the real runner and web page (or, with `term`, the terminal
+//! chat) without an API key. The runner's model is a fake, [`e2e::keyword_model`], that calls the
+//! tool a keyword names as if it had decided to, and then shows the tool's output; `TRY` below
+//! lists what it understands. A second runner on the same fake, `helper`, is the first one's peer,
+//! to show `ask_agent` and `wait_for_agents`. Ctrl-C stops every process and removes their
+//! temporary files. The web page needs `trunk`.
+
 use e2e::demo::{Demo, Front};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 

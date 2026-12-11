@@ -51,10 +51,10 @@ A message inserted mid-turn lands right after the tool results, as a second user
 **Each kind of client wraps `Client` in a thin I/O layer of the same shape: `ui_lib::async_client::AsyncClient` for futures transports, `PageClient` in `ui-web` for the browser.**
 Both own the transport and the state machine and offer `submit`, a way to receive the next event, and a way to notice a disconnect. `AsyncClient` also has `request` (wait for the history, submit, wait for acceptance) and `send_and_detach`. It is generic over the transport's error type, which must absorb its `Failure`s, so `anyhow` callers need no glue, and its `next_message` is cancel-safe, so the terminal chat can `select!` on it against stdin. The page's WebSocket delivers frames through callbacks rather than a stream, so `PageClient` is called from them and sends through a `Socket` trait that the browser bindings implement for `WebSocket`. The state machine stays in `ui-protocol`, which keeps no I/O dependencies.
 
-**Client logic for Linux lives in a library (`ui`); `ui-linux` adds only its transport and I/O.**
-`ui` holds `AsyncClient`, ask and the terminal renderer. They take an `AsyncClient` over any `Sink`/`Stream`, so the tokio-tungstenite client in `ui-linux` and tests share them, and the logic is tested once. It targets `std` only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
+**Client logic for Linux lives in a library (`ui-lib`); `ui-linux` adds only its transport and I/O.**
+`ui-lib` holds `AsyncClient`, ask and the terminal renderer. They take an `AsyncClient` over any `Sink`/`Stream`, so the tokio-tungstenite client in `ui-linux` and tests share them, and the logic is tested once. It targets `std` only; no device needs to be a client yet, and `no_std` would add constraints for nothing.
 
-**The page is self-contained in `ui-web` and does not depend on `ui`.**
+**The page is self-contained in `ui-web` and does not depend on `ui-lib`.**
 Its chat logic (`page.rs`) and client (`page_client.rs`) are plain Rust, unit tested natively; only `main.rs` and `src/browser/` touch `web_sys`. What the page shares with `ui-linux` is a contract between the two, like the messages, so it lives in `ui-protocol`: the `config.json` format (`page_config`) that `ui-linux web` serves and the page reads.
 
 **The browser page (`ui-web`) talks to the runner directly; `ui-linux web` only serves files.**
@@ -222,3 +222,8 @@ A per-test scoped `tracing` subscriber misses events when tests run in parallel,
 
 **The web page is dark only.**
 It no longer follows the system's light or dark preference. The terminal chat sets no colours of its own beyond bold, dim and red, so it already follows the terminal's (dark) theme.
+
+## Documentation
+
+**What a crate or tool is for, and how to work in it, lives in its `//!` doc comment; the README only shows how to run things and points there.**
+Prose kept apart from the code drifted: the README listed files that no longer existed. A doc comment sits beside what it describes, and `script/check.sh` runs `cargo doc` with warnings denied, so an intra-doc link to a renamed or removed item fails the check. What a tool does is said once, in its `ToolSpec`, for the model; its module doc adds only what an operator needs, such as the setting that enables it. Settings are explained in `package/agent.toml`'s own comments.

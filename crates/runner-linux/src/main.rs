@@ -1,3 +1,20 @@
+//! The `runner` binary for Linux and other `std` platforms. It implements the platform traits of
+//! `llm` and `runner` with reqwest, tokio and axum, serves the WebSocket clients connect to, and
+//! appends each message to the session file as it happens. Delete that file while the runner is
+//! stopped to start a new session.
+//!
+//! It reads `package/agent.toml`, or the file named by its first argument; the comments there
+//! explain each setting. The config decides which of the tools in [`tools`] the agent gets (see
+//! [`build_tools`]). To add a Linux-only tool, give it a folder of its own there and add it to
+//! `build_tools`.
+//!
+//! It cross compiles to a static binary for a Raspberry Pi Zero 2 W, with zig as the C compiler
+//! that `aws-lc-sys` needs:
+//!
+//! ```sh
+//! cargo zigbuild --release -p runner-linux --target aarch64-unknown-linux-musl
+//! ```
+
 mod config;
 #[cfg(test)]
 mod log_capture;

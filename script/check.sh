@@ -19,6 +19,7 @@ main() {
     lint_native
     lint_wasm
     lint_esp32
+    check_docs
     run_unit_tests_with_coverage
     run_end_to_end_tests
     build_native
@@ -56,6 +57,15 @@ lint_esp32() {
     RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy "${ESP32_CRATES[@]}" --target "$ESP32_TARGET" -- -D warnings
     RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy -p llm -p runner --no-default-features --target "$ESP32_TARGET" -- -D warnings
     (cd "$ESP32_FIRMWARE" && cargo clippy --release -- -D warnings)
+}
+
+check_docs() {
+    step "Checking the docs and their links"
+    # The `runner` binary and the `runner` library share a doc folder, so document the binary
+    # first and let the library's docs win.
+    RUSTDOCFLAGS="-D warnings" cargo doc -p runner-linux --no-deps --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude runner-linux --no-deps --document-private-items
+    (cd "$ESP32_FIRMWARE" && RUSTDOCFLAGS="-D warnings" cargo doc --lib --no-deps --document-private-items --target "$(host_target)")
 }
 
 run_unit_tests_with_coverage() {

@@ -1,3 +1,9 @@
+//! The `ask_agent` tool, offered when `[[peers]]` lists other runners, alongside
+//! `runner::tools::wait_for_agents`. Each request resets the other agent's conversation, and a new
+//! client takes over a runner, so each peer needs a runner of its own. Peers may have peers of
+//! their own and form a tree, but nothing stops a loop. A peer that refuses, hangs up, cannot be
+//! reached or misses its deadline sends a message saying so, so the agent is never left waiting.
+
 mod link;
 
 use anyhow::anyhow;
