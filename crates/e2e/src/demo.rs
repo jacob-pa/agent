@@ -207,7 +207,7 @@ fn lead_config_text(dir: &Path, model_url: &str, ports: &Ports, helper: &Ports) 
 
 fn helper_peer(helper: &Ports) -> String {
     format!(
-        "\n[[peers]]\nname = \"{HELPER}\"\nurl = \"{}\"\ndescription = \"{HELPER_DESCRIPTION}\"\n",
+        "\n[tools.agents.{HELPER}]\nurl = \"{}\"\ndescription = \"{HELPER_DESCRIPTION}\"\n",
         helper.runner_url()
     )
 }
@@ -219,20 +219,21 @@ fn config_text(dir: &Path, model_url: &str, ports: &Ports) -> String {
 model = "{MODEL}"
 api_base = "{model_url}"
 max_tokens = 1000
-thinking_display = "summarized"
 fallbacks = false
 system_prompt = "You are a demo."
 
 [runner]
 listen = "127.0.0.1:{runner}"
 session_file = "{session}"
-read_folder = "{workspace}"
-service_logs = true
-service_status = true
-memory_folder = "{memory}"
-
-[clients]
 allowed_origins = ["{web_origin}"]
+
+[tools.read]
+folder = "{workspace}"
+
+[tools.memory]
+folder = "{memory}"
+
+[tools.services]
 
 [ui]
 listen = "127.0.0.1:{web}"
@@ -280,11 +281,11 @@ mod tests {
     #[test]
     fn the_lead_may_ask_the_helper() {
         let config = lead_config();
-        let peers = config["peers"].as_array().unwrap();
-        assert_eq!(peers.len(), 1);
-        assert_eq!(peers[0]["name"].as_str(), Some(HELPER));
-        assert_eq!(peers[0]["url"].as_str(), Some("ws://127.0.0.1:3333/ws"));
-        assert_eq!(peers[0]["description"].as_str(), Some(HELPER_DESCRIPTION));
+        let agents = config["tools"]["agents"].as_table().unwrap();
+        assert_eq!(agents.len(), 1);
+        let helper = &agents[HELPER];
+        assert_eq!(helper["url"].as_str(), Some("ws://127.0.0.1:3333/ws"));
+        assert_eq!(helper["description"].as_str(), Some(HELPER_DESCRIPTION));
     }
 
     #[test]
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn the_helper_asks_no_one() {
-        assert!(!config().contains_key("peers"));
+        assert!(!config()["tools"].as_table().unwrap().contains_key("agents"));
     }
 
     #[test]
@@ -315,12 +316,11 @@ mod tests {
 
     #[test]
     fn the_runner_offers_every_linux_tool() {
-        let runner = &config()["runner"];
-        assert_eq!(runner["service_logs"].as_bool(), Some(true));
-        assert_eq!(runner["service_status"].as_bool(), Some(true));
-        assert!(runner.get("memory_folder").is_some());
+        let tools = &config()["tools"];
+        assert!(tools.get("services").is_some());
+        assert!(tools.get("memory").is_some());
         assert_eq!(
-            runner["read_folder"].as_str(),
+            tools["read"]["folder"].as_str(),
             Some(workspace_root().to_str().unwrap())
         );
     }
@@ -333,7 +333,7 @@ mod tests {
             Some("ws://127.0.0.1:1111/ws")
         );
         assert_eq!(
-            config["clients"]["allowed_origins"][0].as_str(),
+            config["runner"]["allowed_origins"][0].as_str(),
             Some("http://127.0.0.1:2222")
         );
     }
@@ -347,7 +347,7 @@ mod tests {
         );
         assert_eq!(config["ui"]["static_dir"].as_str(), Some("/d/dist"));
         assert_eq!(
-            config["runner"]["memory_folder"].as_str(),
+            config["tools"]["memory"]["folder"].as_str(),
             Some("/d/memory")
         );
     }

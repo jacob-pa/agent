@@ -1,4 +1,4 @@
-//! The `service_logs` tool, offered when `[runner].service_logs` is true. It reads through
+//! The `service_logs` tool, part of the `[tools.services]` kit. It reads through
 //! `journalctl`, so the agent sees only what the runner's user may read in the journal: add that
 //! user to the `systemd-journal` group to show it every service's logs.
 
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 pub use journal::Journal;
 pub use journalctl::Journalctl;
 
-use super::input::{positive, string};
+use crate::tools::input::{positive, string};
 use journal::{LogEnd, LogRequest};
 
 const SERVICE_LOGS: &str = "service_logs";

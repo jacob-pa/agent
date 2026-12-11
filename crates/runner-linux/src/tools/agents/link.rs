@@ -6,10 +6,10 @@ use runner::hub::Hub;
 use runner::peer::Deadline;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::config::PeerConfig;
+use super::Peer;
 use crate::platform::timer::TokioTimer;
 
-pub async fn talk(hub: &'static Hub, peer: PeerConfig) {
+pub async fn talk(hub: &'static Hub, peer: Peer) {
     match tokio_tungstenite::connect_async(peer.url.as_str()).await {
         Ok((socket, _)) => {
             let (sink, incoming) = socket.split();
@@ -53,7 +53,7 @@ mod tests {
     use ui_protocol::{ClientMsg, ClientMsgRef, ServerMsg};
 
     use super::*;
-    use crate::tools::ask_agent::tests::{hub, next_queued, peer, unused_url};
+    use crate::tools::agents::ask_agent::tests::{hub, next_queued, peer, unused_url};
 
     type PeerSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 

@@ -278,7 +278,6 @@ pub(crate) fn config_text(dir: &Path, model_config: &str, ports: &Ports) -> Stri
 model = "{MODEL}"
 max_tokens = 1000
 effort = "low"
-thinking_display = "summarized"
 fallbacks = false
 system_prompt = "You are under test."
 {model_config}
@@ -286,8 +285,6 @@ system_prompt = "You are under test."
 [runner]
 listen = "127.0.0.1:{runner}"
 session_file = "{session}"
-
-[clients]
 allowed_origins = ["{web_origin}"]
 
 [ui]

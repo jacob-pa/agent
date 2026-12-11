@@ -3,10 +3,25 @@ use alloc::vec::Vec;
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+const DEFAULT_ORIGIN: &str = "http://127.0.0.1:7800";
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ClientsConfig {
-    #[serde(default)]
+    #[serde(default = "default_allowed_origins")]
     pub allowed_origins: Vec<String>,
+}
+
+impl Default for ClientsConfig {
+    fn default() -> Self {
+        Self {
+            allowed_origins: default_allowed_origins(),
+        }
+    }
+}
+
+// The page that `ui-linux web` serves when its own listen address is left as shipped.
+fn default_allowed_origins() -> Vec<String> {
+    alloc::vec![String::from(DEFAULT_ORIGIN)]
 }
 
 impl ClientsConfig {
@@ -52,8 +67,21 @@ mod tests {
     }
 
     #[test]
-    fn no_browser_is_admitted_by_default() {
-        assert!(!ClientsConfig::default().admits(Some(b"http://127.0.0.1:7800")));
+    fn only_the_local_page_is_admitted_by_default() {
+        let clients = ClientsConfig::default();
+        assert!(clients.admits(Some(b"http://127.0.0.1:7800")));
+        assert!(!clients.admits(Some(b"http://localhost:7800")));
+    }
+
+    #[test]
+    fn an_empty_list_admits_no_browser() {
+        assert!(!allowing(&[]).admits(Some(b"http://127.0.0.1:7800")));
+    }
+
+    #[test]
+    fn origins_default_when_not_configured() {
+        let clients: ClientsConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(clients, ClientsConfig::default());
     }
 
     #[test]

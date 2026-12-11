@@ -2,8 +2,8 @@ use std::process::Output;
 
 use super::render::{PROPERTIES, render};
 use super::services::Services;
-use crate::tools::program::Program;
-use crate::tools::unit_name::check_service_name;
+use crate::tools::services::program::Program;
+use crate::tools::services::unit_name::check_service_name;
 
 pub struct Systemctl {
     program: Program,

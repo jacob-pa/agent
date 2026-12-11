@@ -1,10 +1,7 @@
-//! The `ask_agent` tool, offered when `[[peers]]` lists other runners, alongside
-//! `runner::tools::wait_for_agents`. Each request resets the other agent's conversation, and a new
-//! client takes over a runner, so each peer needs a runner of its own. Peers may have peers of
-//! their own and form a tree, but nothing stops a loop. A peer that refuses, hangs up, cannot be
-//! reached or misses its deadline sends a message saying so, so the agent is never left waiting.
-
-mod link;
+//! The `ask_agent` tool. Each request resets the other agent's conversation, and a new client
+//! takes over a runner, so each peer needs a runner of its own. Peers may have peers of their own
+//! and form a tree, but nothing stops a loop. A peer that refuses, hangs up, cannot be reached or
+//! misses its deadline sends a message saying so, so the agent is never left waiting.
 
 use anyhow::anyhow;
 use llm::conversation::ToolSpec;
@@ -12,14 +9,14 @@ use runner::hub::Hub;
 use runner::tools::Tool;
 use serde_json::{Value, json};
 
-use super::input::string;
-use crate::config::PeerConfig;
+use super::{Peer, link};
+use crate::tools::input::string;
 
 const ASK_AGENT: &str = "ask_agent";
 
 pub struct AskAgentTool {
     hub: &'static Hub,
-    peers: Vec<PeerConfig>,
+    peers: Vec<Peer>,
 }
 
 #[async_trait::async_trait]
@@ -44,11 +41,11 @@ impl Tool for AskAgentTool {
 }
 
 impl AskAgentTool {
-    pub fn new(hub: &'static Hub, peers: Vec<PeerConfig>) -> Self {
+    pub fn new(hub: &'static Hub, peers: Vec<Peer>) -> Self {
         Self { hub, peers }
     }
 
-    fn peer(&self, name: &str) -> anyhow::Result<&PeerConfig> {
+    fn peer(&self, name: &str) -> anyhow::Result<&Peer> {
         self.peers
             .iter()
             .find(|peer| peer.name == name)
@@ -56,7 +53,7 @@ impl AskAgentTool {
     }
 }
 
-fn ask_agent_spec(peers: &[PeerConfig]) -> ToolSpec {
+fn ask_agent_spec(peers: &[Peer]) -> ToolSpec {
     let names: Vec<&str> = peers.iter().map(|peer| peer.name.as_str()).collect();
     ToolSpec {
         name: ASK_AGENT.into(),
@@ -72,7 +69,7 @@ fn ask_agent_spec(peers: &[PeerConfig]) -> ToolSpec {
     }
 }
 
-fn description(peers: &[PeerConfig]) -> String {
+fn description(peers: &[Peer]) -> String {
     let listed: Vec<String> = peers
         .iter()
         .map(|peer| format!("- {}: {}", peer.name, peer.description))
@@ -103,8 +100,8 @@ pub(crate) mod tests {
         Hub::start(Session::load(store).await.unwrap(), EVENT_BACKLOG)
     }
 
-    pub(crate) fn peer(name: &str, url: &str) -> PeerConfig {
-        PeerConfig {
+    pub(crate) fn peer(name: &str, url: &str) -> Peer {
+        Peer {
             name: name.into(),
             url: url.into(),
             description: format!("{name} does things"),

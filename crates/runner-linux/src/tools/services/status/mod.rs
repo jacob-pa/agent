@@ -1,4 +1,4 @@
-//! The `service_status` tool, offered when `[runner].service_status` is true. It runs
+//! The `service_status` tool, part of the `[tools.services]` kit. It runs
 //! `systemctl show` for a fixed set of properties only.
 
 mod render;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub use services::Services;
 pub use systemctl::Systemctl;
 
-use super::input::string;
+use crate::tools::input::string;
 
 const SERVICE_STATUS: &str = "service_status";
 

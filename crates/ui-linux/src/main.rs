@@ -3,7 +3,7 @@
 //!
 //! `web` serves the page and a `config.json` naming the runner, and the page then opens its own
 //! WebSocket to that runner. So the runner must be reachable from the browser's machine and list
-//! the page's origin in `[clients].allowed_origins`. Add `?runner=ws://<host>:<port>/ws` to the
+//! the page's origin in `[runner].allowed_origins`. Add `?runner=ws://<host>:<port>/ws` to the
 //! page's address to point it at another runner.
 //!
 //! In a terminal, `chat` is full screen: Enter sends a line, Ctrl+R starts a new session, Ctrl+D

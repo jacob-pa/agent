@@ -7,8 +7,8 @@ use anyhow::Context;
 use super::journal::{Journal, LogEnd, LogRequest};
 use super::render::render;
 use crate::tools::lines::{Page, collect_lines};
-use crate::tools::program::Program;
-use crate::tools::unit_name::check_service_name;
+use crate::tools::services::program::Program;
+use crate::tools::services::unit_name::check_service_name;
 
 const MAX_ERROR_BYTES: u64 = 4096;
 

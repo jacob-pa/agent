@@ -45,7 +45,7 @@ fn tool_definitions(tools: &[ToolSpec]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::test_llm_config;
+    use crate::config::{ThinkingDisplay, test_llm_config};
 
     fn echo_tool() -> ToolSpec {
         ToolSpec {
@@ -68,6 +68,15 @@ mod tests {
         );
         assert_eq!(body["output_config"], json!({"effort": "low"}));
         assert_eq!(body["cache_control"], json!({"type": "ephemeral"}));
+    }
+
+    #[test]
+    fn omitted_thinking_is_sent_by_name() {
+        let config = LlmConfig {
+            thinking_display: ThinkingDisplay::Omitted,
+            ..test_llm_config()
+        };
+        assert_eq!(body(&config, &[], &[])["thinking"]["display"], "omitted");
     }
 
     #[test]

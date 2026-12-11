@@ -47,7 +47,7 @@ fn admit(clients: &ClientsConfig, origin: &Origin) -> Result<(), StatusCode> {
     if clients.admits(origin.0.as_deref()) {
         return Ok(());
     }
-    log::warn!("refused a page from an origin not in [clients].allowed_origins");
+    log::warn!("refused a page from an origin not in [runner].allowed_origins");
     Err(StatusCode::FORBIDDEN)
 }
 

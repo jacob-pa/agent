@@ -4,9 +4,8 @@
 //! stopped to start a new session.
 //!
 //! It reads `package/agent.toml`, or the file named by its first argument; the comments there
-//! explain each setting. The config decides which of the tools in [`tools`] the agent gets (see
-//! [`build_tools`]). To add a Linux-only tool, give it a folder of its own there and add it to
-//! `build_tools`.
+//! explain each setting. Its `[tools]` sections decide which of the kits in [`tools`] the agent
+//! gets; `wake_after` it always has.
 //!
 //! It cross compiles to a static binary for a Raspberry Pi Zero 2 W, with zig as the C compiler
 //! that `aws-lc-sys` needs:
@@ -40,23 +39,18 @@ use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
-use runner::tools::wait_for_agents::WaitForAgentsTool;
+use runner::tools::Toolbox;
 use runner::tools::wake_after::WakeAfterTool;
-use runner::tools::{Tool, Toolbox};
 use tokio::net::TcpListener;
 use tokio::task::JoinError;
 
-use config::{Config, PeerConfig, RunnerConfig};
+use config::Config;
 use platform::clock::TokioClock;
 use platform::credentials::{Auth, Environment, ProcessEnvironment};
 use platform::http::ReqwestHttp;
-use platform::memory::FileMemory;
 use platform::store::FileStore;
 use platform::timer::TokioTimer;
-use tools::{
-    AskAgentTool, ConfinedFolder, Journalctl, ReadTool, ServiceLogsTool, ServiceStatusTool,
-    Systemctl,
-};
+use tools::Deps;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -123,7 +117,7 @@ async fn run_until_detached(
     let agent = build_agent(hub, model, config)?;
     let server = Server {
         hub,
-        clients: runner::leak(config.clients.clone()),
+        clients: runner::leak(config.runner.clients.clone()),
     };
     tokio::select! {
         served = serve(server, listener) => served,
@@ -151,67 +145,9 @@ fn build_agent(hub: &'static Hub, model: Box<dyn Model>, config: &Config) -> any
 }
 
 fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
-    let mut tools = runner_tools(&config.runner)?;
-    tools.extend(peer_tools(hub, &config.peers));
+    let mut tools = config.tools.build(&Deps { hub })?;
     tools.push(Box::new(WakeAfterTool::new(hub)));
     Ok(Toolbox::new(tools))
-}
-
-fn runner_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
-    let tools = [
-        read_tool(runner)?,
-        service_logs_tool(runner),
-        service_status_tool(runner),
-    ];
-    let mut tools: Vec<Box<dyn Tool>> = tools.into_iter().flatten().collect();
-    tools.extend(memory_tools(runner)?);
-    Ok(tools)
-}
-
-fn read_tool(runner: &RunnerConfig) -> anyhow::Result<Option<Box<dyn Tool>>> {
-    let Some(folder) = &runner.read_folder else {
-        return Ok(None);
-    };
-    tracing::info!(folder = %folder.display(), "the agent may read this folder");
-    let folder = ConfinedFolder::open(folder)?;
-    Ok(Some(Box::new(ReadTool::new(folder))))
-}
-
-fn service_logs_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
-    if !runner.service_logs {
-        return None;
-    }
-    tracing::info!("the agent may read the logs of any service");
-    Some(Box::new(ServiceLogsTool::new(Journalctl::new())))
-}
-
-fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
-    if !runner.service_status {
-        return None;
-    }
-    tracing::info!("the agent may read the status of any service");
-    Some(Box::new(ServiceStatusTool::new(Systemctl::new())))
-}
-
-fn memory_tools(runner: &RunnerConfig) -> anyhow::Result<Vec<Box<dyn Tool>>> {
-    let Some(folder) = &runner.memory_folder else {
-        return Ok(Vec::new());
-    };
-    tracing::info!(folder = %folder.display(), "the agent keeps its memory in this folder");
-    let memory = runner::leak(FileMemory::open(folder)?);
-    Ok(runner::tools::memory::memory_tools(memory))
-}
-
-fn peer_tools(hub: &'static Hub, peers: &[PeerConfig]) -> Vec<Box<dyn Tool>> {
-    if peers.is_empty() {
-        return Vec::new();
-    }
-    let names: Vec<String> = peers.iter().map(|peer| peer.name.clone()).collect();
-    tracing::info!(agents = ?names, "the agent may ask other agents and wait for them");
-    vec![
-        Box::new(AskAgentTool::new(hub, peers.to_vec())),
-        Box::new(WaitForAgentsTool::new(hub, names)),
-    ]
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
@@ -262,9 +198,6 @@ mod tests {
     const CONFIG: &str = r#"
         [agent]
         model = "m"
-        max_tokens = 10
-        thinking_display = "omitted"
-        system_prompt = "s"
 
         [runner]
         listen = "LISTEN"
@@ -286,40 +219,26 @@ mod tests {
     }
 
     fn write_config(folder: &Path, listen: &str) -> PathBuf {
+        write_config_with(folder, listen, "")
+    }
+
+    fn write_config_with(folder: &Path, listen: &str, extra: &str) -> PathBuf {
         let session = folder.join("session.jsonl");
         let text = CONFIG
             .replace("LISTEN", listen)
-            .replace("SESSION", &session.display().to_string());
+            .replace("SESSION", &session.display().to_string())
+            + extra;
         let path = folder.join("agent.toml");
         std::fs::write(&path, text).unwrap();
         path
     }
 
     fn config_in(folder: &Path) -> Config {
-        Config::load(&write_config(folder, "unused")).unwrap()
+        config_with(folder, "")
     }
 
-    fn runner_config(
-        read_folder: Option<PathBuf>,
-        service_logs: bool,
-        service_status: bool,
-    ) -> RunnerConfig {
-        RunnerConfig {
-            listen: "unused".into(),
-            session_file: "unused".into(),
-            read_folder,
-            memory_folder: None,
-            service_logs,
-            service_status,
-        }
-    }
-
-    fn tool_names(runner: &RunnerConfig) -> Vec<String> {
-        runner_tools(runner)
-            .unwrap()
-            .iter()
-            .map(|tool| tool.spec().name)
-            .collect()
+    fn config_with(folder: &Path, extra: &str) -> Config {
+        Config::load(&write_config_with(folder, "unused", extra)).unwrap()
     }
 
     async fn idle_hub() -> &'static Hub {
@@ -327,44 +246,30 @@ mod tests {
         Hub::start(Session::load(store).await.unwrap(), EVENT_BACKLOG)
     }
 
-    fn peer(name: &str) -> PeerConfig {
-        PeerConfig {
-            name: name.into(),
-            url: "ws://unused/ws".into(),
-            description: "d".into(),
-            deadline_seconds: 1,
-        }
-    }
-
-    #[tokio::test]
-    async fn without_peers_there_are_no_peer_tools() {
-        assert!(peer_tools(idle_hub().await, &[]).is_empty());
-    }
-
-    #[tokio::test]
-    async fn with_peers_the_agent_may_ask_and_wait_for_them_and_that_is_logged() {
-        let logs = Logs::capture();
-        let tools = peer_tools(idle_hub().await, &[peer("a"), peer("b")]);
-        let names: Vec<String> = tools.iter().map(|tool| tool.spec().name).collect();
-        assert_eq!(names, ["ask_agent", "wait_for_agents"]);
-        assert!(
-            logs.text()
-                .contains(r#"the agent may ask other agents and wait for them agents=["a", "b"]"#)
-        );
-    }
-
-    #[tokio::test]
-    async fn the_toolbox_holds_the_peer_tools_when_peers_are_configured() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut config = config_in(folder.path());
-        config.peers = vec![peer("a")];
-        let toolbox = build_tools(idle_hub().await, &config).unwrap();
-        let names: Vec<String> = toolbox
+    fn tool_names(toolbox: &Toolbox) -> Vec<String> {
+        toolbox
             .definitions()
             .into_iter()
             .map(|spec| spec.name)
-            .collect();
-        assert_eq!(names, ["ask_agent", "wait_for_agents", "wake_after"]);
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn without_tool_kits_the_agent_may_only_wake_itself() {
+        let folder = tempfile::tempdir().unwrap();
+        let toolbox = build_tools(idle_hub().await, &config_in(folder.path())).unwrap();
+        assert_eq!(tool_names(&toolbox), ["wake_after"]);
+    }
+
+    #[tokio::test]
+    async fn the_toolbox_holds_the_tools_of_the_configured_kits() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = config_with(folder.path(), "[tools.services]\n");
+        let toolbox = build_tools(idle_hub().await, &config).unwrap();
+        assert_eq!(
+            tool_names(&toolbox),
+            ["service_logs", "service_status", "wake_after"]
+        );
     }
 
     fn model(config: &Config) -> Box<dyn Model> {
@@ -510,8 +415,10 @@ mod tests {
     #[tokio::test]
     async fn bad_tool_config_is_an_error() {
         let folder = tempfile::tempdir().unwrap();
-        let mut config = config_in(folder.path());
-        config.runner.read_folder = Some("/no/such/folder".into());
+        let config = config_with(
+            folder.path(),
+            "[tools.read]\nfolder = \"/no/such/folder\"\n",
+        );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let model = model(&config);
         assert!(run_until_detached(&config, model, listener).await.is_err());
@@ -540,7 +447,7 @@ mod tests {
         assert_eq!(response.status(), 403);
         assert!(
             logs.text()
-                .contains("refused a page from an origin not in [clients].allowed_origins")
+                .contains("refused a page from an origin not in [runner].allowed_origins")
         );
     }
 
@@ -552,76 +459,6 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let model = model(&config);
         assert!(run_until_detached(&config, model, listener).await.is_err());
-    }
-
-    #[test]
-    fn no_tools_unless_enabled() {
-        assert!(tool_names(&runner_config(None, false, false)).is_empty());
-    }
-
-    #[test]
-    fn enabled_tools_are_given_to_the_agent() {
-        let folder = tempfile::tempdir().unwrap();
-        let runner = runner_config(Some(folder.path().to_owned()), true, true);
-        assert_eq!(
-            tool_names(&runner),
-            ["read", "service_logs", "service_status"]
-        );
-    }
-
-    #[test]
-    fn enabled_tools_are_logged() {
-        let logs = Logs::capture();
-        let folder = tempfile::tempdir().unwrap();
-        tool_names(&runner_config(Some(folder.path().to_owned()), true, true));
-        let logs = logs.text();
-        let folder = folder.path().display();
-        assert!(logs.contains(&format!("the agent may read this folder folder={folder}")));
-        assert!(logs.contains("the agent may read the logs of any service"));
-        assert!(logs.contains("the agent may read the status of any service"));
-    }
-
-    #[test]
-    fn a_memory_folder_gives_the_agent_the_memory_tools() {
-        let logs = Logs::capture();
-        let folder = tempfile::tempdir().unwrap();
-        let memory = folder.path().join("memory");
-        let runner = RunnerConfig {
-            memory_folder: Some(memory.clone()),
-            ..runner_config(None, true, false)
-        };
-        assert_eq!(
-            tool_names(&runner),
-            [
-                "service_logs",
-                "memory_list",
-                "memory_get",
-                "memory_set",
-                "memory_delete"
-            ]
-        );
-        assert!(memory.is_dir());
-        let expected = format!(
-            "the agent keeps its memory in this folder folder={}",
-            memory.display()
-        );
-        assert!(logs.text().contains(&expected));
-    }
-
-    #[test]
-    fn a_memory_folder_that_cannot_be_made_is_an_error() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let runner = RunnerConfig {
-            memory_folder: Some(file.path().join("memory")),
-            ..runner_config(None, false, false)
-        };
-        assert!(runner_tools(&runner).is_err());
-    }
-
-    #[test]
-    fn missing_read_folder_is_an_error() {
-        let runner = runner_config(Some("/no/such/folder".into()), false, false);
-        assert!(runner_tools(&runner).is_err());
     }
 
     #[test]

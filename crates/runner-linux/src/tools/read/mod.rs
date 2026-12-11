@@ -1,11 +1,12 @@
-//! The `read` tool, offered when `[runner].read_folder` is set. The agent is never told where the
-//! folder is. Absolute paths and `..` steps that climb above it are refused without touching the
-//! disk; any other path is resolved, following symbolic links, and refused unless it ends up
-//! inside the folder ([`ConfinedFolder`]). Anything that is neither a regular file nor a folder is
-//! refused too.
+//! The `read` tool, offered when `[tools.read]` is present, inside its `folder` ("workspace"
+//! unless set). The agent is never told where the folder is. Absolute paths and `..` steps that
+//! climb above it are refused without touching the disk; any other path is resolved, following
+//! symbolic links, and refused unless it ends up inside the folder ([`ConfinedFolder`]). Anything
+//! that is neither a regular file nor a folder is refused too.
 
 mod confined;
 mod folder;
+mod kit;
 mod listing;
 
 use std::sync::Arc;
@@ -17,9 +18,10 @@ use serde_json::{Value, json};
 
 pub use confined::ConfinedFolder;
 pub use folder::Folder;
+pub use kit::ReadKit;
 
-use super::input::{positive, string};
-use super::lines::LineWindow;
+use crate::tools::input::{positive, string};
+use crate::tools::lines::LineWindow;
 
 const READ: &str = "read";
 const DEFAULT_LIMIT: usize = 2000;

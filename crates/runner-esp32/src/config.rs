@@ -9,14 +9,19 @@ const AGENT_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/agent.json"));
 pub struct Config {
     pub agent: AgentConfig,
     pub esp32: Esp32Config,
-    #[serde(default)]
+    #[serde(default, rename = "runner")]
     pub clients: ClientsConfig,
 }
 
 #[derive(Deserialize)]
 pub struct Esp32Config {
     pub max_tokens: u32,
+    #[serde(default = "default_listen_port")]
     pub listen_port: u16,
+}
+
+fn default_listen_port() -> u16 {
+    7801
 }
 
 pub fn built_in() -> anyhow::Result<Config> {

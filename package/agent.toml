@@ -1,12 +1,15 @@
-# Shared by every binary: the runner reads [agent] and [runner], the UIs read [ui], the ESP32 firmware reads [agent] and [esp32].
+# Shared by every binary: the runner reads [agent], [runner] and [tools], the UIs read [ui], the
+# ESP32 firmware reads [agent], [runner].allowed_origins and [esp32]. Only [agent].model is
+# required; a setting shown commented out is its default.
 
 [agent]
+model = "claude-opus-5-5"
 # anthropic | openai | gemini. openai speaks Chat Completions, so it also fits compatible
 # servers (vLLM, Ollama, OpenRouter, LiteLLM): point api_base at one, e.g. "http://localhost:11434/v1".
 # Credentials: ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY, GEMINI_API_KEY.
-provider = "anthropic"
-model = "claude-opus-5-5"
+# provider = "anthropic"
 # api_base defaults to the provider's own API.
+# Defaults to 32000; lower it for servers that refuse large values.
 max_tokens = 64000
 # Passed to the provider as is, so use a value the model accepts. Leave it out to use the model's default.
 # anthropic: low | medium | high | xhigh | max  (Opus 5.5's own default is medium)
@@ -14,49 +17,50 @@ max_tokens = 64000
 # gemini: thinkingLevel, e.g. low | high
 effort = "medium"
 # summarized: stream a readable summary of the model's thinking; omitted: hide it. Ignored by openai.
-thinking_display = "summarized"
+# thinking_display = "summarized"
 # Anthropic only: server-side fallback to another model if a request is declined by safety classifiers.
-fallbacks = true
+# fallbacks = true
 # Model calls allowed in one turn (each tool round or paused turn is one) before the agent stops.
-max_steps_per_turn = 100
-system_prompt = """
-You are a helpful assistant running as an agent. \
-Answer the user's messages directly and concisely."""
+# max_steps_per_turn = 100
+# system_prompt = "You are a helpful assistant running as an agent. Answer the user's messages directly and concisely."
 
 [runner]
 # Browsers connect to the runner directly, so to reach it from another device listen on a
 # network address, such as "0.0.0.0:7801".
-listen = "127.0.0.1:7801"
-session_file = "session.jsonl"
-# Linux only: lets the agent read files and list folders inside this folder, and nowhere else.
-# The agent is not told where the folder is. Leave it out to give the agent no read tool.
-# read_folder = "workspace"
-# Linux only: gives the agent a memory of named text notes that survives restarts, kept here as
-# one file per note (a / in a note's key is a subfolder). Created if missing. Leave it out to
-# give the agent no memory tools. The ESP32 always has them, in its own flash partition.
-# memory_folder = "memory"
-# Linux only: lets the agent read the journal of any systemd service it names, as far as the
-# runner's user may read it. Off unless set.
-# service_logs = true
-# Linux only: lets the agent read the state of any systemd unit it names through systemctl
-# show: running or failed, how its main process last ended, restarts, memory and CPU. Off unless set.
-# service_status = true
-
-# Linux only: other runners this agent may ask for help with an ask_agent tool. It does not wait
-# for them; each reply arrives later as a message from that agent. Each request resets the other
-# agent's conversation first, so give it a runner of its own that no one else is using. One block
-# per agent; deadline_seconds (default 600) is how long a reply may take before it counts as failed.
-# [[peers]]
-# name = "researcher"
-# url = "ws://127.0.0.1:7811/ws"
-# description = "Reads the logs and status of this machine's services."
-# deadline_seconds = 600
-
+# listen = "127.0.0.1:7801"
+# session_file = "session.jsonl"
 # Both runners read this. A browser names the page that opened a connection (its origin: scheme,
 # host and port), and the runner refuses any page not listed here, so other websites open in the
 # same browser cannot drive the agent. Clients that are not browsers send no origin and are let in.
-[clients]
-allowed_origins = ["http://127.0.0.1:7800"]
+# allowed_origins = ["http://127.0.0.1:7800"]
+
+# Linux only: each [tools.<name>] section present gives the agent that kit of tools; leave a
+# section out and the agent does not get them. The ESP32 has a fixed set of tools of its own.
+
+# read: lets the agent read files and list folders inside this folder, and nowhere else. The
+# agent is not told where the folder is.
+# [tools.read]
+# folder = "workspace"
+
+# memory: named text notes that survive restarts, kept here as one file per note (a / in a note's
+# key is a subfolder). Created if missing. The ESP32 always has them, in its own flash partition.
+# [tools.memory]
+# folder = "memory"
+
+# services: service_logs reads the journal of any systemd service the agent names, as far as the
+# runner's user may read it; service_status reads its state through systemctl show: running or
+# failed, how its main process last ended, restarts, memory and CPU. It takes no settings.
+# [tools.services]
+
+# agents: other runners this agent may ask for help with an ask_agent tool, each under the name
+# the agent knows it by. It does not wait for them; each reply arrives later as a message from
+# that agent, and wait_for_agents waits for those replies. Each request resets the other agent's
+# conversation first, so give it a runner of its own that no one else is using. deadline_seconds
+# is how long a reply may take before it counts as failed.
+# [tools.agents.researcher]
+# url = "ws://127.0.0.1:7811/ws"
+# description = "Reads the logs and status of this machine's services."
+# deadline_seconds = 600
 
 # Read by ui-linux. `web` serves the page and tells it runner_url; the page then talks to
 # the runner itself, so runner_url must be reachable from the browser's machine.
@@ -65,7 +69,7 @@ listen = "127.0.0.1:7800"
 runner_url = "ws://127.0.0.1:7801/ws"
 static_dir = "crates/ui-web/dist"
 
-# Only the ESP32 firmware reads this; it replaces [agent].max_tokens to fit the chip's RAM.
+# Only the ESP32 firmware reads this; max_tokens replaces [agent].max_tokens to fit the chip's RAM.
 [esp32]
 max_tokens = 4096
-listen_port = 7801
+# listen_port = 7801

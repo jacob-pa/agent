@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use serde_json::{Map, Value, json};
 
 use super::accumulator::SYNTHETIC_ID_PREFIX;
-use crate::config::LlmConfig;
+use crate::config::{LlmConfig, ThinkingDisplay};
 use crate::conversation::{
     Content, Message, ProviderFields, Role, ToolCall, ToolResult, ToolSpec, merge_extra,
 };
@@ -33,7 +33,8 @@ pub fn body(config: &LlmConfig, messages: &[Message], tools: &[ToolSpec]) -> Val
 }
 
 fn generation_config(config: &LlmConfig) -> Value {
-    let mut thinking = json!({"includeThoughts": config.thinking_display == "summarized"});
+    let mut thinking =
+        json!({"includeThoughts": config.thinking_display == ThinkingDisplay::Summarized});
     if let Some(effort) = &config.effort {
         thinking["thinkingLevel"] = json!(effort);
     }
@@ -190,7 +191,7 @@ mod tests {
     #[test]
     fn omitted_thinking_display_and_effort_are_respected() {
         let config = LlmConfig {
-            thinking_display: "omitted".into(),
+            thinking_display: ThinkingDisplay::Omitted,
             effort: None,
             ..test_llm_config()
         };

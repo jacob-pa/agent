@@ -107,9 +107,7 @@ fn peers_config(peers: &[String], ports: &HashMap<String, Ports>) -> anyhow::Res
 }
 
 fn peer_config(name: &str, url: &str) -> String {
-    format!(
-        "\n[[peers]]\nname = \"{name}\"\nurl = \"{url}\"\ndescription = \"The agent {name}.\"\n"
-    )
+    format!("\n[tools.agents.{name}]\nurl = \"{url}\"\ndescription = \"The agent {name}.\"\n")
 }
 
 #[cfg(test)]
@@ -128,14 +126,13 @@ mod tests {
         let ports = ports_of(&["a", "b"]);
         let text = peers_config(&["a".into(), "b".into()], &ports).unwrap();
         let config: toml::Table = text.parse().unwrap();
-        let peers = config["peers"].as_array().unwrap();
-        assert_eq!(peers.len(), 2);
-        assert_eq!(peers[1]["name"].as_str(), Some("b"));
+        let agents = config["tools"]["agents"].as_table().unwrap();
+        assert_eq!(agents.len(), 2);
         assert_eq!(
-            peers[1]["url"].as_str(),
+            agents["b"]["url"].as_str(),
             Some(ports["b"].runner_url().as_str())
         );
-        assert_eq!(peers[1]["description"].as_str(), Some("The agent b."));
+        assert_eq!(agents["b"]["description"].as_str(), Some("The agent b."));
     }
 
     #[test]
