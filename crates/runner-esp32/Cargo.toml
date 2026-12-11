@@ -52,11 +52,14 @@ spin = { version = "0.9.9", default-features = false, features = ["portable_atom
 
 [dev-dependencies]
 autospy = "1.6.1"
+toml = "1.2.3"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
+anyhow = "1.0.105"
 llm = { path = "../llm" }
-serde_json = "1.0.157"
+runner = { path = "../runner" }
+serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 
 [workspace]

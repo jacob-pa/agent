@@ -1,48 +1,59 @@
-use std::error::Error;
+extern crate alloc;
+
+#[path = "src/config/mod.rs"]
+mod config;
+
 use std::path::{Path, PathBuf};
 
-use llm::providers::{Profile, Provider};
+use anyhow::{Context, anyhow};
+use llm::providers::Profile;
+
+use config::{Config, ToRust};
 
 const WIFI_SECRETS: [&str; 2] = ["WIFI_SSID", "WIFI_PASSWORD"];
-const AGENT_TOML: &str = "../../package/agent.toml";
+const ESP32_TOML: &str = "../../package/esp32.toml";
 
-fn main() -> Result<(), Box<dyn Error>> {
-    println!("cargo::rerun-if-changed={AGENT_TOML}");
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?);
-    let config: toml::Table = toml::from_str(&std::fs::read_to_string(AGENT_TOML)?)?;
+fn main() -> anyhow::Result<()> {
+    println!("cargo::rerun-if-changed={ESP32_TOML}");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").context("OUT_DIR is not set")?);
+    let config = read_config()?;
     embed_config(&out, &config)?;
-    let profile = configured_provider(&config)?.profile();
+    let profile = config.agent.llm.provider.profile();
     let api_key_variable = api_key_variable(profile)?;
     watch_secrets(api_key_variable, profile.ca_certificate_variable);
     embed_api_key(api_key_variable, profile.ca_certificate_variable);
     embed_ca_certificate(&out, profile.ca_certificate_variable)
 }
 
-// The chip cannot run a TOML parser (it needs atomics the C3 lacks), so the config is checked
-// and converted to JSON here, and a broken config fails the build instead of the boot.
-fn embed_config(out: &Path, config: &toml::Table) -> Result<(), Box<dyn Error>> {
-    std::fs::write(out.join("agent.json"), serde_json::to_vec(config)?)?;
+// The chip cannot run a TOML parser (it needs atomics the C3 lacks), so the config is parsed and
+// checked here and the firmware gets it as Rust that builds it.
+fn read_config() -> anyhow::Result<Config> {
+    let text =
+        std::fs::read_to_string(ESP32_TOML).with_context(|| format!("reading {ESP32_TOML}"))?;
+    let config: Config = toml::from_str(&text).with_context(|| format!("parsing {ESP32_TOML}"))?;
+    config
+        .check()
+        .map_err(|error| anyhow!("{ESP32_TOML}: {error}"))?;
+    Ok(config)
+}
+
+fn embed_config(out: &Path, config: &Config) -> anyhow::Result<()> {
+    let rust = format!(
+        "pub fn built_in() -> ::runner_esp32::config::Config {{ {} }}\n",
+        config.to_rust()
+    );
+    std::fs::write(out.join("config.rs"), rust)?;
     Ok(())
 }
 
-fn configured_provider(config: &toml::Table) -> Result<Provider, Box<dyn Error>> {
-    let provider = config.get("agent").and_then(|agent| agent.get("provider"));
-    match provider {
-        Some(name) => Ok(name
-            .clone()
-            .try_into()
-            .map_err(|_| format!("unknown provider {name} in agent.toml"))?),
-        None => Ok(Provider::default()),
-    }
-}
-
 // The firmware can only send an API key, so it embeds the provider's preferred one.
-fn api_key_variable(profile: &Profile) -> Result<&'static str, Box<dyn Error>> {
-    Ok(profile
+fn api_key_variable(profile: &Profile) -> anyhow::Result<&'static str> {
+    profile
         .credentials
         .api_key_variables
         .first()
-        .ok_or("the configured provider takes no API key")?)
+        .copied()
+        .context("the configured provider takes no API key")
 }
 
 fn watch_secrets(api_key_variable: &str, ca_certificate_variable: &str) {
@@ -62,11 +73,11 @@ fn embed_api_key(api_key_variable: &str, ca_certificate_variable: &str) {
 
 // Without a CA certificate nothing is embedded, and the device refuses to call the API rather
 // than connecting unverified.
-fn embed_ca_certificate(out: &Path, variable: &str) -> Result<(), Box<dyn Error>> {
+fn embed_ca_certificate(out: &Path, variable: &str) -> anyhow::Result<()> {
     let certificate = match std::env::var_os(variable) {
         Some(path) => {
             println!("cargo::rerun-if-changed={}", PathBuf::from(&path).display());
-            std::fs::read(&path).map_err(|error| format!("reading {variable}: {error}"))?
+            std::fs::read(&path).with_context(|| format!("reading {variable}"))?
         }
         None => Vec::new(),
     };

@@ -29,7 +29,7 @@ cargo run --bin ui-linux -- chat
 
 In the page, the red arrow starts a new session and the red x ends it, after which the runner stops. In the terminal chat, Ctrl+R and Ctrl+D do the same, and Ctrl+C only disconnects.
 
-Settings, including the provider, ports and which tools the agent gets, are in [`package/agent.toml`](package/agent.toml), whose comments explain each one.
+Settings, including the provider, ports and which tools the agent gets, are in [`package/agent.toml`](package/agent.toml), and the ESP32 firmware's in [`package/esp32.toml`](package/esp32.toml), whose comments explain each one.
 
 To try it without an API key, run `script/demo.sh` (the web page) or `script/demo.sh term` (the terminal chat); [`crates/e2e/src/bin/demo.rs`](crates/e2e/src/bin/demo.rs) says what it does.
 

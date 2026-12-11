@@ -8,11 +8,11 @@
 //! cargo run --release   # flashes with espflash and opens the serial monitor
 //! ```
 //!
-//! Secrets and config are read at build time and end up in the image: `[agent]`, `[esp32]` and
-//! `[runner].allowed_origins` from `package/agent.toml`, and the key and CA certificate of its provider
-//! (`<PROVIDER>_API_KEY` and `<PROVIDER>_CA_CERT`). Only Anthropic has been tried on the chip.
-//! The serial log prints the device's address once DHCP is done; point a client at
-//! `ws://<address>:<listen_port>/ws`, with the port from `[esp32]`.
+//! Secrets and config are read at build time and end up in the image: the settings in
+//! `package/esp32.toml`, whose comments explain each one, and the key and CA certificate of its
+//! provider (`<PROVIDER>_API_KEY` and `<PROVIDER>_CA_CERT`). Only Anthropic has been tried on the
+//! chip. The serial log prints the device's address once DHCP is done; point a client at
+//! `ws://<address>:<listen_port>/ws`, with the port from `[runner]`.
 //!
 //! Without a CA certificate the device refuses to call the API. The certificate is the DER root
 //! of the API host's chain: run `openssl s_client -connect <api host>:443 -showcerts` on a
@@ -23,8 +23,7 @@
 //!
 //! The agent's memory notes live in the `memory` partition of `partitions.csv`, which
 //! `espflash.toml` makes espflash write, and survive restarts and reflashing; erase them with
-//! `espflash erase-parts memory`. The session lives in RAM, so a restart loses it, and
-//! `[esp32].max_tokens` replaces `[agent].max_tokens` because a whole reply is held in memory.
+//! `espflash erase-parts memory`. The session lives in RAM, so a restart loses it.
 //! Running out of heap cannot be returned as an error: the panic handler prints a backtrace and
 //! restarts the chip, as does any startup error after a 10 second pause. While idle, Wi-Fi modem
 //! power saving lets the radio sleep between DTIM beacons; deep sleep would drop Wi-Fi and the
@@ -35,7 +34,6 @@
 
 extern crate alloc;
 
-mod config;
 mod network;
 mod platform;
 mod secrets;
@@ -43,13 +41,14 @@ mod websocket;
 mod wifi;
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use embassy_executor::Spawner;
 use embassy_net::Stack;
+use esp_hal::peripherals::{FLASH, TSENS};
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
+use esp_radio::wifi::sniffer::Sniffer as RadioSniffer;
 use llm::transport::Transport;
 use runner::agent::Agent;
 use runner::clients::ClientsConfig;
@@ -60,6 +59,7 @@ use runner::session::Session;
 use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::{AnyTool, Toolbox};
+use runner_esp32::config::{Config, ToolsConfig};
 use runner_esp32::memory::FlashMemory;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
@@ -68,7 +68,6 @@ use runner_esp32::tools::status::StatusTool;
 
 use esp_backtrace as _;
 
-use config::Config;
 use platform::chip::EspChip;
 use platform::clock::EmbassyClock;
 use platform::credentials::ApiKey;
@@ -82,6 +81,10 @@ use platform::timer::EmbassyTimer;
 use secrets::Secrets;
 
 esp_bootloader_esp_idf::esp_app_desc!();
+
+mod config {
+    include!(concat!(env!("OUT_DIR"), "/config.rs"));
+}
 
 const HEAP_BYTES: usize = 160 * 1024;
 const RECLAIMED_HEAP_BYTES: usize = 64 * 1024;
@@ -107,19 +110,24 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
         TimerGroup::new(peripherals.TIMG0).timer0,
         peripherals.FROM_CPU_INTR0,
     );
-    let config = config::built_in()?;
+    let config = config::built_in();
     let secrets = secrets::built_in()?;
-    let memory = platform::memory::open(peripherals.FLASH).await?;
+    let memory = open_memory(&config.tools, peripherals.FLASH).await?;
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
-    let sniffer = EspSniffer::new(controller.sniffer());
+    let sniffer = controller.sniffer();
     spawner.spawn(wifi::stay_connected(controller)?);
     let stack = network::start(spawner, station)?;
     let hub = start_hub().await?;
-    let clients = leak(config.clients.clone());
-    serve_clients(spawner, stack, hub, clients, config.esp32.listen_port)?;
-    network::announce(stack, config.esp32.listen_port).await;
-    let chip = EspChip::new(peripherals.TSENS, stack)?;
-    let tools = device_tools(hub, stack, sniffer, chip, memory);
+    let clients = leak(config.runner.clients.clone());
+    serve_clients(spawner, stack, hub, clients, config.runner.listen_port)?;
+    network::announce(stack, config.runner.listen_port).await;
+    let devices = Devices {
+        stack,
+        sniffer,
+        sensor: peripherals.TSENS,
+        memory,
+    };
+    let tools = device_tools(hub, &config.tools, devices)?;
     build_agent(hub, stack, config, &secrets, tools).run().await;
     Ok(())
 }
@@ -171,22 +179,56 @@ fn build_agent(
     .with_power_saving(Box::new(WifiPowerSaving))
 }
 
+struct Devices {
+    stack: Stack<'static>,
+    sniffer: RadioSniffer,
+    sensor: TSENS<'static>,
+    memory: Option<&'static FlashMemory<PartitionFlash>>,
+}
+
 fn device_tools(
     hub: &'static Hub,
+    kits: &ToolsConfig,
+    devices: Devices,
+) -> anyhow::Result<Toolbox> {
+    let mut tools = network_tools(kits, devices.stack, devices.sniffer);
+    if kits.status.is_some() {
+        let chip = EspChip::new(devices.sensor, devices.stack)?;
+        tools.push(Box::new(StatusTool::new(chip)));
+    }
+    tools.push(Box::new(WakeAfterTool::new(hub)));
+    if let Some(memory) = devices.memory {
+        tools.extend(memory_tools(memory));
+    }
+    Ok(Toolbox::new(tools))
+}
+
+fn network_tools(
+    kits: &ToolsConfig,
     stack: Stack<'static>,
-    sniffer: EspSniffer,
-    chip: EspChip,
-    memory: &'static FlashMemory<PartitionFlash>,
-) -> Toolbox {
-    let mut tools: Vec<Box<dyn AnyTool>> = vec![
-        Box::new(DiscoverTool::new(EspMulticast::new(stack))),
-        Box::new(ScanTool::new(RadioScanner)),
-        Box::new(SniffTool::new(sniffer)),
-        Box::new(StatusTool::new(chip)),
-        Box::new(WakeAfterTool::new(hub)),
-    ];
-    tools.extend(memory_tools(memory));
-    Toolbox::new(tools)
+    sniffer: RadioSniffer,
+) -> Vec<Box<dyn AnyTool>> {
+    let mut tools: Vec<Box<dyn AnyTool>> = Vec::new();
+    if kits.discover.is_some() {
+        tools.push(Box::new(DiscoverTool::new(EspMulticast::new(stack))));
+    }
+    if kits.scan.is_some() {
+        tools.push(Box::new(ScanTool::new(RadioScanner)));
+    }
+    if kits.sniff.is_some() {
+        tools.push(Box::new(SniffTool::new(EspSniffer::new(sniffer))));
+    }
+    tools
+}
+
+async fn open_memory(
+    kits: &ToolsConfig,
+    flash: FLASH<'static>,
+) -> anyhow::Result<Option<&'static FlashMemory<PartitionFlash>>> {
+    match kits.memory {
+        Some(_) => Ok(Some(platform::memory::open(flash).await?)),
+        None => Ok(None),
+    }
 }
 
 // A panic has already been printed with its backtrace; restarting gets the device serving again.

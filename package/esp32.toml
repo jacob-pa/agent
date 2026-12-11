@@ -1,0 +1,53 @@
+# The ESP32 firmware's settings. They are read when the firmware is built, not on the chip, so a
+# wrong or misspelt setting fails the build. Rebuild and reflash to change them. A setting shown
+# commented out is its default. Secrets are not kept here: see crates/runner-esp32/src/main.rs.
+
+[agent]
+model = "claude-opus-5-5"
+# anthropic | openai | gemini. Only anthropic has been tried on the chip, and the API's root CA
+# certificate must be given when building (<PROVIDER>_CA_CERT).
+# provider = "anthropic"
+# api_base defaults to the provider's own API.
+# Required in practice: the default of 32000 is refused, because the whole reply is held in RAM
+# and the chip holds at most 4096.
+max_tokens = 4096
+# Passed to the provider as is; see package/agent.toml for the values each provider accepts.
+effort = "medium"
+# summarized: stream a readable summary of the model's thinking; omitted: hide it.
+# thinking_display = "summarized"
+# Anthropic only: server-side fallback to another model if a request is declined by safety classifiers.
+# fallbacks = true
+# Model calls allowed in one turn before the agent stops. The session is held in RAM, so a long
+# turn can run the chip out of memory, which restarts it.
+# max_steps_per_turn = 100
+# system_prompt = "You are a helpful assistant running as an agent. Answer the user's messages directly and concisely."
+
+[runner]
+# Required. The chip listens on every address it has, so anyone on its network who reaches this
+# port can drive the agent and its tools. Clients connect to ws://<address>:<port>/ws.
+listen_port = 7801
+# Browser pages (their origin: scheme, host and port) allowed to connect; clients that are not
+# browsers send no origin and are let in. No browser is let in unless listed. This is the page
+# `ui-linux web` serves with package/agent.toml, with its runner_url pointed at the chip.
+allowed_origins = ["http://127.0.0.1:7800"]
+
+# Each [tools.<name>] section present gives the agent that kit of tools; leave a section out and
+# the firmware does not build them. None takes settings. Use the network kits (discover, scan,
+# sniff) only on networks you own or may test.
+
+# discover: discover_devices asks the local network over mDNS and SSDP which devices are on it.
+[tools.discover]
+
+# scan: scan_wifi lists the Wi-Fi networks in range.
+[tools.scan]
+
+# sniff: sniff_stations puts the radio in promiscuous mode for a while and counts the radios and
+# networks it hears, by MAC address.
+[tools.sniff]
+
+# status: chip_status reports the chip's temperature, heap, uptime, last reset and Wi-Fi link.
+[tools.status]
+
+# memory: named text notes kept in the `memory` flash partition, which survive restarts and
+# reflashing. Erase them with `espflash erase-parts memory`.
+[tools.memory]
