@@ -1,5 +1,8 @@
 # Coding Rules
 
+## Responses
+- Be very concise. Keep responses minimal and on point, but never omit important information.
+
 ## Layout
 - Keep the top level uncluttered as much as possible, only leave files there that have to be there, put other files in nice subfolders
 
