@@ -59,6 +59,11 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # [tools.services]
 # services = ["nginx", "myapp"]
 
+# network: dns_lookup resolves host names through the system resolver; ping sends ICMP echo
+# requests to any host the agent names, which needs the runner's group in
+# net.ipv4.ping_group_range (most distributions allow every group).
+# [tools.network]
+
 # agents: other runners this agent may ask for help with an ask_agent tool, each under the name
 # the agent knows it by. It does not wait for them; each reply arrives later as a message from
 # that agent, and wait_for_agents waits for those replies. Each request resets the other agent's

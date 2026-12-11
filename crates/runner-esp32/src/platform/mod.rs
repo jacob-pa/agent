@@ -4,6 +4,7 @@ pub mod credentials;
 pub mod http;
 pub mod memory;
 pub mod multicast;
+pub mod network;
 pub mod power;
 pub mod requests;
 pub mod scanner;

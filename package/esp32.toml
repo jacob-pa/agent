@@ -32,7 +32,7 @@ listen_port = 7801
 allowed_origins = ["http://127.0.0.1:7800"]
 
 # Each [tools.<name>] section present gives the agent that kit of tools; leave a section out and
-# the firmware does not build them. None takes settings. The network kits (discover, scan, sniff)
+# the firmware does not build them. None takes settings. The network kits (discover, scan, sniff, network)
 # are left out here: list them only on networks you own or may test.
 
 # discover: discover_devices asks the local network over mDNS and SSDP which devices are on it.
@@ -44,6 +44,10 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # sniff: sniff_stations puts the radio in promiscuous mode for a while and counts the radios and
 # networks it hears, by MAC address.
 # [tools.sniff]
+
+# network: dns_lookup resolves host names (IPv4 only) through the DHCP-given DNS server; ping
+# sends ICMP echo requests to any host the agent names.
+# [tools.network]
 
 # status: chip_status reports the chip's temperature, heap, uptime, last reset and Wi-Fi link.
 [tools.status]

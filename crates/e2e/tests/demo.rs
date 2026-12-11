@@ -41,6 +41,14 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     let (_, reply) = demo.ask("forget wifi").await.unwrap();
     assert!(reply.contains("Deleted \"wifi\"."), "{reply}");
 
+    let (_, reply) = demo.ask("resolve localhost").await.unwrap();
+    assert!(reply.contains("localhost resolves to"), "{reply}");
+    let (_, reply) = demo.ask("ping 127.0.0.1").await.unwrap();
+    assert!(
+        reply.contains("127.0.0.1: 1 of 1 echo requests answered"),
+        "{reply}"
+    );
+
     let (_, reply) = demo.ask("hello").await.unwrap();
     assert!(reply.contains("Try:"), "{reply}");
 
