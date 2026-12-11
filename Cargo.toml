@@ -1,5 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/ui-protocol", "crates/llm", "crates/runner", "crates/runner-linux", "crates/ui-lib", "crates/ui-linux", "crates/ui-web", "crates/e2e"]
+exclude = ["crates/patched"]
 # `cargo build` / `cargo run` at the root skip the wasm client; trunk builds it.
 default-members = ["crates/ui-protocol", "crates/llm", "crates/runner", "crates/runner-linux", "crates/ui-lib", "crates/ui-linux", "crates/e2e"]
+
+# Until schemars builds without atomics; see crates/patched/schemars/PATCHED.md.
+[patch.crates-io]
+schemars = { path = "crates/patched/schemars" }

@@ -1,3 +1,4 @@
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -5,6 +6,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use anyhow::anyhow;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::Deserialize;
 
 pub const MAX_KEY_BYTES: usize = 64;
 
@@ -34,7 +37,8 @@ pub struct Entry {
 }
 
 // A key is also a relative path on Linux, so it can never climb out of the memory folder.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub struct Key(String);
 
 impl Key {
@@ -47,6 +51,28 @@ impl Key {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl TryFrom<String> for Key {
+    type Error = anyhow::Error;
+
+    fn try_from(text: String) -> anyhow::Result<Self> {
+        Self::parse(&text)
+    }
+}
+
+impl JsonSchema for Key {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        "Key".into()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type": "string", "minLength": 1, "maxLength": MAX_KEY_BYTES})
     }
 }
 
@@ -128,6 +154,32 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_key_parses_from_a_valid_string() {
+        let key: Key = serde_json::from_value(serde_json::json!("notes/a")).unwrap();
+        assert_eq!(key, Key::parse("notes/a").unwrap());
+    }
+
+    #[test]
+    fn an_invalid_key_is_refused_while_parsing() {
+        let parsed = serde_json::from_value::<Key>(serde_json::json!("../x"));
+        assert!(
+            parsed
+                .unwrap_err()
+                .to_string()
+                .starts_with("invalid key \"../x\"")
+        );
+    }
+
+    #[test]
+    fn the_schema_states_the_length_limits() {
+        assert_eq!(Key::schema_name(), "Key");
+        assert_eq!(
+            crate::tools::input::schema::<Key>(),
+            serde_json::json!({"type": "string", "minLength": 1, "maxLength": 64})
+        );
     }
 
     #[test]

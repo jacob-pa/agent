@@ -3,29 +3,45 @@ use alloc::format;
 use alloc::string::String;
 
 use anyhow::bail;
-use llm::conversation::ToolSpec;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use super::{KEPT_ACROSS_RESTARTS, Usage, bytes, key_in, key_schema, text_in};
+use super::{KEPT_ACROSS_RESTARTS, KEY_RULES, Usage, bytes};
 use crate::platform::memory::{Key, Limits, Memory};
 use crate::tools::Tool;
-
-const MEMORY_SET: &str = "memory_set";
 
 pub struct SetTool<M: 'static> {
     memory: &'static M,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetInput {
+    #[schemars(description = format!("The note's key. {KEY_RULES}"))]
+    key: Key,
+    #[schemars(description = "The note's text.")]
+    value: String,
+}
+
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for SetTool<M> {
-    fn spec(&self) -> ToolSpec {
-        set_spec(self.memory.limits())
+    type Input = SetInput;
+
+    const NAME: &'static str = "memory_set";
+
+    fn description(&self) -> String {
+        format!(
+            "Save a text note under a key in your memory, replacing any note already there. \
+            {KEPT_ACROSS_RESTARTS} Save what will help you later: facts you found, settings, \
+            decisions. {}",
+            limits_text(self.memory.limits())
+        )
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let key = key_in(input)?;
-        let value = text_in(input, "value")?;
+    async fn run(&self, input: SetInput) -> anyhow::Result<String> {
+        let SetInput { key, value } = input;
+        let value = value.as_str();
         let limits = self.memory.limits();
         check_size(value, limits.max_value_bytes)?;
         let usage = match limits.max_keys {
@@ -50,26 +66,6 @@ impl<M: Memory> SetTool<M> {
             bail!("the memory already holds {max} keys, the most it can; delete one first");
         }
         Ok(Usage { used, max })
-    }
-}
-
-fn set_spec(limits: Limits) -> ToolSpec {
-    ToolSpec {
-        name: MEMORY_SET.into(),
-        description: format!(
-            "Save a text note under a key in your memory, replacing any note already there. \
-            {KEPT_ACROSS_RESTARTS} Save what will help you later: facts you found, settings, \
-            decisions. {}",
-            limits_text(limits)
-        ),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "key": key_schema("The note's key."),
-                "value": {"type": "string", "description": "The note's text."},
-            },
-            "required": ["key", "value"],
-        }),
     }
 }
 
@@ -112,8 +108,11 @@ mod tests {
     use anyhow::anyhow;
 
     use super::super::tests::{FLASH, FOLDER, key, memory};
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::platform::memory::{Entry, MemorySpy};
+    use crate::tools::AnyTool;
 
     fn holding(limits: Limits, keys: &[&str]) -> &'static MemorySpy {
         let memory = memory(limits);
@@ -130,7 +129,7 @@ mod tests {
     }
 
     async fn set(memory: &'static MemorySpy, input: Value) -> anyhow::Result<String> {
-        SetTool::new(memory).run(&input).await
+        SetTool::new(memory).call(&input).await
     }
 
     fn numbered_keys(count: usize) -> Vec<String> {
@@ -239,7 +238,10 @@ mod tests {
     async fn the_value_must_be_a_string() {
         let memory = holding(FLASH, &[]);
         let error = set(memory, json!({"key": "a", "value": 5})).await;
-        assert_eq!(error.unwrap_err().to_string(), "value must be a string");
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "invalid input: invalid type: integer `5`, expected a string"
+        );
         assert!(memory.set.arguments.is_empty());
     }
 
@@ -247,7 +249,22 @@ mod tests {
     async fn a_bad_key_never_reaches_the_memory() {
         let memory = holding(FLASH, &[]);
         let error = set(memory, json!({"key": "", "value": "x"})).await;
-        assert!(error.unwrap_err().to_string().starts_with("invalid key"));
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "invalid input: invalid key \"\": it is empty"
+        );
+        assert!(memory.set.arguments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_fields_never_reach_the_memory() {
+        let memory = holding(FLASH, &[]);
+        let input = json!({"key": "a", "value": "x", "append": true});
+        let error = set(memory, input).await.unwrap_err().to_string();
+        assert!(
+            error.starts_with("invalid input: unknown field `append`"),
+            "{error}"
+        );
         assert!(memory.set.arguments.is_empty());
     }
 

@@ -4,11 +4,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use anyhow::anyhow;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use crate::hub::{Hub, Waited};
 use crate::tools::Tool;
-use llm::conversation::ToolSpec;
 
 const WAIT_FOR_AGENTS: &str = "wait_for_agents";
 const NOTHING_TO_WAIT_FOR: &str = "Nothing to wait for: no request to those agents is outstanding. \
@@ -19,15 +19,28 @@ pub struct WaitForAgentsTool {
     agents: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaitForAgentsInput {
+    #[schemars(
+        description = "The agents to wait for. Leave it out to wait for every agent you asked."
+    )]
+    agents: Option<Vec<String>>,
+}
+
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tool for WaitForAgentsTool {
-    fn spec(&self) -> ToolSpec {
-        wait_for_agents_spec(&self.agents)
+    type Input = WaitForAgentsInput;
+
+    const NAME: &'static str = WAIT_FOR_AGENTS;
+
+    fn description(&self) -> String {
+        DESCRIPTION.to_string()
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let named = self.named(input)?;
+    async fn run(&self, input: WaitForAgentsInput) -> anyhow::Result<String> {
+        let named = self.named(input.agents)?;
         let awaited = self.hub.lock().await.outstanding_among(&named);
         if awaited.is_empty() {
             return Ok(NOTHING_TO_WAIT_FOR.into());
@@ -44,25 +57,13 @@ impl WaitForAgentsTool {
         Self { hub, agents }
     }
 
-    fn named(&self, input: &Value) -> anyhow::Result<Vec<String>> {
-        match input.get("agents") {
-            None | Some(Value::Null) => Ok(self.agents.clone()),
-            Some(Value::Array(names)) => names.iter().map(|name| self.known(name)).collect(),
-            Some(_) => Err(not_a_list()),
+    fn named(&self, agents: Option<Vec<String>>) -> anyhow::Result<Vec<String>> {
+        let named = agents.unwrap_or_else(|| self.agents.clone());
+        if let Some(unknown) = named.iter().find(|name| !self.agents.contains(name)) {
+            return Err(anyhow!("there is no agent called {unknown}"));
         }
+        Ok(named)
     }
-
-    fn known(&self, name: &Value) -> anyhow::Result<String> {
-        let name = name.as_str().ok_or_else(not_a_list)?;
-        if !self.agents.iter().any(|agent| agent == name) {
-            return Err(anyhow!("there is no agent called {name}"));
-        }
-        Ok(name.into())
-    }
-}
-
-fn not_a_list() -> anyhow::Error {
-    anyhow!("agents must be a list of agent names")
 }
 
 fn answered(agents: &[String]) -> String {
@@ -88,23 +89,6 @@ fn listed(agents: &[String]) -> String {
     }
 }
 
-fn wait_for_agents_spec(agents: &[String]) -> ToolSpec {
-    ToolSpec {
-        name: WAIT_FOR_AGENTS.into(),
-        description: DESCRIPTION.to_string(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "agents": {
-                    "type": "array",
-                    "items": {"type": "string", "enum": agents},
-                    "description": "The agents to wait for. Leave it out to wait for every agent you asked.",
-                },
-            },
-        }),
-    }
-}
-
 const DESCRIPTION: &str = "Wait for the replies of agents you asked, before going on. Waits for \
      every agent with a request outstanding, or only those listed. Returns once they have all \
      answered, and their replies follow as messages from them. Returns early if the user sends a \
@@ -116,8 +100,11 @@ mod tests {
     use alloc::vec;
     use std::time::Duration;
 
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::hub::test_hub;
+    use crate::tools::AnyTool;
 
     fn names(agents: &[&str]) -> Vec<String> {
         agents.iter().map(|&agent| agent.into()).collect()
@@ -138,22 +125,23 @@ mod tests {
 
     async fn run_soon(hub: &'static Hub, input: Value) -> Option<String> {
         let waiting = tool(hub);
-        let run = waiting.run(&input);
+        let run = waiting.call(&input);
         let ran = tokio::time::timeout(Duration::from_millis(10), run).await;
         ran.ok().map(Result::unwrap)
     }
 
     fn spawn_run(hub: &'static Hub, input: Value) -> tokio::task::JoinHandle<String> {
-        tokio::spawn(async move { tool(hub).run(&input).await.unwrap() })
+        tokio::spawn(async move { tool(hub).call(&input).await.unwrap() })
     }
 
     #[test]
-    fn the_spec_lists_the_agents_that_may_be_waited_for() {
-        let spec = wait_for_agents_spec(&names(&["a", "b"]));
+    fn the_spec_takes_an_optional_list_of_agents() {
+        let (hub, _) = test_hub(vec![]);
+        let spec = WaitForAgentsTool::new(hub, names(&["a", "b"])).spec();
         assert_eq!(spec.name, "wait_for_agents");
         assert_eq!(spec.description, DESCRIPTION);
         let items = &spec.input_schema["properties"]["agents"]["items"];
-        assert_eq!(items["enum"], json!(["a", "b"]));
+        assert_eq!(items, &json!({"type": "string"}));
         assert!(spec.input_schema.get("required").is_none());
     }
 
@@ -205,7 +193,7 @@ mod tests {
     async fn a_new_message_from_the_user_stops_the_wait() {
         let hub = hub_asking(&["a", "b"]).await;
         hub.submit("go").await.unwrap();
-        let waiting = spawn_run(hub, Value::Null);
+        let waiting = spawn_run(hub, json!({}));
         tokio::task::yield_now().await;
         hub.submit("never mind").await.unwrap();
         assert_eq!(
@@ -218,7 +206,7 @@ mod tests {
     #[tokio::test]
     async fn an_agent_not_configured_cannot_be_waited_for() {
         let error = tool(hub_asking(&[]).await)
-            .run(&json!({"agents": ["a", "z"]}))
+            .call(&json!({"agents": ["a", "z"]}))
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "there is no agent called z");
@@ -228,8 +216,11 @@ mod tests {
     async fn agents_must_be_a_list_of_names() {
         let waiting = tool(hub_asking(&[]).await);
         for agents in [json!("a"), json!([1])] {
-            let error = waiting.run(&json!({ "agents": agents })).await.unwrap_err();
-            assert_eq!(error.to_string(), "agents must be a list of agent names");
+            let error = waiting
+                .call(&json!({ "agents": agents }))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().starts_with("invalid input: invalid type"));
         }
     }
 

@@ -6,13 +6,14 @@ use alloc::format;
 use alloc::string::String;
 use core::time::Duration;
 
-use anyhow::{Context, anyhow};
-use serde_json::{Value, json};
+use anyhow::anyhow;
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use super::Tool;
+use super::input::WholeNumber;
 use crate::hub::Hub;
 use crate::wake_ups::{MAX_PENDING, WakeUp};
-use llm::conversation::ToolSpec;
 
 pub const MAX_SECONDS: u64 = 24 * 60 * 60;
 
@@ -20,16 +21,38 @@ pub struct WakeAfterTool {
     hub: &'static Hub,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WakeAfterInput {
+    #[schemars(description = "How long from now to wake.")]
+    seconds: WholeNumber<1, MAX_SECONDS>,
+    #[schemars(description = "What to do on waking; it comes back to you in the message.")]
+    note: String,
+}
+
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl Tool for WakeAfterTool {
-    fn spec(&self) -> ToolSpec {
-        spec()
+    type Input = WakeAfterInput;
+
+    const NAME: &'static str = "wake_after";
+
+    fn description(&self) -> String {
+        format!(
+            "Set a wake-up: after the given time you receive a message from \"{}\" carrying your \
+             note, which starts a new turn if you are idle. Use it to check on something later, \
+             then end your turn rather than waiting. Any message that arrives sooner wakes you \
+             as usual, and the wake-up still comes later. At most {MAX_PENDING} may be set at once.",
+            crate::wake_ups::SENDER
+        )
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let wake_up = wake_up(input)?;
-        let seconds = wake_up.after.as_secs();
+    async fn run(&self, input: WakeAfterInput) -> anyhow::Result<String> {
+        let seconds = input.seconds.get();
+        let wake_up = WakeUp {
+            after: Duration::from_secs(seconds),
+            note: input.note,
+        };
         self.hub
             .schedule_wake_up(wake_up)
             .await
@@ -47,63 +70,15 @@ impl WakeAfterTool {
     }
 }
 
-fn wake_up(input: &Value) -> anyhow::Result<WakeUp> {
-    Ok(WakeUp {
-        after: Duration::from_secs(seconds(input)?),
-        note: note(input)?,
-    })
-}
-
-fn seconds(input: &Value) -> anyhow::Result<u64> {
-    let seconds = input["seconds"]
-        .as_u64()
-        .context("seconds must be a whole number")?;
-    if !(1..=MAX_SECONDS).contains(&seconds) {
-        return Err(anyhow!("seconds must be from 1 to {MAX_SECONDS}"));
-    }
-    Ok(seconds)
-}
-
-fn note(input: &Value) -> anyhow::Result<String> {
-    let note = input["note"].as_str().context("note must be text")?;
-    Ok(note.into())
-}
-
-fn spec() -> ToolSpec {
-    ToolSpec {
-        name: "wake_after".into(),
-        description: format!(
-            "Set a wake-up: after the given time you receive a message from \"{}\" carrying your \
-             note, which starts a new turn if you are idle. Use it to check on something later, \
-             then end your turn rather than waiting. Any message that arrives sooner wakes you \
-             as usual, and the wake-up still comes later. At most {MAX_PENDING} may be set at once.",
-            crate::wake_ups::SENDER
-        ),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "seconds": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_SECONDS,
-                    "description": "How long from now to wake.",
-                },
-                "note": {
-                    "type": "string",
-                    "description": "What to do on waking; it comes back to you in the message.",
-                },
-            },
-            "required": ["seconds", "note"],
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
 
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::hub::test_hub;
+    use crate::tools::AnyTool;
 
     fn tool() -> (WakeAfterTool, &'static Hub) {
         let (hub, _) = test_hub(vec![]);
@@ -111,7 +86,7 @@ mod tests {
     }
 
     async fn run(input: Value) -> anyhow::Result<String> {
-        tool().0.run(&input).await
+        tool().0.call(&input).await
     }
 
     #[test]
@@ -130,7 +105,7 @@ mod tests {
     async fn a_wake_up_is_scheduled_with_the_time_and_note() {
         let (tool, hub) = tool();
         let output = tool
-            .run(&json!({"seconds": 90, "note": "check the oven"}))
+            .call(&json!({"seconds": 90, "note": "check the oven"}))
             .await
             .unwrap();
         assert!(output.starts_with("You will be woken in 90 seconds"));
@@ -151,7 +126,7 @@ mod tests {
             let error = run(json!({"seconds": seconds, "note": ""})).await;
             assert_eq!(
                 error.unwrap_err().to_string(),
-                "seconds must be from 1 to 86400"
+                format!("invalid input: expected a whole number from 1 to 86400, got {seconds}")
             );
         }
     }
@@ -160,9 +135,11 @@ mod tests {
     async fn seconds_that_are_not_a_whole_number_are_refused() {
         for seconds in [json!(1.5), json!(-1), json!("10"), Value::Null] {
             let error = run(json!({"seconds": seconds, "note": ""})).await;
-            assert_eq!(
-                error.unwrap_err().to_string(),
-                "seconds must be a whole number"
+            assert!(
+                error
+                    .unwrap_err()
+                    .to_string()
+                    .starts_with("invalid input: invalid ")
             );
         }
     }
@@ -170,7 +147,10 @@ mod tests {
     #[tokio::test]
     async fn a_missing_note_is_refused() {
         let error = run(json!({"seconds": 5})).await;
-        assert_eq!(error.unwrap_err().to_string(), "note must be text");
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "invalid input: missing field `note`"
+        );
     }
 
     #[tokio::test]
@@ -178,9 +158,9 @@ mod tests {
         let (tool, _) = tool();
         let input = json!({"seconds": 5, "note": ""});
         for _ in 0..MAX_PENDING {
-            tool.run(&input).await.unwrap();
+            tool.call(&input).await.unwrap();
         }
-        let error = tool.run(&input).await.unwrap_err();
+        let error = tool.call(&input).await.unwrap_err();
         assert_eq!(
             error.to_string(),
             "8 wake-ups are already set; wait for one first"

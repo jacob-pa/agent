@@ -7,23 +7,20 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use llm::conversation::ToolSpec;
 use runner::tools::Tool;
-use serde_json::Value;
+use runner::tools::input::WholeNumber;
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use crate::tools::mac::{Mac, MacAddress, is_locally_administered};
-use crate::tools::seconds::SecondsRange;
 
 pub use census::Census;
 pub use frame::Role;
 
 use census::Radio;
 
-const SNIFF_STATIONS: &str = "sniff_stations";
-const SECONDS: SecondsRange = SecondsRange {
-    default: 10,
-    max: 60,
-};
+const DEFAULT_SECONDS: u64 = 10;
+const MAX_SECONDS: u64 = 60;
 
 #[cfg_attr(test, autospy::autospy)]
 #[async_trait::async_trait(?Send)]
@@ -35,14 +32,31 @@ pub struct SniffTool<S> {
     sniffer: S,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SniffInput {
+    #[schemars(description = format!("How long to listen, in seconds. Defaults to {DEFAULT_SECONDS}."))]
+    seconds: Option<WholeNumber<1, MAX_SECONDS>>,
+}
+
 #[async_trait::async_trait(?Send)]
 impl<S: Sniffer> Tool for SniffTool<S> {
-    fn spec(&self) -> ToolSpec {
-        sniff_spec()
+    type Input = SniffInput;
+
+    const NAME: &'static str = "sniff_stations";
+
+    fn description(&self) -> String {
+        "Listen to raw Wi-Fi frames on the device's own channel and list every radio heard: \
+         access points (with network names from their beacons), stations talking to an access \
+         point, and phones probing for networks. Payloads are encrypted, so this gives only MAC \
+         address, frame count and average signal; it finds devices that never announce \
+         themselves. No vendor list is built in: any vendor you name from a MAC prefix is a \
+         guess, and locally administered (randomised) MACs carry no vendor at all."
+            .into()
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let seconds = SECONDS.read(input)?;
+    async fn run(&self, input: SniffInput) -> anyhow::Result<String> {
+        let seconds = input.seconds.map_or(DEFAULT_SECONDS, WholeNumber::get);
         let census = self.sniffer.listen(Duration::from_secs(seconds)).await?;
         Ok(report(&census, seconds))
     }
@@ -51,20 +65,6 @@ impl<S: Sniffer> Tool for SniffTool<S> {
 impl<S: Sniffer> SniffTool<S> {
     pub fn new(sniffer: S) -> Self {
         Self { sniffer }
-    }
-}
-
-fn sniff_spec() -> ToolSpec {
-    ToolSpec {
-        name: SNIFF_STATIONS.into(),
-        description: "Listen to raw Wi-Fi frames on the device's own channel and list every \
-            radio heard: access points (with network names from their beacons), stations talking \
-            to an access point, and phones probing for networks. Payloads are encrypted, so this \
-            gives only MAC address, frame count and average signal; it finds devices that never \
-            announce themselves. No vendor list is built in: any vendor you name from a MAC prefix \
-            is a guess, and locally administered (randomised) MACs carry no vendor at all."
-            .into(),
-        input_schema: SECONDS.schema("How long to listen, in seconds."),
     }
 }
 
@@ -152,6 +152,7 @@ mod tests {
 
     use super::frame::tests::{AP, OTHER, PHONE, beacon, probe_request, station_data};
     use super::*;
+    use runner::tools::AnyTool;
 
     fn census_of(frames: &[(Vec<u8>, i8)]) -> Census {
         let mut census = Census::new();
@@ -169,16 +170,19 @@ mod tests {
 
     async fn output_for(census: Census) -> String {
         let tool = SniffTool::new(sniffer_returning(census));
-        tool.run(&json!({})).await.unwrap()
+        tool.call(&json!({})).await.unwrap()
     }
 
     #[test]
     fn is_named_sniff_stations() {
         let tool = SniffTool::new(SnifferSpy::default());
         assert_eq!(tool.spec().name, "sniff_stations");
+        let seconds = &tool.spec().input_schema["properties"]["seconds"];
+        assert_eq!(seconds["minimum"], 1);
+        assert_eq!(seconds["maximum"], 60);
         assert_eq!(
-            sniff_spec().input_schema["properties"]["seconds"]["maximum"],
-            60
+            seconds["description"],
+            "How long to listen, in seconds. Defaults to 10."
         );
     }
 
@@ -186,17 +190,37 @@ mod tests {
     async fn listens_for_ten_seconds_by_default() {
         let sniffer = sniffer_returning(Census::new());
         SniffTool::new(sniffer.clone())
-            .run(&json!({}))
+            .call(&json!({}))
             .await
             .unwrap();
         assert_eq!(sniffer.listen.arguments, [Duration::from_secs(10)]);
     }
 
     #[tokio::test]
+    async fn null_seconds_mean_the_default() {
+        let sniffer = sniffer_returning(Census::new());
+        let tool = SniffTool::new(sniffer.clone());
+        tool.call(&json!({"seconds": null})).await.unwrap();
+        assert_eq!(sniffer.listen.arguments, [Duration::from_secs(10)]);
+    }
+
+    #[tokio::test]
+    async fn unknown_fields_are_rejected_without_listening() {
+        let sniffer = SnifferSpy::default();
+        let tool = SniffTool::new(sniffer.clone());
+        let error = tool.call(&json!({"channel": 6})).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid input: unknown field `channel`, expected `seconds`"
+        );
+        assert!(sniffer.listen.arguments.is_empty());
+    }
+
+    #[tokio::test]
     async fn listens_for_the_seconds_asked() {
         let sniffer = sniffer_returning(Census::new());
         let tool = SniffTool::new(sniffer.clone());
-        tool.run(&json!({"seconds": 30})).await.unwrap();
+        tool.call(&json!({"seconds": 30})).await.unwrap();
         assert_eq!(sniffer.listen.arguments, [Duration::from_secs(30)]);
     }
 
@@ -204,10 +228,10 @@ mod tests {
     async fn bad_seconds_are_rejected_without_listening() {
         let sniffer = SnifferSpy::default();
         let tool = SniffTool::new(sniffer.clone());
-        let error = tool.run(&json!({"seconds": 61})).await.unwrap_err();
+        let error = tool.call(&json!({"seconds": 61})).await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "seconds must be a whole number from 1 to 60"
+            "invalid input: expected a whole number from 1 to 60, got 61"
         );
         assert!(sniffer.listen.arguments.is_empty());
     }
@@ -216,7 +240,7 @@ mod tests {
     async fn sniffer_errors_are_returned() {
         let sniffer = SnifferSpy::default();
         sniffer.listen.returns.set([Err(anyhow!("no radio"))]);
-        let error = SniffTool::new(sniffer).run(&json!({})).await;
+        let error = SniffTool::new(sniffer).call(&json!({})).await;
         assert_eq!(error.unwrap_err().to_string(), "no radio");
     }
 

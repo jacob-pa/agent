@@ -3,19 +3,21 @@ use std::process::Output;
 use super::render::{PROPERTIES, render};
 use super::services::Services;
 use crate::tools::services::program::Program;
-use crate::tools::services::unit_name::check_service_name;
+use crate::tools::services::unit_name::ServiceName;
 
 pub struct Systemctl {
     program: Program,
 }
 
 impl Services for Systemctl {
-    fn status(&self, service: String) -> anyhow::Result<String> {
-        check_service_name(&service)?;
-        let output = self.show(&service)?;
+    fn status(&self, service: ServiceName) -> anyhow::Result<String> {
+        let output = self.show(service.as_str())?;
         let errors = String::from_utf8_lossy(&output.stderr);
         self.program.check_exit(output.status, &errors)?;
-        Ok(render(&service, &String::from_utf8_lossy(&output.stdout)))
+        Ok(render(
+            service.as_str(),
+            &String::from_utf8_lossy(&output.stdout),
+        ))
     }
 }
 
@@ -77,16 +79,6 @@ mod tests {
         let systemctl = fake("echo 'no bus' >&2; exit 1");
         let error = systemctl.status("web".into()).unwrap_err();
         assert_eq!(error.to_string(), "systemctl failed: no bus");
-    }
-
-    #[test]
-    fn bad_service_names_are_refused_before_running() {
-        let systemctl = fake("touch should-not-run");
-        let error = systemctl.status("--root=/".into()).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "the service name may only hold letters, digits and : - _ . @ \\"
-        );
     }
 
     #[test]

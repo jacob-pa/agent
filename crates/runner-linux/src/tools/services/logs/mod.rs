@@ -8,32 +8,49 @@ mod render;
 
 use std::sync::Arc;
 
-use anyhow::{Context, bail};
-use llm::conversation::ToolSpec;
+use anyhow::Context;
 use runner::tools::Tool;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 pub use journal::Journal;
 pub use journalctl::Journalctl;
 
-use crate::tools::input::{positive, string};
+use crate::tools::input::{Count, count_or};
+use crate::tools::services::unit_name::ServiceName;
 use journal::{LogEnd, LogRequest};
 
-const SERVICE_LOGS: &str = "service_logs";
 const DEFAULT_LIMIT: usize = 200;
 
 pub struct ServiceLogsTool<J> {
     journal: Arc<J>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceLogsInput {
+    #[schemars(description = "The service's unit name, such as nginx or nginx.service.")]
+    service: ServiceName,
+    #[schemars(description = "end reads the newest lines, start the oldest. Defaults to end.")]
+    from: Option<LogEnd>,
+    #[schemars(description = format!("Most lines to read. Defaults to {DEFAULT_LIMIT}."))]
+    limit: Option<Count>,
+}
+
 #[async_trait::async_trait]
 impl<J: Journal> Tool for ServiceLogsTool<J> {
-    fn spec(&self) -> ToolSpec {
-        service_logs_spec()
+    type Input = ServiceLogsInput;
+
+    const NAME: &'static str = "service_logs";
+
+    fn description(&self) -> String {
+        "Read the system journal of one systemd service, oldest first. Read from the end for its \
+         newest lines or from the start for its oldest, and pass limit to choose how many lines."
+            .into()
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let request = parse_input(input)?;
+    async fn run(&self, input: ServiceLogsInput) -> anyhow::Result<String> {
+        let request = log_request(input);
         let journal = Arc::clone(&self.journal);
         tokio::task::spawn_blocking(move || journal.read(request))
             .await
@@ -49,40 +66,11 @@ impl<J: Journal> ServiceLogsTool<J> {
     }
 }
 
-fn service_logs_spec() -> ToolSpec {
-    ToolSpec {
-        name: SERVICE_LOGS.into(),
-        description: "Read the system journal of one systemd service, oldest first. \
-            Read from the end for its newest lines or from the start for its oldest, and \
-            pass limit to choose how many lines."
-            .into(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "service": {"type": "string", "description": "The service's unit name, such as nginx or nginx.service."},
-                "from": {"type": "string", "enum": ["start", "end"], "description": "end reads the newest lines, start the oldest. Defaults to end."},
-                "limit": {"type": "integer", "minimum": 1, "description": format!("Most lines to read. Defaults to {DEFAULT_LIMIT}.")},
-            },
-            "required": ["service"],
-        }),
-    }
-}
-
-fn parse_input(input: &Value) -> anyhow::Result<LogRequest> {
-    let service = string(input, "service")?;
-    Ok(LogRequest {
-        service: service.to_owned(),
-        from: log_end(input)?,
-        limit: positive(input, "limit", DEFAULT_LIMIT)?,
-    })
-}
-
-fn log_end(input: &Value) -> anyhow::Result<LogEnd> {
-    match input.get("from") {
-        None | Some(Value::Null) => Ok(LogEnd::End),
-        Some(Value::String(from)) if from == "end" => Ok(LogEnd::End),
-        Some(Value::String(from)) if from == "start" => Ok(LogEnd::Start),
-        Some(_) => bail!("from must be \"start\" or \"end\""),
+fn log_request(input: ServiceLogsInput) -> LogRequest {
+    LogRequest {
+        service: input.service,
+        from: input.from.unwrap_or_default(),
+        limit: count_or(input.limit, DEFAULT_LIMIT),
     }
 }
 
@@ -90,6 +78,8 @@ fn log_end(input: &Value) -> anyhow::Result<LogEnd> {
 mod tests {
     use anyhow::anyhow;
     use journal::JournalSpy;
+    use runner::tools::AnyTool;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -109,35 +99,40 @@ mod tests {
 
     async fn spy_after(input: Value) -> JournalSpy {
         let (tool, journal) = tool();
-        tool.run(&input).await.unwrap();
+        tool.call(&input).await.unwrap();
         journal
     }
 
     async fn error_for(input: Value) -> String {
         let (tool, journal) = tool();
-        let error = tool.run(&input).await.unwrap_err().to_string();
+        let error = tool.call(&input).await.unwrap_err().to_string();
         assert!(journal.read.arguments.is_empty());
         error
     }
 
     #[test]
-    fn is_named_service_logs() {
-        let (tool, _) = tool();
-        assert_eq!(tool.spec().name, "service_logs");
-    }
-
-    #[test]
-    fn spec_requires_only_the_service() {
+    fn the_spec_names_the_tool_and_describes_each_field() {
+        let spec = tool().0.spec();
+        assert_eq!(spec.name, "service_logs");
+        let schema = spec.input_schema;
+        assert_eq!(schema["required"], json!(["service"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["service"]["maxLength"], 256);
         assert_eq!(
-            service_logs_spec().input_schema["required"],
-            json!(["service"])
+            schema["properties"]["from"]["enum"],
+            json!(["start", "end", null])
+        );
+        assert_eq!(schema["properties"]["limit"]["minimum"], 1);
+        assert_eq!(
+            schema["properties"]["limit"]["description"],
+            "Most lines to read. Defaults to 200."
         );
     }
 
     #[tokio::test]
     async fn returns_what_the_journal_gives() {
         let (tool, _) = tool();
-        let output = tool.run(&json!({"service": "web"})).await;
+        let output = tool.call(&json!({"service": "web"})).await;
         assert_eq!(output.unwrap(), "logs");
     }
 
@@ -180,38 +175,68 @@ mod tests {
     async fn journal_errors_are_returned() {
         let (tool, journal) = tool();
         journal.read.returns.set_fn(|_| Err(anyhow!("no journal")));
-        let error = tool.run(&json!({"service": "web"})).await;
+        let error = tool.call(&json!({"service": "web"})).await;
         assert_eq!(error.unwrap_err().to_string(), "no journal");
     }
 
     #[tokio::test]
     async fn missing_service_is_rejected() {
-        assert_eq!(error_for(json!({})).await, "service must be a string");
+        assert_eq!(
+            error_for(json!({})).await,
+            "invalid input: missing field `service`"
+        );
     }
 
     #[tokio::test]
     async fn non_string_service_is_rejected() {
         assert_eq!(
             error_for(json!({"service": 1})).await,
-            "service must be a string"
+            "invalid input: invalid type: integer `1`, expected a string"
         );
     }
 
     #[tokio::test]
     async fn unknown_from_is_rejected() {
         let error = error_for(json!({"service": "web", "from": "middle"})).await;
-        assert_eq!(error, "from must be \"start\" or \"end\"");
+        assert_eq!(
+            error,
+            "invalid input: unknown variant `middle`, expected `start` or `end`"
+        );
     }
 
     #[tokio::test]
     async fn non_string_from_is_rejected() {
         let error = error_for(json!({"service": "web", "from": 1})).await;
-        assert_eq!(error, "from must be \"start\" or \"end\"");
+        assert!(
+            error.starts_with("invalid input: invalid type: integer `1`"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
     async fn zero_limit_is_rejected() {
         let error = error_for(json!({"service": "web", "limit": 0})).await;
-        assert_eq!(error, "limit must be a whole number of at least 1");
+        assert_eq!(
+            error,
+            "invalid input: expected a whole number of at least 1, got 0"
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_service_names_are_rejected() {
+        let error = error_for(json!({"service": "--file=x"})).await;
+        assert_eq!(
+            error,
+            "invalid input: the service name may only hold letters, digits and : - _ . @ \\"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_fields_are_rejected() {
+        let error = error_for(json!({"service": "web", "since": "today"})).await;
+        assert!(
+            error.starts_with("invalid input: unknown field `since`"),
+            "{error}"
+        );
     }
 }

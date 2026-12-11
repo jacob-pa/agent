@@ -11,7 +11,7 @@ mod services;
 
 use anyhow::{Context, anyhow};
 use runner::hub::Hub;
-use runner::tools::Tool;
+use runner::tools::AnyTool;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -22,7 +22,7 @@ const KITS: [Kit; 4] = [
     Kit::of::<agents::AgentsKit>(),
 ];
 
-pub type Tools = Vec<Box<dyn Tool>>;
+pub type Tools = Vec<Box<dyn AnyTool>>;
 
 pub trait ToolKit: DeserializeOwned {
     const NAME: &'static str;

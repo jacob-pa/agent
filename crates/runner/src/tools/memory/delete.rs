@@ -2,28 +2,40 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 
-use llm::conversation::ToolSpec;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use super::{KEPT_ACROSS_RESTARTS, key_in, key_schema, nothing_under};
-use crate::platform::memory::Memory;
+use super::{KEPT_ACROSS_RESTARTS, KEY_RULES, nothing_under};
+use crate::platform::memory::{Key, Memory};
 use crate::tools::Tool;
-
-const MEMORY_DELETE: &str = "memory_delete";
 
 pub struct DeleteTool<M: 'static> {
     memory: &'static M,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteInput {
+    #[schemars(description = format!("The key of the note to delete. {KEY_RULES}"))]
+    key: Key,
+}
+
 #[cfg_attr(feature = "send", async_trait::async_trait)]
 #[cfg_attr(not(feature = "send"), async_trait::async_trait(?Send))]
 impl<M: Memory> Tool for DeleteTool<M> {
-    fn spec(&self) -> ToolSpec {
-        delete_spec()
+    type Input = DeleteInput;
+
+    const NAME: &'static str = "memory_delete";
+
+    fn description(&self) -> String {
+        format!(
+            "Delete the note stored under a key in your memory, for good. \
+            {KEPT_ACROSS_RESTARTS} Delete notes that are wrong or no longer needed."
+        )
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let key = key_in(input)?;
+    async fn run(&self, input: DeleteInput) -> anyhow::Result<String> {
+        let key = input.key;
         Ok(match self.memory.delete(&key).await? {
             true => format!("Deleted \"{key}\"."),
             false => nothing_under(&key),
@@ -37,21 +49,6 @@ impl<M: Memory> DeleteTool<M> {
     }
 }
 
-fn delete_spec() -> ToolSpec {
-    ToolSpec {
-        name: MEMORY_DELETE.into(),
-        description: format!(
-            "Delete the note stored under a key in your memory, for good. \
-            {KEPT_ACROSS_RESTARTS} Delete notes that are wrong or no longer needed."
-        ),
-        input_schema: json!({
-            "type": "object",
-            "properties": {"key": key_schema("The key of the note to delete.")},
-            "required": ["key"],
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
@@ -59,13 +56,16 @@ mod tests {
     use anyhow::anyhow;
 
     use super::super::tests::{FLASH, key, memory};
+    use serde_json::json;
+
     use super::*;
+    use crate::tools::AnyTool;
 
     async fn delete(existed: bool) -> String {
         let memory = memory(FLASH);
         memory.delete.returns.set_fn(move |_| Ok(existed));
         let output = DeleteTool::new(memory)
-            .run(&json!({"key": "old"}))
+            .call(&json!({"key": "old"}))
             .await
             .unwrap();
         assert_eq!(memory.delete.arguments, vec![key("old")]);
@@ -92,8 +92,11 @@ mod tests {
     #[tokio::test]
     async fn a_bad_key_never_reaches_the_memory() {
         let memory = memory(FLASH);
-        let error = DeleteTool::new(memory).run(&json!({})).await;
-        assert_eq!(error.unwrap_err().to_string(), "key must be a string");
+        let error = DeleteTool::new(memory).call(&json!({})).await;
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "invalid input: missing field `key`"
+        );
         assert!(memory.delete.arguments.is_empty());
     }
 
@@ -104,7 +107,7 @@ mod tests {
             .delete
             .returns
             .set_fn(|_| Err(anyhow!("flash failed")));
-        let error = DeleteTool::new(memory).run(&json!({"key": "a"})).await;
+        let error = DeleteTool::new(memory).call(&json!({"key": "a"})).await;
         assert_eq!(error.unwrap_err().to_string(), "flash failed");
     }
 }

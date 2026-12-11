@@ -4,24 +4,21 @@ mod mdns;
 mod ssdp;
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use llm::conversation::ToolSpec;
 use runner::tools::Tool;
-use serde_json::Value;
-
-use crate::tools::seconds::SecondsRange;
+use runner::tools::input::WholeNumber;
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use devices::Devices;
 use dns::Name;
 
-const DISCOVER_DEVICES: &str = "discover_devices";
-const SECONDS: SecondsRange = SecondsRange {
-    default: 3,
-    max: 10,
-};
+const DEFAULT_SECONDS: u64 = 3;
+const MAX_SECONDS: u64 = 10;
 const ROUNDS: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,14 +45,32 @@ pub struct DiscoverTool<M> {
     lan: M,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverInput {
+    #[schemars(description = format!(
+        "How long to wait for answers in total, in seconds. Defaults to {DEFAULT_SECONDS}."
+    ))]
+    seconds: Option<WholeNumber<1, MAX_SECONDS>>,
+}
+
 #[async_trait::async_trait(?Send)]
 impl<M: Multicast> Tool for DiscoverTool<M> {
-    fn spec(&self) -> ToolSpec {
-        discover_spec()
+    type Input = DiscoverInput;
+
+    const NAME: &'static str = "discover_devices";
+
+    fn description(&self) -> String {
+        "Find devices on the local network by asking over mDNS (Bonjour) and SSDP (UPnP), and \
+         list each one that answers by IP address with its host names, the services it offers \
+         and descriptive details such as model or server string. Only devices that run one of \
+         these protocols answer; use sniff_stations to find quiet ones."
+            .into()
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let round = Duration::from_secs(SECONDS.read(input)?) / ROUNDS;
+    async fn run(&self, input: DiscoverInput) -> anyhow::Result<String> {
+        let seconds = input.seconds.map_or(DEFAULT_SECONDS, WholeNumber::get);
+        let round = Duration::from_secs(seconds) / ROUNDS;
         let mut devices = Devices::default();
         let service_types = self
             .ask_mdns(mdns::service_types_query()?, round, &mut devices)
@@ -114,27 +129,16 @@ impl<M: Multicast> DiscoverTool<M> {
     }
 }
 
-fn discover_spec() -> ToolSpec {
-    ToolSpec {
-        name: DISCOVER_DEVICES.into(),
-        description: "Find devices on the local network by asking over mDNS (Bonjour) and SSDP \
-            (UPnP), and list each one that answers by IP address with its host names, the services \
-            it offers and descriptive details such as model or server string. Only devices that \
-            run one of these protocols answer; use sniff_stations to find quiet ones."
-            .into(),
-        input_schema: SECONDS.schema("How long to wait for answers in total, in seconds."),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec;
 
     use anyhow::anyhow;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::dns::tests::{Response, name};
     use super::*;
+    use runner::tools::AnyTool;
 
     const TV: [u8; 4] = [192, 168, 1, 20];
     const NAS: [u8; 4] = [192, 168, 1, 40];
@@ -173,16 +177,18 @@ mod tests {
     }
 
     async fn run(lan: &MulticastSpy, input: Value) -> anyhow::Result<String> {
-        DiscoverTool::new(lan.clone()).run(&input).await
+        DiscoverTool::new(lan.clone()).call(&input).await
     }
 
     #[test]
     fn is_named_discover_devices() {
         let tool = DiscoverTool::new(MulticastSpy::default());
         assert_eq!(tool.spec().name, "discover_devices");
+        let seconds = &tool.spec().input_schema["properties"]["seconds"];
+        assert_eq!(seconds["maximum"], 10);
         assert_eq!(
-            discover_spec().input_schema["properties"]["seconds"]["maximum"],
-            10
+            seconds["description"],
+            "How long to wait for answers in total, in seconds. Defaults to 3."
         );
     }
 
@@ -275,7 +281,7 @@ mod tests {
         let error = run(&lan, json!({"seconds": 0})).await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "seconds must be a whole number from 1 to 10"
+            "invalid input: expected a whole number from 1 to 10, got 0"
         );
         assert!(lan.exchange.arguments.take().is_empty());
     }

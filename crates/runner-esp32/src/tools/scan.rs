@@ -3,13 +3,11 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use llm::conversation::ToolSpec;
 use runner::tools::Tool;
-use serde_json::{Value, json};
+use runner::tools::input::NoInput;
 
 use crate::tools::mac::{Mac, MacAddress};
 
-const SCAN_WIFI: &str = "scan_wifi";
 const MAX_REPORTED: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,11 +31,19 @@ pub struct ScanTool<A> {
 
 #[async_trait::async_trait(?Send)]
 impl<A: AccessPoints> Tool for ScanTool<A> {
-    fn spec(&self) -> ToolSpec {
-        scan_spec()
+    type Input = NoInput;
+
+    const NAME: &'static str = "scan_wifi";
+
+    fn description(&self) -> String {
+        format!(
+            "Scan for nearby Wi-Fi access points and list up to {MAX_REPORTED}, strongest first, \
+             with name, BSSID, channel, signal and security. Takes a second or two, during which \
+             the device's own connection may stall."
+        )
     }
 
-    async fn run(&self, _input: &Value) -> anyhow::Result<String> {
+    async fn run(&self, _input: NoInput) -> anyhow::Result<String> {
         let access_points = self.radio.scan().await?;
         Ok(report(access_points))
     }
@@ -46,18 +52,6 @@ impl<A: AccessPoints> Tool for ScanTool<A> {
 impl<A: AccessPoints> ScanTool<A> {
     pub fn new(radio: A) -> Self {
         Self { radio }
-    }
-}
-
-fn scan_spec() -> ToolSpec {
-    ToolSpec {
-        name: SCAN_WIFI.into(),
-        description: format!(
-            "Scan for nearby Wi-Fi access points and list up to {MAX_REPORTED}, strongest first, \
-            with name, BSSID, channel, signal and security. Takes a second or two, during which \
-            the device's own connection may stall."
-        ),
-        input_schema: json!({"type": "object", "properties": {}}),
     }
 }
 
@@ -105,8 +99,10 @@ fn ssid_label(ssid: &str) -> String {
 #[cfg(test)]
 mod tests {
     use anyhow::anyhow;
+    use serde_json::json;
 
     use super::*;
+    use runner::tools::AnyTool;
 
     fn access_point(ssid: &str, signal_dbm: i8) -> AccessPoint {
         AccessPoint {
@@ -121,7 +117,7 @@ mod tests {
     async fn output_for(access_points: Vec<AccessPoint>) -> String {
         let radio = AccessPointsSpy::default();
         radio.scan.returns.set([Ok(access_points)]);
-        ScanTool::new(radio).run(&json!({})).await.unwrap()
+        ScanTool::new(radio).call(&json!({})).await.unwrap()
     }
 
     #[test]
@@ -129,6 +125,7 @@ mod tests {
         let spec = ScanTool::new(AccessPointsSpy::default()).spec();
         assert_eq!(spec.name, "scan_wifi");
         assert_eq!(spec.input_schema["properties"], json!({}));
+        assert_eq!(spec.input_schema["additionalProperties"], false);
     }
 
     #[tokio::test]
@@ -174,7 +171,7 @@ mod tests {
     async fn scan_errors_are_returned() {
         let radio = AccessPointsSpy::default();
         radio.scan.returns.set([Err(anyhow!("radio busy"))]);
-        let error = ScanTool::new(radio).run(&json!({})).await;
+        let error = ScanTool::new(radio).call(&json!({})).await;
         assert_eq!(error.unwrap_err().to_string(), "radio busy");
     }
 }

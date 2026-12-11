@@ -10,8 +10,9 @@ ESP32_CRATES=(-p ui-protocol -p llm -p runner)
 # single core; the crates linted on their own need to be told the same.
 ESP32_LINT_FLAGS="--cfg portable_atomic_unsafe_assume_single_core"
 MIN_COVERAGE=99
-# The e2e crate is test code, and the web page's browser bindings run only in a browser.
-COVERAGE_IGNORED='crates/(e2e/|ui-web/src/(main\.rs|browser/))'
+# The e2e crate is test code, the web page's browser bindings run only in a browser, and the patched
+# crates are other people's code.
+COVERAGE_IGNORED='crates/(e2e/|patched/|ui-web/src/(main\.rs|browser/))'
 
 main() {
     cd "$(dirname "$0")/.."

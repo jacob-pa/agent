@@ -59,7 +59,7 @@ use runner::platform::store::MemoryStore;
 use runner::session::Session;
 use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
-use runner::tools::{Tool, Toolbox};
+use runner::tools::{AnyTool, Toolbox};
 use runner_esp32::memory::FlashMemory;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
@@ -178,7 +178,7 @@ fn device_tools(
     chip: EspChip,
     memory: &'static FlashMemory<PartitionFlash>,
 ) -> Toolbox {
-    let mut tools: Vec<Box<dyn Tool>> = vec![
+    let mut tools: Vec<Box<dyn AnyTool>> = vec![
         Box::new(DiscoverTool::new(EspMulticast::new(stack))),
         Box::new(ScanTool::new(RadioScanner)),
         Box::new(SniffTool::new(sniffer)),

@@ -4,13 +4,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
-use llm::conversation::ToolSpec;
 use runner::tools::Tool;
-use serde_json::{Value, json};
+use runner::tools::input::NoInput;
 
 use crate::tools::mac::{Mac, MacAddress};
 
-const CHIP_STATUS: &str = "chip_status";
 const CHIP_MODEL: &str = "ESP32-C3";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,11 +49,18 @@ pub struct StatusTool<C> {
 
 #[async_trait::async_trait(?Send)]
 impl<C: Chip> Tool for StatusTool<C> {
-    fn spec(&self) -> ToolSpec {
-        status_spec()
+    type Input = NoInput;
+
+    const NAME: &'static str = "chip_status";
+
+    fn description(&self) -> String {
+        "Report the device's own state: chip model and revision, CPU clock, MAC address, chip \
+         temperature, uptime, why it last reset, heap use, and the Wi-Fi network, channel, signal \
+         and IP address it is on. Answers at once."
+            .into()
     }
 
-    async fn run(&self, _input: &Value) -> anyhow::Result<String> {
+    async fn run(&self, _input: NoInput) -> anyhow::Result<String> {
         Ok(report(&self.chip.status().await))
     }
 }
@@ -63,17 +68,6 @@ impl<C: Chip> Tool for StatusTool<C> {
 impl<C: Chip> StatusTool<C> {
     pub fn new(chip: C) -> Self {
         Self { chip }
-    }
-}
-
-fn status_spec() -> ToolSpec {
-    ToolSpec {
-        name: CHIP_STATUS.into(),
-        description: "Report the device's own state: chip model and revision, CPU clock, MAC \
-            address, chip temperature, uptime, why it last reset, heap use, and the Wi-Fi \
-            network, channel, signal and IP address it is on. Answers at once."
-            .into(),
-        input_schema: json!({"type": "object", "properties": {}}),
     }
 }
 
@@ -180,7 +174,10 @@ fn ip_address(address: Option<Ipv4Addr>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use runner::tools::AnyTool;
 
     fn status() -> ChipStatus {
         ChipStatus {
@@ -206,7 +203,7 @@ mod tests {
     async fn output_for(status: ChipStatus) -> String {
         let chip = ChipSpy::default();
         chip.status.returns.set([status]);
-        StatusTool::new(chip).run(&json!({})).await.unwrap()
+        StatusTool::new(chip).call(&json!({})).await.unwrap()
     }
 
     async fn line_for(status: ChipStatus, label: &str) -> String {
@@ -220,6 +217,7 @@ mod tests {
         let spec = StatusTool::new(ChipSpy::default()).spec();
         assert_eq!(spec.name, "chip_status");
         assert_eq!(spec.input_schema["properties"], json!({}));
+        assert_eq!(spec.input_schema["additionalProperties"], false);
     }
 
     #[tokio::test]

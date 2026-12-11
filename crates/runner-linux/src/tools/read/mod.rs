@@ -12,34 +12,54 @@ mod listing;
 use std::sync::Arc;
 
 use anyhow::Context;
-use llm::conversation::ToolSpec;
 use runner::tools::Tool;
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 pub use confined::ConfinedFolder;
 pub use folder::Folder;
 pub use kit::ReadKit;
 
-use crate::tools::input::{positive, string};
+use crate::tools::input::{Count, count_or};
 use crate::tools::lines::LineWindow;
 
-const READ: &str = "read";
 const DEFAULT_LIMIT: usize = 2000;
 
 pub struct ReadTool<F> {
     folder: Arc<F>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadInput {
+    #[schemars(description = "Relative path of the file or folder.")]
+    path: String,
+    #[schemars(description = "First line to read, from 1. Defaults to 1.")]
+    offset: Option<Count>,
+    #[schemars(description = format!("Most lines to read. Defaults to {DEFAULT_LIMIT}."))]
+    limit: Option<Count>,
+}
+
 #[async_trait::async_trait]
 impl<F: Folder> Tool for ReadTool<F> {
-    fn spec(&self) -> ToolSpec {
-        read_spec()
+    type Input = ReadInput;
+
+    const NAME: &'static str = "read";
+
+    fn description(&self) -> String {
+        "Read a text file, or list a folder (folders end in /), in your working folder. Paths are \
+         relative to it; \"\" or \".\" is the folder itself. Lines are numbered; pass offset and \
+         limit to read part of a long file."
+            .into()
     }
 
-    async fn run(&self, input: &Value) -> anyhow::Result<String> {
-        let (path, window) = parse_input(input)?;
+    async fn run(&self, input: ReadInput) -> anyhow::Result<String> {
+        let window = LineWindow {
+            offset: count_or(input.offset, 1),
+            limit: count_or(input.limit, DEFAULT_LIMIT),
+        };
         let folder = Arc::clone(&self.folder);
-        tokio::task::spawn_blocking(move || folder.read(&path, window))
+        tokio::task::spawn_blocking(move || folder.read(&input.path, window))
             .await
             .context("the read was interrupted")?
     }
@@ -53,38 +73,12 @@ impl<F: Folder> ReadTool<F> {
     }
 }
 
-fn read_spec() -> ToolSpec {
-    ToolSpec {
-        name: READ.into(),
-        description: "Read a text file, or list a folder (folders end in /), in your working \
-            folder. Paths are relative to it; \"\" or \".\" is the folder itself. Lines are \
-            numbered; pass offset and limit to read part of a long file."
-            .into(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "Relative path of the file or folder."},
-                "offset": {"type": "integer", "minimum": 1, "description": "First line to read, from 1. Defaults to 1."},
-                "limit": {"type": "integer", "minimum": 1, "description": format!("Most lines to read. Defaults to {DEFAULT_LIMIT}.")},
-            },
-            "required": ["path"],
-        }),
-    }
-}
-
-fn parse_input(input: &Value) -> anyhow::Result<(String, LineWindow)> {
-    let path = string(input, "path")?;
-    let window = LineWindow {
-        offset: positive(input, "offset", 1)?,
-        limit: positive(input, "limit", DEFAULT_LIMIT)?,
-    };
-    Ok((path.to_owned(), window))
-}
-
 #[cfg(test)]
 mod tests {
     use anyhow::anyhow;
     use folder::FolderSpy;
+    use runner::tools::AnyTool;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -100,26 +94,30 @@ mod tests {
 
     async fn error_for(input: Value) -> String {
         let (tool, folder) = tool();
-        let error = tool.run(&input).await.unwrap_err().to_string();
+        let error = tool.call(&input).await.unwrap_err().to_string();
         assert!(folder.read.arguments.is_empty());
         error
     }
 
     #[test]
-    fn is_named_read() {
-        let (tool, _) = tool();
-        assert_eq!(tool.spec().name, "read");
-    }
-
-    #[test]
-    fn spec_requires_only_the_path() {
-        assert_eq!(read_spec().input_schema["required"], json!(["path"]));
+    fn the_spec_names_the_tool_and_describes_each_field() {
+        let spec = tool().0.spec();
+        assert_eq!(spec.name, "read");
+        let schema = spec.input_schema;
+        assert_eq!(schema["required"], json!(["path"]));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["path"]["type"], "string");
+        assert_eq!(schema["properties"]["offset"]["minimum"], 1);
+        assert_eq!(
+            schema["properties"]["limit"]["description"],
+            "Most lines to read. Defaults to 2000."
+        );
     }
 
     #[tokio::test]
     async fn reads_the_whole_file_by_default() {
         let (tool, folder) = tool();
-        let output = tool.run(&json!({"path": "a.txt"})).await.unwrap();
+        let output = tool.call(&json!({"path": "a.txt"})).await.unwrap();
         assert_eq!(output, "contents");
         assert_eq!(
             folder.read.arguments,
@@ -131,7 +129,7 @@ mod tests {
     async fn passes_offset_and_limit() {
         let (tool, folder) = tool();
         let input = json!({"path": "a", "offset": 5, "limit": 3});
-        tool.run(&input).await.unwrap();
+        tool.call(&input).await.unwrap();
         assert_eq!(folder.read.arguments, [("a".to_owned(), window(5, 3))]);
     }
 
@@ -139,7 +137,7 @@ mod tests {
     async fn null_offset_and_limit_mean_the_defaults() {
         let (tool, folder) = tool();
         let input = json!({"path": "a", "offset": null, "limit": null});
-        tool.run(&input).await.unwrap();
+        tool.call(&input).await.unwrap();
         assert_eq!(
             folder.read.arguments,
             [("a".to_owned(), window(1, DEFAULT_LIMIT))]
@@ -150,47 +148,77 @@ mod tests {
     async fn folder_errors_are_returned() {
         let (tool, folder) = tool();
         folder.read.returns.set_fn(|_| Err(anyhow!("no such file")));
-        let error = tool.run(&json!({"path": "x"})).await.unwrap_err();
+        let error = tool.call(&json!({"path": "x"})).await.unwrap_err();
         assert_eq!(error.to_string(), "no such file");
     }
 
     #[tokio::test]
     async fn missing_path_is_rejected() {
-        assert_eq!(error_for(json!({})).await, "path must be a string");
+        assert_eq!(
+            error_for(json!({})).await,
+            "invalid input: missing field `path`"
+        );
     }
 
     #[tokio::test]
     async fn non_string_path_is_rejected() {
-        assert_eq!(error_for(json!({"path": 3})).await, "path must be a string");
+        assert_eq!(
+            error_for(json!({"path": 3})).await,
+            "invalid input: invalid type: integer `3`, expected a string"
+        );
     }
 
     #[tokio::test]
     async fn zero_offset_is_rejected() {
         let error = error_for(json!({"path": "a", "offset": 0})).await;
-        assert_eq!(error, "offset must be a whole number of at least 1");
+        assert_eq!(
+            error,
+            "invalid input: expected a whole number of at least 1, got 0"
+        );
     }
 
     #[tokio::test]
     async fn zero_limit_is_rejected() {
         let error = error_for(json!({"path": "a", "limit": 0})).await;
-        assert_eq!(error, "limit must be a whole number of at least 1");
+        assert_eq!(
+            error,
+            "invalid input: expected a whole number of at least 1, got 0"
+        );
     }
 
     #[tokio::test]
     async fn negative_offset_is_rejected() {
         let error = error_for(json!({"path": "a", "offset": -2})).await;
-        assert_eq!(error, "offset must be a whole number of at least 1");
+        assert!(
+            error.starts_with("invalid input: invalid value: integer `-2`"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
     async fn fractional_limit_is_rejected() {
         let error = error_for(json!({"path": "a", "limit": 1.5})).await;
-        assert_eq!(error, "limit must be a whole number of at least 1");
+        assert!(
+            error.starts_with("invalid input: invalid type: floating point `1.5`"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
     async fn string_offset_is_rejected() {
         let error = error_for(json!({"path": "a", "offset": "2"})).await;
-        assert_eq!(error, "offset must be a whole number of at least 1");
+        assert!(
+            error.starts_with("invalid input: invalid type: string \"2\""),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_fields_are_rejected() {
+        let error = error_for(json!({"path": "a", "follow_links": true})).await;
+        assert!(
+            error.starts_with("invalid input: unknown field `follow_links`"),
+            "{error}"
+        );
     }
 }

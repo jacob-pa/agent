@@ -8,7 +8,6 @@ use super::journal::{Journal, LogEnd, LogRequest};
 use super::render::render;
 use crate::tools::lines::{Page, collect_lines};
 use crate::tools::services::program::Program;
-use crate::tools::services::unit_name::check_service_name;
 
 const MAX_ERROR_BYTES: u64 = 4096;
 
@@ -18,7 +17,6 @@ pub struct Journalctl {
 
 impl Journal for Journalctl {
     fn read(&self, request: LogRequest) -> anyhow::Result<String> {
-        check_service_name(&request.service)?;
         let mut running = Running(self.spawn(&request)?);
         let errors = collect_errors(running.0.stderr.take());
         let page = read_page(&mut running.0, request.limit)?;
@@ -183,18 +181,6 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "journalctl is not available on this system"
-        );
-    }
-
-    #[test]
-    fn bad_service_names_are_refused_before_running() {
-        let journal = fake("echo should not run");
-        let error = journal
-            .read(request("--file=x", LogEnd::End, 5))
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "the service name may only hold letters, digits and : - _ . @ \\"
         );
     }
 }
