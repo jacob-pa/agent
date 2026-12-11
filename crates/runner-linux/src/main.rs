@@ -23,6 +23,7 @@ use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
+use runner::tools::wait_for_agents::WaitForAgentsTool;
 use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::{Tool, Toolbox};
 use tokio::net::TcpListener;
@@ -133,7 +134,7 @@ fn build_agent(hub: &'static Hub, model: Box<dyn Model>, config: &Config) -> any
 
 fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
     let mut tools = runner_tools(&config.runner)?;
-    tools.extend(ask_agent_tool(hub, &config.peers));
+    tools.extend(peer_tools(hub, &config.peers));
     tools.push(Box::new(WakeAfterTool::new(hub)));
     Ok(Toolbox::new(tools))
 }
@@ -172,13 +173,16 @@ fn service_status_tool(runner: &RunnerConfig) -> Option<Box<dyn Tool>> {
     Some(Box::new(ServiceStatusTool::new(Systemctl::new())))
 }
 
-fn ask_agent_tool(hub: &'static Hub, peers: &[PeerConfig]) -> Option<Box<dyn Tool>> {
+fn peer_tools(hub: &'static Hub, peers: &[PeerConfig]) -> Vec<Box<dyn Tool>> {
     if peers.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let names: Vec<&str> = peers.iter().map(|peer| peer.name.as_str()).collect();
-    tracing::info!(agents = ?names, "the agent may ask other agents");
-    Some(Box::new(AskAgentTool::new(hub, peers.to_vec())))
+    let names: Vec<String> = peers.iter().map(|peer| peer.name.clone()).collect();
+    tracing::info!(agents = ?names, "the agent may ask other agents and wait for them");
+    vec![
+        Box::new(AskAgentTool::new(hub, peers.to_vec())),
+        Box::new(WaitForAgentsTool::new(hub, names)),
+    ]
 }
 
 fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
@@ -303,23 +307,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_peers_there_is_no_ask_agent_tool() {
-        assert!(ask_agent_tool(idle_hub().await, &[]).is_none());
+    async fn without_peers_there_are_no_peer_tools() {
+        assert!(peer_tools(idle_hub().await, &[]).is_empty());
     }
 
     #[tokio::test]
-    async fn with_peers_the_agent_may_ask_them_and_that_is_logged() {
+    async fn with_peers_the_agent_may_ask_and_wait_for_them_and_that_is_logged() {
         let logs = Logs::capture();
-        let tool = ask_agent_tool(idle_hub().await, &[peer("a"), peer("b")]).unwrap();
-        assert_eq!(tool.spec().name, "ask_agent");
+        let tools = peer_tools(idle_hub().await, &[peer("a"), peer("b")]);
+        let names: Vec<String> = tools.iter().map(|tool| tool.spec().name).collect();
+        assert_eq!(names, ["ask_agent", "wait_for_agents"]);
         assert!(
             logs.text()
-                .contains(r#"the agent may ask other agents agents=["a", "b"]"#)
+                .contains(r#"the agent may ask other agents and wait for them agents=["a", "b"]"#)
         );
     }
 
     #[tokio::test]
-    async fn the_toolbox_holds_the_ask_agent_and_wake_after_tools_when_peers_are_configured() {
+    async fn the_toolbox_holds_the_peer_tools_when_peers_are_configured() {
         let folder = tempfile::tempdir().unwrap();
         let mut config = config_in(folder.path());
         config.peers = vec![peer("a")];
@@ -329,7 +334,7 @@ mod tests {
             .into_iter()
             .map(|spec| spec.name)
             .collect();
-        assert_eq!(names, ["ask_agent", "wake_after"]);
+        assert_eq!(names, ["ask_agent", "wait_for_agents", "wake_after"]);
     }
 
     fn model(config: &Config) -> Box<dyn Model> {

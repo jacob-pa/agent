@@ -1,3 +1,4 @@
+pub mod wait_for_agents;
 pub mod wake_after;
 
 use alloc::boxed::Box;
