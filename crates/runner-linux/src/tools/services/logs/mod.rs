@@ -17,6 +17,7 @@ pub use journal::Journal;
 pub use journalctl::Journalctl;
 
 use crate::tools::input::{Count, count_or};
+use crate::tools::services::allowed::AllowedServices;
 use crate::tools::services::unit_name::ServiceName;
 use journal::{LogEnd, LogRequest};
 
@@ -24,6 +25,7 @@ const DEFAULT_LIMIT: usize = 200;
 
 pub struct ServiceLogsTool<J> {
     journal: Arc<J>,
+    allowed: AllowedServices,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -44,12 +46,15 @@ impl<J: Journal> Tool for ServiceLogsTool<J> {
     const NAME: &'static str = "service_logs";
 
     fn description(&self) -> String {
-        "Read the system journal of one systemd service, oldest first. Read from the end for its \
-         newest lines or from the start for its oldest, and pass limit to choose how many lines."
-            .into()
+        self.allowed.describe(
+            "Read the system journal of one systemd service, oldest first. Read from the end for \
+             its newest lines or from the start for its oldest, and pass limit to choose how many \
+             lines.",
+        )
     }
 
     async fn run(&self, input: ServiceLogsInput) -> anyhow::Result<String> {
+        self.allowed.check(&input.service)?;
         let request = log_request(input);
         let journal = Arc::clone(&self.journal);
         tokio::task::spawn_blocking(move || journal.read(request))
@@ -59,9 +64,10 @@ impl<J: Journal> Tool for ServiceLogsTool<J> {
 }
 
 impl<J: Journal> ServiceLogsTool<J> {
-    pub fn new(journal: J) -> Self {
+    pub fn new(journal: J, allowed: AllowedServices) -> Self {
         Self {
             journal: Arc::new(journal),
+            allowed,
         }
     }
 }
@@ -84,9 +90,17 @@ mod tests {
     use super::*;
 
     fn tool() -> (ServiceLogsTool<JournalSpy>, JournalSpy) {
+        tool_for(AllowedServices::All)
+    }
+
+    fn tool_for(allowed: AllowedServices) -> (ServiceLogsTool<JournalSpy>, JournalSpy) {
         let journal = JournalSpy::default();
         journal.read.returns.set_fn(|_| Ok("logs".into()));
-        (ServiceLogsTool::new(journal.clone()), journal)
+        (ServiceLogsTool::new(journal.clone(), allowed), journal)
+    }
+
+    fn only_web() -> AllowedServices {
+        AllowedServices::Only(vec!["web.service".into()])
     }
 
     fn request(service: &str, from: LogEnd, limit: usize) -> LogRequest {
@@ -127,6 +141,40 @@ mod tests {
             schema["properties"]["limit"]["description"],
             "Most lines to read. Defaults to 200."
         );
+    }
+
+    #[test]
+    fn the_description_names_the_allowed_services() {
+        let description = tool_for(only_web()).0.description();
+        assert!(
+            description.starts_with("Read the system journal"),
+            "{description}"
+        );
+        assert!(
+            description.ends_with(" Allowed services: web.service."),
+            "{description}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_an_allowed_service() {
+        let (tool, journal) = tool_for(only_web());
+        tool.call(&json!({"service": "web"})).await.unwrap();
+        assert_eq!(
+            journal.read.arguments,
+            [request("web", LogEnd::End, DEFAULT_LIMIT)]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_service_that_is_not_allowed() {
+        let (tool, journal) = tool_for(only_web());
+        let error = tool.call(&json!({"service": "sshd"})).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "sshd is not a service the agent may look at; it may look at only web.service"
+        );
+        assert!(journal.read.arguments.is_empty());
     }
 
     #[tokio::test]

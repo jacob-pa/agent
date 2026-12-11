@@ -15,10 +15,12 @@ use serde::Deserialize;
 pub use services::Services;
 pub use systemctl::Systemctl;
 
+use crate::tools::services::allowed::AllowedServices;
 use crate::tools::services::unit_name::ServiceName;
 
 pub struct ServiceStatusTool<S> {
     services: Arc<S>,
+    allowed: AllowedServices,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -35,13 +37,15 @@ impl<S: Services> Tool for ServiceStatusTool<S> {
     const NAME: &'static str = "service_status";
 
     fn description(&self) -> String {
-        "Show the state of one systemd unit: whether it is running, failed or stopped and since \
-         when, how its main process last ended, how often it restarted, and its memory, CPU time \
-         and tasks."
-            .into()
+        self.allowed.describe(
+            "Show the state of one systemd unit: whether it is running, failed or stopped and \
+             since when, how its main process last ended, how often it restarted, and its memory, \
+             CPU time and tasks.",
+        )
     }
 
     async fn run(&self, input: ServiceStatusInput) -> anyhow::Result<String> {
+        self.allowed.check(&input.service)?;
         let services = Arc::clone(&self.services);
         tokio::task::spawn_blocking(move || services.status(input.service))
             .await
@@ -50,9 +54,10 @@ impl<S: Services> Tool for ServiceStatusTool<S> {
 }
 
 impl<S: Services> ServiceStatusTool<S> {
-    pub fn new(services: S) -> Self {
+    pub fn new(services: S, allowed: AllowedServices) -> Self {
         Self {
             services: Arc::new(services),
+            allowed,
         }
     }
 }
@@ -67,9 +72,17 @@ mod tests {
     use super::*;
 
     fn tool() -> (ServiceStatusTool<ServicesSpy>, ServicesSpy) {
+        tool_for(AllowedServices::All)
+    }
+
+    fn tool_for(allowed: AllowedServices) -> (ServiceStatusTool<ServicesSpy>, ServicesSpy) {
         let services = ServicesSpy::default();
         services.status.returns.set_fn(|_| Ok("active".into()));
-        (ServiceStatusTool::new(services.clone()), services)
+        (ServiceStatusTool::new(services.clone(), allowed), services)
+    }
+
+    fn only_web() -> AllowedServices {
+        AllowedServices::Only(vec!["web.service".into()])
     }
 
     async fn error_for(input: Value) -> String {
@@ -104,6 +117,37 @@ mod tests {
         let (tool, services) = tool();
         tool.call(&json!({"service": "web"})).await.unwrap();
         assert_eq!(services.status.arguments, [ServiceName::from("web")]);
+    }
+
+    #[test]
+    fn the_description_names_the_allowed_services() {
+        let description = tool_for(only_web()).0.description();
+        assert!(description.starts_with("Show the state"), "{description}");
+        assert!(
+            description.ends_with(" Allowed services: web.service."),
+            "{description}"
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_for_an_allowed_service() {
+        let (tool, services) = tool_for(only_web());
+        tool.call(&json!({"service": "web.service"})).await.unwrap();
+        assert_eq!(
+            services.status.arguments,
+            [ServiceName::from("web.service")]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_service_that_is_not_allowed() {
+        let (tool, services) = tool_for(only_web());
+        let error = tool.call(&json!({"service": "sshd"})).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "sshd is not a service the agent may look at; it may look at only web.service"
+        );
+        assert!(services.status.arguments.is_empty());
     }
 
     #[tokio::test]

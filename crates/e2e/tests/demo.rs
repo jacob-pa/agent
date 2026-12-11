@@ -14,6 +14,11 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
 
     let (_, reply) = demo.ask("read your status").await.unwrap();
     assert!(reply.contains("`service_status`"), "{reply}");
+    let (_, reply) = demo.ask("status of sshd").await.unwrap();
+    assert!(
+        reply.contains("sshd is not a service the agent may look at"),
+        "{reply}"
+    );
 
     let (_, reply) = demo.ask("ask the helper to list the files").await.unwrap();
     assert!(

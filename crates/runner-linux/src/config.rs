@@ -56,6 +56,7 @@ mod tests {
         allowed_origins = ["http://a:1"]
 
         [tools.services]
+        services = "all"
 
         [ui]
         ignored = true

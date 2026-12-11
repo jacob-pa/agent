@@ -128,7 +128,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn listed_kits_give_their_tools_in_the_order_of_the_kits() {
-        let text = "[services]\n[read]\nfolder = \"/\"";
+        let text = "[services]\nservices = \"all\"\n[read]\nfolder = \"/\"";
         assert_eq!(
             tool_names(text).await.unwrap(),
             ["read", "service_logs", "service_status"]

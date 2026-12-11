@@ -53,8 +53,11 @@ allowed_origins = ["http://127.0.0.1:7800"]
 
 # services: service_logs reads the journal of any systemd service the agent names, as far as the
 # runner's user may read it; service_status reads its state through systemctl show: running or
-# failed, how its main process last ended, restarts, memory and CPU. It takes no settings.
+# failed, how its main process last ended, restarts, memory and CPU. services is required:
+# "all", or a list of the units the agent may look at, where a bare name means name.service.
+# Logs often hold secrets, so list only the services the agent needs.
 # [tools.services]
+# services = ["nginx", "myapp"]
 
 # agents: other runners this agent may ask for help with an ask_agent tool, each under the name
 # the agent knows it by. It does not wait for them; each reply arrives later as a message from

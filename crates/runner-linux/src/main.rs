@@ -276,7 +276,7 @@ mod tests {
     #[tokio::test]
     async fn the_toolbox_holds_the_tools_of_the_configured_kits() {
         let folder = tempfile::tempdir().unwrap();
-        let config = config_with(folder.path(), "[tools.services]\n");
+        let config = config_with(folder.path(), "[tools.services]\nservices = \"all\"\n");
         let toolbox = build_tools(idle_hub().await, &config).unwrap();
         assert_eq!(
             tool_names(&toolbox),

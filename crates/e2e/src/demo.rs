@@ -234,6 +234,7 @@ folder = "{workspace}"
 folder = "{memory}"
 
 [tools.services]
+services = ["systemd-journald"]
 
 [ui]
 listen = "127.0.0.1:{web}"
