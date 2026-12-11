@@ -12,9 +12,12 @@ pub mod peer;
 pub mod platform;
 pub mod session;
 #[cfg(test)]
+mod test_clock;
+#[cfg(test)]
 mod test_log;
 pub mod tools;
 mod transcript;
+pub mod wake_ups;
 
 pub use llm::{MaybeSend, MaybeSync};
 

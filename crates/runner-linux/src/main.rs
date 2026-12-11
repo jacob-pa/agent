@@ -23,11 +23,13 @@ use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
+use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::{Tool, Toolbox};
 use tokio::net::TcpListener;
 use tokio::task::JoinError;
 
 use config::{Config, PeerConfig, RunnerConfig};
+use platform::clock::TokioClock;
 use platform::credentials::{Auth, Environment, ProcessEnvironment};
 use platform::http::ReqwestHttp;
 use platform::store::FileStore;
@@ -120,12 +122,19 @@ async fn load_session(config: &Config) -> anyhow::Result<Session> {
 fn build_agent(hub: &'static Hub, model: Box<dyn Model>, config: &Config) -> anyhow::Result<Agent> {
     let tools = build_tools(hub, config)?;
     let max_steps = config.agent.max_steps_per_turn;
-    Ok(Agent::new(hub, model, tools, max_steps))
+    Ok(Agent::new(
+        hub,
+        model,
+        tools,
+        Box::new(TokioClock::new()),
+        max_steps,
+    ))
 }
 
 fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
     let mut tools = runner_tools(&config.runner)?;
     tools.extend(ask_agent_tool(hub, &config.peers));
+    tools.push(Box::new(WakeAfterTool::new(hub)));
     Ok(Toolbox::new(tools))
 }
 
@@ -310,7 +319,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_toolbox_holds_the_ask_agent_tool_when_peers_are_configured() {
+    async fn the_toolbox_holds_the_ask_agent_and_wake_after_tools_when_peers_are_configured() {
         let folder = tempfile::tempdir().unwrap();
         let mut config = config_in(folder.path());
         config.peers = vec![peer("a")];
@@ -320,7 +329,7 @@ mod tests {
             .into_iter()
             .map(|spec| spec.name)
             .collect();
-        assert_eq!(names, ["ask_agent"]);
+        assert_eq!(names, ["ask_agent", "wake_after"]);
     }
 
     fn model(config: &Config) -> Box<dyn Model> {

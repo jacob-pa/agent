@@ -1,3 +1,5 @@
+pub mod wake_after;
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;

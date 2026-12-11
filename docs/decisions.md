@@ -122,6 +122,12 @@ Appending one message at a time is cheap and survives a crash: a partial last li
 
 ## Tools
 
+**The agent sets wake-ups that arrive as messages, rather than sleeping inside a tool (`runner::wake_ups`, `wake_after`).**
+An idle agent already wakes on any message, so a sleep that ends early on one would only hold the turn open, keep `Reset` refused and the clients showing it busy. What the agent lacked was waking with nothing arriving. The tool returns at once; when the time is up the hub queues a message from `timer`, through the same path as a peer's reply, so it starts a turn or is read mid-turn. The model sees it under the peer header, with text saying it is the wake-up it set. The deadlines are kept by `wake_ups::keep`, which `Agent::run` runs beside the turns, as a list of deadlines on a `Clock` port: `FuturesUnordered` needs atomics the C3 lacks, and a clock is what lets a new, sooner wake-up interrupt a long wait. At most 8 at once and a day each, in memory only. A detached runner waits for them like it waits for replies, since the agent asked for them.
+
+**While the agent waits for work, the platform may save power through `PowerSaving`.**
+The agent tells the port before it waits and after work arrives, and not at all when work is already waiting. The ESP32 turns on Wi-Fi modem power saving at `Minimum`, which keeps it reachable a beacon interval later at most, rather than `Maximum`, which may sleep through several. Deep sleep is left out: it drops Wi-Fi, so no message could wake it, and the session lives only in RAM. Linux has nothing to save: a waiting tokio task uses no CPU, and suspending the machine would drop the network (and the Pi Zero 2 W cannot suspend).
+
 **The `read`, `service_logs` and `service_status` tools are Linux only and live in `runner-linux` (`src/tools/`).**
 They need a file system, a journal or systemd, which the ESP32 lacks. Each implements the core's `Tool` trait, so the agent loop is unchanged. Each tool is off until `agent.toml` turns it on.
 

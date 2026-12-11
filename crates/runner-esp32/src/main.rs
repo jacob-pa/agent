@@ -25,6 +25,7 @@ use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::session::Session;
 use runner::tools::Toolbox;
+use runner::tools::wake_after::WakeAfterTool;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
 use runner_esp32::tools::sniff::SniffTool;
@@ -34,9 +35,11 @@ use esp_backtrace as _;
 
 use config::Config;
 use platform::chip::EspChip;
+use platform::clock::EmbassyClock;
 use platform::credentials::ApiKey;
 use platform::http::{EspHttp, TcpState};
 use platform::multicast::EspMulticast;
+use platform::power::WifiPowerSaving;
 use platform::scanner::RadioScanner;
 use platform::sniffer::EspSniffer;
 use platform::timer::EmbassyTimer;
@@ -79,7 +82,7 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     serve_clients(spawner, stack, hub, clients, config.esp32.listen_port)?;
     network::announce(stack, config.esp32.listen_port).await;
     let chip = EspChip::new(peripherals.TSENS, stack)?;
-    let tools = device_tools(stack, sniffer, chip);
+    let tools = device_tools(hub, stack, sniffer, chip);
     build_agent(hub, stack, config, &secrets, tools).run().await;
     Ok(())
 }
@@ -125,16 +128,24 @@ fn build_agent(
         hub,
         llm::build_model(config.agent.llm, transport),
         tools,
+        Box::new(EmbassyClock),
         max_steps,
     )
+    .with_power_saving(Box::new(WifiPowerSaving))
 }
 
-fn device_tools(stack: Stack<'static>, sniffer: EspSniffer, chip: EspChip) -> Toolbox {
+fn device_tools(
+    hub: &'static Hub,
+    stack: Stack<'static>,
+    sniffer: EspSniffer,
+    chip: EspChip,
+) -> Toolbox {
     Toolbox::new(vec![
         Box::new(DiscoverTool::new(EspMulticast::new(stack))),
         Box::new(ScanTool::new(RadioScanner)),
         Box::new(SniffTool::new(sniffer)),
         Box::new(StatusTool::new(chip)),
+        Box::new(WakeAfterTool::new(hub)),
     ])
 }
 

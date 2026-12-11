@@ -5,8 +5,11 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use anyhow::anyhow;
+use embassy_futures::select::select;
 
 use crate::hub::{Hub, Work};
+use crate::platform::clock::Clock;
+use crate::platform::power::PowerSaving;
 use crate::tools::Toolbox;
 use llm::conversation::{Content, Message, ToolCall, ToolResult};
 use llm::model::{Model, Response, StopReason};
@@ -15,24 +18,63 @@ pub struct Agent {
     hub: &'static Hub,
     model: Box<dyn Model>,
     tools: Toolbox,
+    clock: Box<dyn Clock>,
+    power: Option<Box<dyn PowerSaving>>,
     max_steps: u32,
 }
 
 type Step = ControlFlow<()>;
 
 impl Agent {
-    pub fn new(hub: &'static Hub, model: Box<dyn Model>, tools: Toolbox, max_steps: u32) -> Self {
+    pub fn new(
+        hub: &'static Hub,
+        model: Box<dyn Model>,
+        tools: Toolbox,
+        clock: Box<dyn Clock>,
+        max_steps: u32,
+    ) -> Self {
         Self {
             hub,
             model,
             tools,
+            clock,
+            power: None,
             max_steps,
         }
     }
 
+    pub fn with_power_saving(self, power: Box<dyn PowerSaving>) -> Self {
+        Self {
+            power: Some(power),
+            ..self
+        }
+    }
+
+    // Wake-ups are kept only while the agent runs, and it stops only once none are pending.
     pub async fn run(&self) {
-        while self.hub.next_work().await == Work::Turn {
+        let wake_ups = crate::wake_ups::keep(self.hub, self.clock.as_ref());
+        select(self.serve_turns(), wake_ups).await;
+    }
+
+    async fn serve_turns(&self) {
+        while self.next_work().await == Work::Turn {
             self.serve_turn().await;
+        }
+    }
+
+    async fn next_work(&self) -> Work {
+        if let Some(work) = self.hub.pending_work().await {
+            return work;
+        }
+        self.save_power(true);
+        let work = self.hub.next_work().await;
+        self.save_power(false);
+        work
+    }
+
+    fn save_power(&self, saving: bool) {
+        if let Some(power) = &self.power {
+            power.set_saving(saving);
         }
     }
 
@@ -177,6 +219,7 @@ mod tests {
     use super::*;
     use crate::broadcast::Receiver;
     use crate::hub::{drain, test_hub};
+    use crate::platform::power::PowerSavingSpy;
     use crate::platform::store::StoreSpy;
     use crate::tools::{Tool, ToolSpy};
     use llm::conversation::{ToolSpec, parse_tool_input};
@@ -215,7 +258,7 @@ mod tests {
         let events = hub.lock().await.connect_client().events;
         let (model, tools) = (ModelSpy::default(), ToolSpy::default());
         tools.spec.returns.set_fn(|_| echo_spec());
-        let agent = Agent::new(hub, Box::new(model.clone()), toolbox(&tools), 3);
+        let agent = Agent::new(hub, Box::new(model.clone()), toolbox(&tools), clock(), 3);
         Harness {
             agent,
             model,
@@ -223,6 +266,10 @@ mod tests {
             store,
             events,
         }
+    }
+
+    fn clock() -> Box<dyn Clock> {
+        Box::new(crate::test_clock::TokioClock::new())
     }
 
     fn toolbox(tool: &ToolSpy) -> Toolbox {
@@ -282,6 +329,7 @@ mod tests {
             harness.agent.hub,
             Box::new(model),
             toolbox(&harness.tools),
+            clock(),
             3,
         )
     }
@@ -359,6 +407,7 @@ mod tests {
             harness.agent.hub,
             Box::new(StreamingModel),
             toolbox(&harness.tools),
+            clock(),
             3,
         );
         agent.run_turn().await;
@@ -695,6 +744,58 @@ mod tests {
         harness.agent.hub.detach().await;
         harness.agent.run().await;
         assert!(harness.model.stream.arguments.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_up_set_before_detaching_is_answered_before_run_returns() {
+        let harness = harness().await;
+        harness
+            .model
+            .stream
+            .returns
+            .set([reply(StopReason::EndTurn, vec![])]);
+        let wake_up = crate::wake_ups::WakeUp {
+            after: core::time::Duration::from_secs(600),
+            note: "look again".into(),
+        };
+        harness
+            .agent
+            .hub
+            .schedule_wake_up(wake_up.clone())
+            .await
+            .unwrap();
+        harness.agent.hub.detach().await;
+        harness.agent.run().await;
+        let (seen, _) = harness.model.stream.arguments.take().remove(0);
+        let text = crate::wake_ups::message(&wake_up);
+        assert_eq!(seen.last(), Some(&Message::from_peer("timer", text)));
+    }
+
+    fn power_saving(harness: Harness) -> (Agent, PowerSavingSpy) {
+        let power = PowerSavingSpy::default();
+        power.set_saving.returns.set_fn(|_| ());
+        let agent = harness.agent.with_power_saving(Box::new(power.clone()));
+        (agent, power)
+    }
+
+    #[tokio::test]
+    async fn power_is_saved_only_while_waiting_for_work() {
+        let (agent, power) = power_saving(harness().await);
+        let hub = agent.hub;
+        let waiting = tokio::spawn(async move { agent.next_work().await });
+        tokio::task::yield_now().await;
+        assert_eq!(power.set_saving.arguments, [true]);
+        hub.detach().await;
+        assert_eq!(waiting.await.unwrap(), Work::Stop);
+        assert_eq!(power.set_saving.arguments, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn power_saving_is_left_alone_when_work_is_already_waiting() {
+        let (agent, power) = power_saving(harness().await);
+        agent.hub.submit("go").await.unwrap();
+        assert_eq!(agent.next_work().await, Work::Turn);
+        assert!(power.set_saving.arguments.is_empty());
     }
 
     #[tokio::test]

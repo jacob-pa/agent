@@ -5,7 +5,7 @@ A minimal single-session Claude agent in Rust, split into three parts that share
 | Crate | What it is |
 |---|---|
 | `crates/llm` | The interface to the model and the providers behind it, `no_std` + `alloc`. The `Model` trait and the provider-neutral conversation types (`model.rs`, `conversation.rs`), adapters that stream replies from Anthropic, OpenAI (or any Chat Completions server) or Gemini (`src/providers/`), and the shared retries and SSE parsing (`src/transport/`). HTTP, credentials and timers sit behind traits in `src/platform/`. With the `stub` feature it also offers `StubModel` (`src/stub.rs`), which replies from a script and records every call, for end-to-end tests. |
-| `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, calls a `Model` from `llm`, runs the agent loop and its tool calls (`src/tools.rs`). Storage sits behind a trait in `src/platform/`. |
+| `crates/runner` | The agent itself, as a `no_std` + `alloc` library so it can run on embedded devices such as the ESP32-C3. Owns the session, calls a `Model` from `llm`, runs the agent loop and its tool calls (`src/tools.rs`). Storage, the clock and power saving sit behind traits in `src/platform/`. |
 | `crates/runner-linux` | The `runner` binary for Linux and other `std` platforms: implements the platform traits of `llm` and `runner` with reqwest, tokio and axum (`src/platform/`). Serves one WebSocket client on `127.0.0.1:7801`, and appends each message to `session.jsonl` as it happens. Offers the agent a `read` tool for one folder (`src/tools/read/`) when `[runner].read_folder` is set, a `service_logs` tool (`src/tools/logs/`) when `[runner].service_logs` is true, a `service_status` tool (`src/tools/status/`) when `[runner].service_status` is true, and an `ask_agent` tool (`src/tools/ask_agent/`) when `[[peers]]` lists other runners. |
 | `crates/runner-esp32` | Firmware for the ESP32-C3: the same runner over Wi-Fi, with HTTPS through reqwless and embedded-tls, and the WebSocket served by picoserve. Offers the agent tools that look at the local network (`src/tools/`): `discover_devices`, `scan_wifi` and `sniff_stations`, plus `chip_status` for the device itself. They hold all the parsing and reporting; the socket and radio sit behind traits that the firmware implements (`src/platform/`). Kept outside the workspace because the firmware only builds for the chip; the tools and their tests also build on the host. |
 | `crates/ui-lib` | A library for talking to a remote runner over any futures transport, with no state of its own beyond the protocol's. `AsyncClient` (`async_client.rs`) puts the protocol's state machine over a `Sink<ClientMsg>` and a `Stream` of `ServerMsg`, so any transport fits. On top of it: printing a reply (`ask.rs`), sending and detaching (`send.rs`), and rendering the chat as terminal text (`terminal.rs`). |
@@ -121,6 +121,12 @@ List other runners under `[[peers]]`, each with a `name`, the `url` of its WebSo
 
 Because each request resets the other agent's conversation, and a new client takes over a runner, give each peer a runner of its own. Agents can have peers of their own, so they can form a tree; avoid loops, as nothing stops one.
 
+## Waking later (Linux and ESP32)
+
+Both runners give the agent a `wake_after` tool (`crates/runner/src/tools/wake_after.rs`). It takes `seconds` (1 to 86400) and a `note`, and returns at once. When the time is up, a message from `timer` carrying the note is queued like any other message, so it starts a new turn if the agent is idle. A message that arrives sooner wakes the agent as usual, and the wake-up still comes later. At most 8 may be set at once. They live in memory only, so a restart forgets them. A runner told to detach waits for every wake-up it set before it stops.
+
+While the agent waits for work, the ESP32 turns on Wi-Fi modem power saving (`Minimum`: the radio sleeps between DTIM beacons), and turns it off when a turn starts. It stays connected and still hears clients, a beacon interval later at most. Deep sleep isn't offered: it drops Wi-Fi and loses the session, which lives only in RAM.
+
 ## Network tools (ESP32)
 
 The firmware gives the agent three tools for looking at the network it is on. Use them only on networks you own or may test.
@@ -153,4 +159,5 @@ Nothing outside that folder needs to change, apart from listing the provider in 
 - `sniff_stations`: check that promiscuous mode works while the device stays connected to Wi-Fi, and that it doesn't drop the connection.
 - `discover_devices`: check that devices answer mDNS queries sent from an ordinary port rather than 5353 (legacy unicast). Replies too big for one packet are lost, because the network stack doesn't reassemble IP fragments.
 - `scan_wifi`: check how long the connection stalls while a scan runs.
+- Wi-Fi power saving: measure the current drawn while idle, and check clients still connect promptly.
 - `chip_status`: check the temperature sensor reads sensibly alongside the radio, and that a software restart reports as one.

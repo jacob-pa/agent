@@ -6,6 +6,7 @@ use anyhow::Context;
 
 use crate::broadcast::{Broadcast, Receiver};
 use crate::session::Session;
+use crate::wake_ups::{TooMany, WakeUp, WakeUps};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
@@ -24,6 +25,7 @@ type Events = Broadcast<ServerMsg>;
 pub struct Hub {
     shared: Mutex<RawMutex, HubState>,
     wake_agent: Signal<RawMutex, ()>,
+    wake_up_requested: Signal<RawMutex, ()>,
 }
 
 impl Hub {
@@ -32,6 +34,7 @@ impl Hub {
         crate::leak(Self {
             shared: Mutex::new(HubState::new(session, events)),
             wake_agent: Signal::new(),
+            wake_up_requested: Signal::new(),
         })
     }
 
@@ -86,6 +89,37 @@ impl Hub {
         self.wake_agent.signal(());
     }
 
+    pub async fn schedule_wake_up(&self, wake_up: WakeUp) -> Result<(), TooMany> {
+        self.lock().await.wake_ups.schedule(wake_up)?;
+        self.wake_up_requested.signal(());
+        Ok(())
+    }
+
+    pub async fn next_wake_up_request(&self) -> WakeUp {
+        loop {
+            if let Some(wake_up) = self.lock().await.wake_ups.take_request() {
+                return wake_up;
+            }
+            self.wake_up_requested.wait().await;
+        }
+    }
+
+    pub async fn wake_up(&self, wake_up: &WakeUp) {
+        let mut state = self.lock().await;
+        state.wake_ups.fired();
+        let text = crate::wake_ups::message(wake_up);
+        let queued = state
+            .server
+            .queue(Incoming::from_peer(crate::wake_ups::SENDER, text));
+        state.emit(queued);
+        drop(state);
+        self.wake_agent.signal(());
+    }
+
+    pub async fn pending_work(&self) -> Option<Work> {
+        self.lock().await.pending_work()
+    }
+
     pub async fn next_work(&self) -> Work {
         loop {
             if let Some(work) = self.lock().await.pending_work() {
@@ -120,6 +154,7 @@ pub struct HubState {
     session: Session,
     server: Server,
     delegations: Delegations,
+    wake_ups: WakeUps,
     events: &'static Events,
 }
 
@@ -129,6 +164,7 @@ impl HubState {
             session,
             server: Server::default(),
             delegations: Delegations::default(),
+            wake_ups: WakeUps::default(),
             events,
         }
     }
@@ -192,6 +228,10 @@ impl HubState {
         self.delegations.is_asked(peer)
     }
 
+    pub fn has_pending_wake_ups(&self) -> bool {
+        self.wake_ups.has_pending()
+    }
+
     async fn reset(&mut self) -> anyhow::Result<()> {
         self.server.check_reset()?;
         self.session.clear().await.context("clearing session")?;
@@ -252,15 +292,19 @@ impl HubState {
     }
 
     // Only the agent asks, and only between turns, so a busy hub or a queued message means a turn is waiting to run.
-    // A detached runner still waits for the replies it asked for, and reads them, before it stops.
+    // A detached runner still waits for the replies and wake-ups it asked for, and reads them, before it stops.
     fn pending_work(&self) -> Option<Work> {
         if self.server.is_busy() || self.server.has_queued() {
             Some(Work::Turn)
-        } else if self.server.is_detached() && !self.delegations.has_outstanding() {
+        } else if self.server.is_detached() && !self.is_waiting_for_anything() {
             Some(Work::Stop)
         } else {
             None
         }
+    }
+
+    fn is_waiting_for_anything(&self) -> bool {
+        self.delegations.has_outstanding() || self.wake_ups.has_pending()
     }
 
     fn history(&self) -> ServerMsg {
@@ -469,6 +513,82 @@ mod tests {
         tokio::task::yield_now().await;
         hub.peer_expired("helper").await;
         assert_eq!(waiting.await.unwrap(), Work::Turn);
+    }
+
+    fn wake_up(note: &str) -> WakeUp {
+        WakeUp {
+            after: Duration::from_secs(30),
+            note: note.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wake_up_is_requested_once_and_pending_until_it_fires() {
+        let (hub, _) = test_hub(vec![]);
+        hub.schedule_wake_up(wake_up("look again")).await.unwrap();
+        assert!(hub.lock().await.has_pending_wake_ups());
+        assert_eq!(hub.next_wake_up_request().await, wake_up("look again"));
+        let again = tokio::time::timeout(Duration::from_millis(10), hub.next_wake_up_request());
+        assert!(again.await.is_err());
+        hub.wake_up(&wake_up("look again")).await;
+        assert!(!hub.lock().await.has_pending_wake_ups());
+    }
+
+    #[tokio::test]
+    async fn a_wake_up_request_wakes_whoever_waits_for_one() {
+        let (hub, _) = test_hub(vec![]);
+        let waiting = tokio::spawn(hub.next_wake_up_request());
+        tokio::task::yield_now().await;
+        hub.schedule_wake_up(wake_up("now")).await.unwrap();
+        assert_eq!(waiting.await.unwrap(), wake_up("now"));
+    }
+
+    #[tokio::test]
+    async fn too_many_wake_ups_are_refused() {
+        let (hub, _) = test_hub(vec![]);
+        for _ in 0..crate::wake_ups::MAX_PENDING {
+            hub.schedule_wake_up(wake_up("")).await.unwrap();
+        }
+        let refused = hub.schedule_wake_up(wake_up("")).await;
+        assert_eq!(refused, Err(TooMany));
+    }
+
+    #[tokio::test]
+    async fn a_fired_wake_up_is_queued_from_the_timer_and_wakes_the_agent() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        let mut events = hub.lock().await.connect_client().events;
+        hub.schedule_wake_up(wake_up("look again")).await.unwrap();
+        let waiting = tokio::spawn(hub.next_work());
+        tokio::task::yield_now().await;
+        hub.wake_up(&wake_up("look again")).await;
+        assert_eq!(waiting.await.unwrap(), Work::Turn);
+        let text = crate::wake_ups::message(&wake_up("look again"));
+        let from_timer = Incoming::from_peer(crate::wake_ups::SENDER, text);
+        assert_eq!(drain(&mut events), [ServerMsg::Queued(from_timer)]);
+    }
+
+    #[tokio::test]
+    async fn a_detached_runner_waits_for_its_wake_ups() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        hub.schedule_wake_up(wake_up("later")).await.unwrap();
+        hub.detach().await;
+        assert_eq!(next_work_soon(hub).await, None);
+        hub.wake_up(&wake_up("later")).await;
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
+        hub.lock().await.insert_queued().await.unwrap();
+        hub.lock().await.finish_turn();
+        assert_eq!(next_work_soon(hub).await, Some(Work::Stop));
+    }
+
+    #[tokio::test]
+    async fn pending_work_is_reported_without_waiting() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        assert_eq!(hub.pending_work().await, None);
+        hub.submit("go").await.unwrap();
+        assert_eq!(hub.pending_work().await, Some(Work::Turn));
     }
 
     #[tokio::test]
