@@ -24,6 +24,7 @@ extern crate alloc;
 
 pub mod agent;
 pub mod broadcast;
+pub mod calendar;
 pub mod clients;
 pub mod config;
 pub mod connection;

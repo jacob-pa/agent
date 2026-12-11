@@ -4,3 +4,4 @@ pub mod memory;
 pub mod network;
 pub mod power;
 pub mod store;
+pub mod wall_clock;

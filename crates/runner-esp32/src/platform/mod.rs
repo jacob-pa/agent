@@ -10,4 +10,5 @@ pub mod power;
 pub mod requests;
 pub mod scanner;
 pub mod sniffer;
+pub mod time_server;
 pub mod timer;

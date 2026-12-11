@@ -51,11 +51,23 @@ pub struct ToolsConfig {
     pub memory: Option<NoSettings>,
     pub network: Option<NoSettings>,
     pub agents: Option<BTreeMap<String, PeerSettings>>,
+    pub time: Option<TimeSettings>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoSettings {}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeSettings {
+    #[serde(default = "default_time_server")]
+    pub server: String,
+}
+
+fn default_time_server() -> String {
+    "pool.ntp.org".into()
+}
 
 impl Config {
     pub fn check(&self) -> Result<(), String> {
@@ -149,6 +161,7 @@ mod tests {
                 memory: Some(NoSettings {}),
                 network: Some(NoSettings {}),
                 agents: None,
+                time: None,
             }
         );
     }
@@ -199,15 +212,32 @@ mod tests {
     }
 
     #[test]
+    fn the_time_kit_asks_the_ntp_pool_unless_told_otherwise() {
+        let time = with_tools("[tools.time]\n").unwrap().tools.time;
+        assert_eq!(time.unwrap().server, "pool.ntp.org");
+        let time = with_tools("[tools.time]\nserver = \"time.example\"\n")
+            .unwrap()
+            .tools
+            .time;
+        assert_eq!(time.unwrap().server, "time.example");
+    }
+
+    #[test]
+    fn the_time_kit_refuses_unknown_settings() {
+        let error = with_tools("[tools.time]\nzone = \"UTC\"\n").unwrap_err();
+        assert!(error.to_string().contains("unknown field `zone`"));
+    }
+
+    #[test]
     fn an_unknown_kit_is_refused_and_the_kits_are_named() {
         let error = with_tools("[tools.raed]\n").unwrap_err();
         assert!(error.to_string().contains(
-            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `network`, `agents`"
+            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `network`, `agents`, `time`"
         ));
     }
 
     #[test]
-    fn a_kit_takes_no_settings() {
+    fn a_kit_without_settings_refuses_them() {
         let error = with_tools("[tools.sniff]\nseconds = 5\n").unwrap_err();
         assert!(error.to_string().contains("unknown field `seconds`"));
     }

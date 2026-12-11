@@ -12,7 +12,7 @@ use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
 use runner::tools::ask_agent::PeerSettings;
 
-use super::{Config, NoSettings, RunnerConfig, ToolsConfig};
+use super::{Config, NoSettings, RunnerConfig, TimeSettings, ToolsConfig};
 
 pub trait ToRust {
     fn to_rust(&self) -> String;
@@ -106,6 +106,7 @@ impl ToRust for ToolsConfig {
             memory,
             network,
             agents,
+            time,
         } = self;
         structure(
             "::runner_esp32::config::ToolsConfig",
@@ -117,6 +118,7 @@ impl ToRust for ToolsConfig {
                 ("memory", memory),
                 ("network", network),
                 ("agents", agents),
+                ("time", time),
             ],
         )
     }
@@ -143,6 +145,16 @@ impl ToRust for PeerSettings {
 impl ToRust for NoSettings {
     fn to_rust(&self) -> String {
         "::runner_esp32::config::NoSettings {}".into()
+    }
+}
+
+impl ToRust for TimeSettings {
+    fn to_rust(&self) -> String {
+        let TimeSettings { server } = self;
+        structure(
+            "::runner_esp32::config::TimeSettings",
+            &[("server", server)],
+        )
     }
 }
 
@@ -358,6 +370,7 @@ mod tests {
             },
             tools: ToolsConfig {
                 sniff: Some(NoSettings {}),
+                time: Some(TimeSettings { server: "t".into() }),
                 ..ToolsConfig::default()
             },
         };
@@ -370,7 +383,9 @@ mod tests {
              allowed_origins: ::alloc::vec![::alloc::string::String::from(\"http://a\")] }} }}, \
              tools: ::runner_esp32::config::ToolsConfig {{ discover: {none}, scan: {none}, \
              sniff: ::core::option::Option::Some(::runner_esp32::config::NoSettings {{}}), \
-             status: {none}, memory: {none}, network: {none}, agents: {none} }} }}",
+             status: {none}, memory: {none}, network: {none}, agents: {none}, \
+             time: ::core::option::Option::Some(::runner_esp32::config::TimeSettings {{ \
+             server: ::alloc::string::String::from(\"t\") }}) }} }}",
             llm_config().to_rust()
         );
         assert_eq!(config.to_rust(), expected);

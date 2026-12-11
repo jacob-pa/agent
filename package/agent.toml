@@ -64,6 +64,10 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # net.ipv4.ping_group_range (most distributions allow every group).
 # [tools.network]
 
+# time: get_time tells the date and time from the system clock. It takes no settings. wake_at,
+# which sets a wake-up for a time of day, is always on, like wake_after.
+# [tools.time]
+
 # agents: other runners this agent may ask for help with an ask_agent tool, each under the name
 # the agent knows it by. It does not wait for them; each reply arrives later as a message from
 # that agent, and wait_for_agents waits for those replies. Each request resets the other agent's

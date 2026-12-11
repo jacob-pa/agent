@@ -48,6 +48,14 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
         reply.contains("127.0.0.1: 1 of 1 echo requests answered"),
         "{reply}"
     );
+    let (_, reply) = demo.ask("what time is it?").await.unwrap();
+    assert!(reply.contains("`get_time` returned"), "{reply}");
+    assert!(reply.contains("(UTC, from the system clock)"), "{reply}");
+    let (_, reply) = demo
+        .ask("schedule a wake-up in 1 minute to stretch")
+        .await
+        .unwrap();
+    assert!(reply.contains("You will be woken at"), "{reply}");
 
     let (_, reply) = demo.ask("hello").await.unwrap();
     assert!(reply.contains("Try:"), "{reply}");

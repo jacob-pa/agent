@@ -19,7 +19,8 @@
 //! network without a TLS-inspecting proxy and convert the last certificate with
 //! `openssl x509 -outform der`. embedded-tls checks the chain and checks the host against the
 //! certificate's Common Name only, so Gemini's wildcard `*.googleapis.com` may be rejected. The
-//! chip has no clock, so expiry is not checked. TLS 1.3 only.
+//! chip has no clock of its own, so expiry is not checked. TLS 1.3 only. With `[tools.time]` the
+//! firmware asks an SNTP server for the time in the background, every few hours.
 //!
 //! The agent's memory notes live in the `memory` partition of `partitions.csv`, which
 //! `espflash.toml` makes espflash write, and survive restarts and reflashing; erase them with
@@ -56,14 +57,18 @@ use runner::clients::ClientsConfig;
 use runner::hub::Hub;
 use runner::leak;
 use runner::platform::store::MemoryStore;
+use runner::platform::wall_clock::WallClock;
 use runner::session::Session;
 use runner::tools::ask_agent::{agent_tools, peers};
+use runner::tools::get_time::GetTimeTool;
 use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
+use runner::tools::wake_at::WakeAtTool;
 use runner::tools::{AnyTool, Toolbox};
 use runner_esp32::agents::Requests;
-use runner_esp32::config::{Config, ToolsConfig};
+use runner_esp32::config::{Config, TimeSettings, ToolsConfig};
 use runner_esp32::memory::FlashMemory;
+use runner_esp32::time::SntpClock;
 use runner_esp32::tools::discover::DiscoverTool;
 use runner_esp32::tools::scan::ScanTool;
 use runner_esp32::tools::sniff::SniffTool;
@@ -81,6 +86,7 @@ use platform::network::EspNetwork;
 use platform::power::WifiPowerSaving;
 use platform::scanner::RadioScanner;
 use platform::sniffer::EspSniffer;
+use platform::time_server::SntpServer;
 use platform::timer::EmbassyTimer;
 use secrets::Secrets;
 
@@ -124,12 +130,14 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let hub = start_hub().await?;
     let clients = leak(config.runner.clients.clone());
     serve_clients(spawner, stack, hub, clients, config.runner.listen_port)?;
+    let clock = start_clock(spawner, stack, &config.tools)?;
     network::announce(stack, config.runner.listen_port).await;
     let devices = Devices {
         stack,
         sniffer,
         sensor: peripherals.TSENS,
         memory,
+        clock,
     };
     let mut tools = device_tools(hub, &config.tools, devices)?;
     tools.extend(peer_tools(spawner, hub, stack, &config.tools)?);
@@ -191,6 +199,7 @@ struct Devices {
     sniffer: RadioSniffer,
     sensor: TSENS<'static>,
     memory: Option<&'static FlashMemory<PartitionFlash>>,
+    clock: Option<&'static SntpClock>,
 }
 
 fn device_tools(
@@ -201,13 +210,25 @@ fn device_tools(
     let mut tools = network_tools(kits, devices.stack, devices.sniffer);
     if kits.status.is_some() {
         let chip = EspChip::new(devices.sensor, devices.stack)?;
-        tools.push(Box::new(StatusTool::new(chip)));
+        tools.push(Box::new(status_tool(chip, devices.clock)));
     }
     tools.push(Box::new(WakeAfterTool::new(hub)));
+    if let Some(clock) = devices.clock {
+        tools.push(Box::new(WakeAtTool::new(hub, clock)));
+        tools.push(Box::new(GetTimeTool::new(clock)));
+    }
     if let Some(memory) = devices.memory {
         tools.extend(memory_tools(memory));
     }
     Ok(tools)
+}
+
+fn status_tool(chip: EspChip, clock: Option<&'static SntpClock>) -> StatusTool<EspChip> {
+    let tool = StatusTool::new(chip);
+    match clock {
+        Some(clock) => tool.with_time(clock as &'static dyn WallClock),
+        None => tool,
+    }
 }
 
 fn network_tools(
@@ -248,6 +269,25 @@ fn peer_tools(
         spawner.spawn(link::serve_peer(hub, stack, requests, leak(peer.clone()))?);
     }
     Ok(agent_tools(hub, peers, Box::new(requests)))
+}
+
+fn start_clock(
+    spawner: Spawner,
+    stack: Stack<'static>,
+    kits: &ToolsConfig,
+) -> anyhow::Result<Option<&'static SntpClock>> {
+    let Some(TimeSettings { server }) = &kits.time else {
+        return Ok(None);
+    };
+    let clock = leak(SntpClock::new(server.clone(), leak(EmbassyClock)));
+    let server = leak(SntpServer::new(stack, server.clone()));
+    spawner.spawn(keep_time(clock, server)?);
+    Ok(Some(clock))
+}
+
+#[embassy_executor::task]
+async fn keep_time(clock: &'static SntpClock, server: &'static SntpServer) {
+    runner_esp32::time::keep_synced(clock, server).await
 }
 
 async fn open_memory(

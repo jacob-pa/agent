@@ -1,12 +1,14 @@
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
+use runner::platform::wall_clock::{TimeReading, WallClock};
 use runner::tools::Tool;
+use runner::tools::get_time::describe;
 use runner::tools::input::NoInput;
 
+use crate::elapsed::elapsed;
 use crate::tools::mac::{Mac, MacAddress};
 
 const CHIP_MODEL: &str = "ESP32-C3";
@@ -45,6 +47,7 @@ pub trait Chip {
 
 pub struct StatusTool<C> {
     chip: C,
+    clock: Option<&'static dyn WallClock>,
 }
 
 #[async_trait::async_trait(?Send)]
@@ -56,18 +59,39 @@ impl<C: Chip> Tool for StatusTool<C> {
     fn description(&self) -> String {
         "Report the device's own state: chip model and revision, CPU clock, MAC address, chip \
          temperature, uptime, why it last reset, heap use, and the Wi-Fi network, channel, signal \
-         and IP address it is on. Answers at once."
+         and IP address it is on, and the time of day if the device keeps it. Answers at once."
             .into()
     }
 
     async fn run(&self, _input: NoInput) -> anyhow::Result<String> {
-        Ok(report(&self.chip.status().await))
+        let chip = report(&self.chip.status().await);
+        Ok(match self.clock {
+            Some(clock) => format!("{chip}\nTime: {}", time(clock.read())),
+            None => chip,
+        })
     }
 }
 
 impl<C: Chip> StatusTool<C> {
     pub fn new(chip: C) -> Self {
-        Self { chip }
+        Self { chip, clock: None }
+    }
+
+    pub fn with_time(self, clock: &'static dyn WallClock) -> Self {
+        Self {
+            clock: Some(clock),
+            ..self
+        }
+    }
+}
+
+fn time(reading: TimeReading) -> String {
+    match reading {
+        TimeReading::Known {
+            unix_seconds,
+            source,
+        } => describe(unix_seconds, &source),
+        TimeReading::Unknown(why) => format!("not known yet: {why}"),
     }
 }
 
@@ -80,7 +104,7 @@ fn report(status: &ChipStatus) -> String {
         ),
         format!("MAC address: {}", MacAddress(status.mac)),
         temperature(status.temperature_celsius),
-        format!("Uptime: {}", duration(status.uptime_seconds)),
+        format!("Uptime: {}", elapsed(status.uptime_seconds)),
         format!("Last reset: {}", reset_reason(status.reset_code)),
         heap(&status.heap),
         format!("Wi-Fi: {}", wifi(&status.wifi)),
@@ -94,23 +118,6 @@ fn temperature(celsius: f32) -> String {
         "Chip temperature: {celsius:.1} °C (measured inside the chip, which runs warmer than \
         the air around it)"
     )
-}
-
-fn duration(seconds: u64) -> String {
-    let units = [
-        (seconds / 86_400, "d"),
-        (seconds / 3_600 % 24, "h"),
-        (seconds / 60 % 60, "min"),
-        (seconds % 60, "s"),
-    ];
-    let (larger, smallest) = units.split_at(3);
-    let parts: Vec<String> = larger
-        .iter()
-        .skip_while(|(count, _)| *count == 0)
-        .chain(smallest)
-        .map(|(count, unit)| format!("{count} {unit}"))
-        .collect();
-    parts.join(" ")
 }
 
 const RESET_REASONS: &[(u8, &str)] = &[
@@ -179,6 +186,14 @@ mod tests {
     use super::*;
     use runner::tools::AnyTool;
 
+    struct FixedClock(TimeReading);
+
+    impl WallClock for FixedClock {
+        fn read(&self) -> TimeReading {
+            self.0.clone()
+        }
+    }
+
     fn status() -> ChipStatus {
         ChipStatus {
             revision: (0, 4),
@@ -200,10 +215,22 @@ mod tests {
         }
     }
 
-    async fn output_for(status: ChipStatus) -> String {
+    fn chip_reporting(status: ChipStatus) -> ChipSpy {
         let chip = ChipSpy::default();
         chip.status.returns.set([status]);
-        StatusTool::new(chip).call(&json!({})).await.unwrap()
+        chip
+    }
+
+    async fn output_for(status: ChipStatus) -> String {
+        let tool = StatusTool::new(chip_reporting(status));
+        tool.call(&json!({})).await.unwrap()
+    }
+
+    async fn time_line(reading: TimeReading) -> String {
+        let clock = runner::leak(FixedClock(reading));
+        let tool = StatusTool::new(chip_reporting(status())).with_time(clock);
+        let output = tool.call(&json!({})).await.unwrap();
+        output.lines().last().unwrap().into()
     }
 
     async fn line_for(status: ChipStatus, label: &str) -> String {
@@ -236,20 +263,31 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_short_uptime_shows_only_seconds() {
-        assert_eq!(duration(0), "0 s");
-        assert_eq!(duration(59), "59 s");
+    #[tokio::test]
+    async fn without_a_clock_there_is_no_time_line() {
+        assert!(!output_for(status()).await.contains("Time:"));
     }
 
-    #[test]
-    fn uptime_keeps_zero_units_after_the_largest() {
-        assert_eq!(duration(3_600), "1 h 0 min 0 s");
+    #[tokio::test]
+    async fn a_known_time_ends_the_report() {
+        let line = time_line(TimeReading::Known {
+            unix_seconds: 1_796_972_400,
+            source: "pool.ntp.org, synced 5 s ago".into(),
+        })
+        .await;
+        assert_eq!(
+            line,
+            "Time: 2026-12-11T07:00:00Z, a Friday (UTC, from pool.ntp.org, synced 5 s ago)"
+        );
     }
 
-    #[test]
-    fn uptime_counts_days() {
-        assert_eq!(duration(90_061), "1 d 1 h 1 min 1 s");
+    #[tokio::test]
+    async fn says_why_the_time_is_not_known() {
+        let reading = TimeReading::Unknown("syncing with pool.ntp.org is in progress".into());
+        assert_eq!(
+            time_line(reading).await,
+            "Time: not known yet: syncing with pool.ntp.org is in progress"
+        );
     }
 
     #[test]
