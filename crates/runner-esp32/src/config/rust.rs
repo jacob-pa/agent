@@ -104,6 +104,7 @@ impl ToRust for ToolsConfig {
             sniff,
             status,
             memory,
+            network,
             agents,
         } = self;
         structure(
@@ -114,6 +115,7 @@ impl ToRust for ToolsConfig {
                 ("sniff", sniff),
                 ("status", status),
                 ("memory", memory),
+                ("network", network),
                 ("agents", agents),
             ],
         )
@@ -368,7 +370,7 @@ mod tests {
              allowed_origins: ::alloc::vec![::alloc::string::String::from(\"http://a\")] }} }}, \
              tools: ::runner_esp32::config::ToolsConfig {{ discover: {none}, scan: {none}, \
              sniff: ::core::option::Option::Some(::runner_esp32::config::NoSettings {{}}), \
-             status: {none}, memory: {none}, agents: {none} }} }}",
+             status: {none}, memory: {none}, network: {none}, agents: {none} }} }}",
             llm_config().to_rust()
         );
         assert_eq!(config.to_rust(), expected);

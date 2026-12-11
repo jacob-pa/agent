@@ -49,6 +49,7 @@ pub struct ToolsConfig {
     pub sniff: Option<NoSettings>,
     pub status: Option<NoSettings>,
     pub memory: Option<NoSettings>,
+    pub network: Option<NoSettings>,
     pub agents: Option<BTreeMap<String, PeerSettings>>,
 }
 
@@ -134,9 +135,10 @@ mod tests {
 
     #[test]
     fn each_listed_kit_is_turned_on() {
-        let tools = with_tools("[tools.discover]\n[tools.sniff]\n[tools.memory]\n")
-            .unwrap()
-            .tools;
+        let tools =
+            with_tools("[tools.discover]\n[tools.sniff]\n[tools.memory]\n[tools.network]\n")
+                .unwrap()
+                .tools;
         assert_eq!(
             tools,
             ToolsConfig {
@@ -145,6 +147,7 @@ mod tests {
                 sniff: Some(NoSettings {}),
                 status: None,
                 memory: Some(NoSettings {}),
+                network: Some(NoSettings {}),
                 agents: None,
             }
         );
@@ -199,7 +202,7 @@ mod tests {
     fn an_unknown_kit_is_refused_and_the_kits_are_named() {
         let error = with_tools("[tools.raed]\n").unwrap_err();
         assert!(error.to_string().contains(
-            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `agents`"
+            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `network`, `agents`"
         ));
     }
 

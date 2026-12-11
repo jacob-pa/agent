@@ -77,6 +77,7 @@ use platform::credentials::ApiKey;
 use platform::http::{EspHttp, TcpState};
 use platform::memory::PartitionFlash;
 use platform::multicast::EspMulticast;
+use platform::network::EspNetwork;
 use platform::power::WifiPowerSaving;
 use platform::scanner::RadioScanner;
 use platform::sniffer::EspSniffer;
@@ -223,6 +224,10 @@ fn network_tools(
     }
     if kits.sniff.is_some() {
         tools.push(Box::new(SniffTool::new(EspSniffer::new(sniffer))));
+    }
+    if kits.network.is_some() {
+        let network = leak(EspNetwork::new(stack));
+        tools.extend(runner::tools::network::network_tools(network));
     }
     tools
 }

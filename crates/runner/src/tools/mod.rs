@@ -15,6 +15,7 @@ use serde_json::Value;
 use llm::conversation::ToolSpec;
 
 pub mod memory;
+pub mod network;
 
 #[derive(Default)]
 pub struct Toolbox {

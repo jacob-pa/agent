@@ -14,6 +14,9 @@ const DEFAULT_MEMORY_KEY: &str = "note";
 const REMEMBER: &[&str] = &["remember", "save"];
 const RECALL: &[&str] = &["recall"];
 const FORGET: &[&str] = &["forget"];
+const RESOLVE: &[&str] = &["resolve", "dns"];
+const PING: &[&str] = &["ping"];
+const DEFAULT_HOST: &str = "localhost";
 const VALUE_JOINERS: [&str; 4] = ["is", "are", "as", "="];
 const FILLER_WORDS: [&str; 6] = ["the", "your", "my", "a", "service", "unit"];
 const UNIT_SUFFIXES: [&str; 6] = [
@@ -40,7 +43,7 @@ struct Plan {
     input: Value,
 }
 
-const RULES: [Rule; 9] = [
+const RULES: [Rule; 11] = [
     Rule {
         keywords: &["ask", "helper", "delegate"],
         tool: ASK_AGENT,
@@ -88,6 +91,18 @@ const RULES: [Rule; 9] = [
         tool: "memory_delete",
         example: "\"forget wifi\" deletes a note",
         plan: plan_forget,
+    },
+    Rule {
+        keywords: RESOLVE,
+        tool: "dns_lookup",
+        example: "\"resolve localhost\" looks up a host's addresses",
+        plan: plan_resolve,
+    },
+    Rule {
+        keywords: PING,
+        tool: "ping",
+        example: "\"ping localhost\" checks that a host answers",
+        plan: plan_ping,
     },
     Rule {
         keywords: &["read", "list", "file", "folder"],
@@ -265,6 +280,29 @@ fn plan_forget(words: &[String]) -> Plan {
         intent: format!("delete the note under {key}"),
         input: json!({"key": key}),
     }
+}
+
+fn plan_resolve(words: &[String]) -> Plan {
+    let host = host(words, RESOLVE);
+    Plan {
+        intent: format!("look up the addresses of {host}"),
+        input: json!({"host": host}),
+    }
+}
+
+fn plan_ping(words: &[String]) -> Plan {
+    let host = host(words, PING);
+    Plan {
+        intent: format!("ping {host}"),
+        input: json!({"host": host, "count": 1}),
+    }
+}
+
+fn host(words: &[String], keywords: &[&str]) -> String {
+    after_keyword(words, keywords)
+        .first()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_HOST.into())
 }
 
 fn memory_key(words: &[String], keywords: &[&str]) -> String {
@@ -495,7 +533,7 @@ fn text_of(content: &Value) -> String {
 mod tests {
     use super::*;
 
-    const ALL_TOOLS: [&str; 10] = [
+    const ALL_TOOLS: [&str; 12] = [
         "ask_agent",
         "wait_for_agents",
         "service_status",
@@ -505,6 +543,8 @@ mod tests {
         "memory_set",
         "memory_get",
         "memory_delete",
+        "dns_lookup",
+        "ping",
         "read",
     ];
 
@@ -924,6 +964,28 @@ mod tests {
 
     fn example_of(tool: &str) -> &'static str {
         RULES.iter().find(|rule| rule.tool == tool).unwrap().example
+    }
+
+    #[test]
+    fn resolving_looks_up_the_host_that_follows() {
+        let reply = asked("resolve example.com");
+        assert_eq!(reply.text, "Let me look up the addresses of example.com.");
+        let call = reply.tool_call.unwrap();
+        assert_eq!(call.name, "dns_lookup");
+        assert_eq!(call.input, json!({"host": "example.com"}));
+    }
+
+    #[test]
+    fn pinging_sends_one_request_to_the_host_that_follows() {
+        let call = called("ping the router.lan");
+        assert_eq!(call.name, "ping");
+        assert_eq!(call.input, json!({"host": "router.lan", "count": 1}));
+    }
+
+    #[test]
+    fn a_network_tool_without_a_host_uses_localhost() {
+        assert_eq!(called("ping").input["host"], DEFAULT_HOST);
+        assert_eq!(called("show dns").input["host"], DEFAULT_HOST);
     }
 
     #[test]
