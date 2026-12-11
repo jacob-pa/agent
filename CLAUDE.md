@@ -35,6 +35,8 @@
 
 ## Worktrees
 - Do every code change in your own git worktree on its own branch, never in the main checkout. Several Claude sessions often work on this repo at once, and edits to a shared working tree overwrite each other.
+- Create the worktree with `script/new-worktree.sh <branch>`. It gives the worktree its own build cache, a reflink copy of the main checkout's, so the first check is warm. Never symlink `target` folders between worktrees: cargo then makes the worktrees wait on each other's builds and rebuild each other's crates.
+- While working, build and test only the crates you change (`cargo test -p <crate>`); run the full `script/check.sh` before finishing.
 - When the user says they are happy that a feature is done: merge its branch into `master`, push `master` to `origin`, then delete the feature's worktree.
 
 ## Before finishing any code change
