@@ -48,6 +48,9 @@ impl<F: Files> Tool for ServeTool<F> {
         let port = input.port.get() as u16;
         let entries = self.files.list(&input.folder).await?;
         let replaced = self.sites.serve(port, input.folder.clone())?;
+        if replaced.is_none() {
+            self.sites.until_listening(port).await?;
+        }
         let mut output = format!("Serving {} on port {port}.", input.folder);
         if let Some(replaced) = replaced {
             output += &format!(" It replaces {replaced}.");
@@ -120,8 +123,12 @@ mod tests {
     use crate::platform::files::FilesSpy;
     use crate::tools::AnyTool;
 
+    // As if each port's task listened as soon as asked.
     fn sites() -> &'static Sites {
-        crate::leak(Sites::new(vec![8080, 8081]))
+        let sites = crate::leak(Sites::new(vec![8080, 8081]));
+        sites.listening(8080, Ok(()));
+        sites.listening(8081, Ok(()));
+        sites
     }
 
     fn folder(text: &str) -> Folder {
@@ -208,6 +215,21 @@ mod tests {
             .set_fn(|_| Err(anyhow!("no such folder")));
         let error = serve(files, sites, json!({"folder": "x", "port": 8080})).await;
         assert_eq!(error.unwrap_err().to_string(), "no such folder");
+        assert_eq!(sites.folder_on(8080), None);
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_port_to_listen_and_fails_if_it_cannot() {
+        let sites = crate::leak(Sites::new(vec![8080]));
+        tokio::spawn(async {
+            sites.until_served(8080).await.unwrap();
+            sites.listening(8080, Err("address in use".into()));
+        });
+        let error = serve(with_index(), sites, json!({"folder": "site", "port": 8080})).await;
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "cannot listen on port 8080: address in use"
+        );
         assert_eq!(sites.folder_on(8080), None);
     }
 

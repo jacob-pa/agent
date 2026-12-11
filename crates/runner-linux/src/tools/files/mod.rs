@@ -59,7 +59,6 @@ fn serve_sites(
 
 #[cfg(test)]
 mod tests {
-    use runner::platform::files::Folder;
     use serde_json::json;
 
     use super::*;
@@ -169,18 +168,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_port_taken_by_another_program_leaves_the_folder_unserved_and_logs() {
+    async fn serving_on_a_port_another_program_holds_fails_and_leaves_it_unserved() {
         let logs = Logs::capture();
         let folder = tempfile::tempdir().unwrap();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = taken.local_addr().unwrap();
-        let files = runner::leak(FolderFiles::open(folder.path(), false).unwrap());
-        let sites = serve_sites(&[address], files).unwrap();
-        sites.serve(address.port(), Folder::TOP).unwrap();
-        eventually(|| sites.folder_on(address.port()).is_none()).await;
+        let port = taken.local_addr().unwrap().port();
+        let tools = build(&serving_on(folder.path(), port)).await.unwrap();
+        let error = call(&tools, "serve", json!({"folder": "", "port": port})).await;
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.starts_with(&format!("cannot listen on port {port}: ")),
+            "{error}"
+        );
         assert!(
             logs.text()
                 .contains("cannot listen for the agent's website")
+        );
+        let error = call(&tools, "unserve", json!({"port": port}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("nothing is served on port {port}")
         );
     }
 

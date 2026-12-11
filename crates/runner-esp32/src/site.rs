@@ -30,11 +30,13 @@ pub async fn serve(
     let (mut rx, mut tx) = ([0; TCP_BUFFER], [0; TCP_BUFFER]);
     while sites.until_served(port).await.is_ok() {
         log::info!("serving the agent's website on port {port}");
+        sites.listening(port, Ok(()));
         let unserved = async { sites.until_unserved(port).await.ok() };
         Server::new(&router, &config, &mut http)
             .with_graceful_shutdown(unserved, SHUTDOWN_TIMEOUT)
             .listen_and_serve(usize::from(port), stack, port, &mut rx, &mut tx)
             .await;
+        sites.stopped(port);
         log::info!("stopped serving the agent's website on port {port}");
     }
 }

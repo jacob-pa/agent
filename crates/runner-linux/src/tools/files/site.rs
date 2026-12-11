@@ -42,11 +42,12 @@ async fn serve_until_unserved(
     let listener = match TcpListener::bind(address).await {
         Ok(listener) => listener,
         Err(error) => {
-            tracing::error!(%address, %error, "cannot listen for the agent's website, so it is not served");
-            sites.unserve(port).ok();
+            tracing::error!(%address, %error, "cannot listen for the agent's website");
+            sites.listening(port, Err(error.to_string()));
             return;
         }
     };
+    sites.listening(port, Ok(()));
     tracing::info!("serving the agent's website on http://{address}/");
     let router = Router::new().fallback(move |method: Method, uri: Uri| async move {
         page(sites, files, port, &method, &uri).await
@@ -58,6 +59,7 @@ async fn serve_until_unserved(
         .with_graceful_shutdown(unserved)
         .await
         .ok();
+    sites.stopped(port);
     tracing::info!(%address, "stopped serving the agent's website");
 }
 

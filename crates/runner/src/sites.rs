@@ -1,8 +1,9 @@
 //! The websites the agent serves from its files, one folder per configured port, and the answer
 //! to each request, so both runners only pass requests in and write the answers out. Only `GET`
 //! is served: visitors read pages and never reach the agent. A runner listens on a port only
-//! while a folder is served there: its task for the port waits in [`Sites::until_served`] and
-//! stops listening when [`Sites::until_unserved`] returns. What is served is kept in memory, so a
+//! while a folder is served there: its task for the port waits in [`Sites::until_served`], says
+//! whether it could listen with [`Sites::listening`], which `serve` waits for, and stops when
+//! [`Sites::until_unserved`] returns, saying so with [`Sites::stopped`]. What is served is kept in memory, so a
 //! restart serves nothing until the agent calls `serve` again.
 
 use alloc::collections::BTreeMap;
@@ -30,21 +31,80 @@ const SECURITY_HEADERS: [(&str, &str); 4] = [
     ("cache-control", "no-cache"),
 ];
 
-// Each port has one task waiting on its signal, which wakes it whenever the port is served or
-// unserved; the task then checks which, so a wake-up it missed while busy is never lost.
+type Wake = Signal<CriticalSectionRawMutex, ()>;
+
+// Each port has one task waiting on `changed`, which wakes it whenever the port is served or
+// unserved, and at most one `serve` waiting on `reported`, which wakes it when the task says
+// whether it listens. Each checks the state after waking, so a wake-up missed while busy is
+// never lost.
 pub struct Sites {
     ports: Vec<u16>,
-    changed: Vec<Signal<CriticalSectionRawMutex, ()>>,
+    changed: Vec<Wake>,
+    reported: Vec<Wake>,
     served: Mutex<CriticalSectionRawMutex, RefCell<BTreeMap<u16, Folder>>>,
+    listeners: Mutex<CriticalSectionRawMutex, RefCell<BTreeMap<u16, Listener>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Listener {
+    Listening,
+    Failed(String),
 }
 
 impl Sites {
     pub fn new(ports: Vec<u16>) -> Self {
         Self {
             changed: ports.iter().map(|_| Signal::new()).collect(),
+            reported: ports.iter().map(|_| Signal::new()).collect(),
             ports,
             served: Mutex::new(RefCell::new(BTreeMap::new())),
+            listeners: Mutex::new(RefCell::new(BTreeMap::new())),
         }
+    }
+
+    /// Waits until the port's task listens, or returns why it could not, in which case the port
+    /// is no longer served.
+    pub async fn until_listening(&self, port: u16) -> anyhow::Result<()> {
+        let reported = &self.reported[self.index_of(port)?];
+        loop {
+            match self.take_failure_or_state(port) {
+                Some(Listener::Listening) => return Ok(()),
+                Some(Listener::Failed(error)) => bail!("cannot listen on port {port}: {error}"),
+                None => reported.wait().await,
+            }
+        }
+    }
+
+    /// The port's task says whether it could listen; if not, the port is no longer served.
+    pub fn listening(&self, port: u16, outcome: Result<(), String>) {
+        let Ok(index) = self.index_of(port) else {
+            return;
+        };
+        let listener = match outcome {
+            Ok(()) => Listener::Listening,
+            Err(error) => {
+                self.served.lock(|served| served.borrow_mut().remove(&port));
+                Listener::Failed(error)
+            }
+        };
+        self.listeners
+            .lock(|listeners| listeners.borrow_mut().insert(port, listener));
+        self.reported[index].signal(());
+    }
+
+    pub fn stopped(&self, port: u16) {
+        self.listeners
+            .lock(|listeners| listeners.borrow_mut().remove(&port));
+    }
+
+    fn take_failure_or_state(&self, port: u16) -> Option<Listener> {
+        self.listeners.lock(|listeners| {
+            let mut listeners = listeners.borrow_mut();
+            match listeners.get(&port) {
+                Some(Listener::Failed(_)) => listeners.remove(&port),
+                state => state.cloned(),
+            }
+        })
     }
 
     pub fn ports(&self) -> &[u16] {
@@ -87,10 +147,14 @@ impl Sites {
         Ok(())
     }
 
-    fn changed_on(&self, port: u16) -> anyhow::Result<&Signal<CriticalSectionRawMutex, ()>> {
+    fn changed_on(&self, port: u16) -> anyhow::Result<&Wake> {
+        Ok(&self.changed[self.index_of(port)?])
+    }
+
+    fn index_of(&self, port: u16) -> anyhow::Result<usize> {
         self.check_port(port)?;
         let index = self.ports.iter().position(|&each| each == port);
-        Ok(&self.changed[index.unwrap_or_default()])
+        Ok(index.unwrap_or_default())
     }
 
     pub fn folder_on(&self, port: u16) -> Option<Folder> {
@@ -316,6 +380,38 @@ mod tests {
     async fn waiting_on_a_port_not_set_aside_is_an_error() {
         assert!(sites().until_served(80).await.is_err());
         assert!(sites().until_unserved(80).await.is_err());
+        assert!(sites().until_listening(80).await.is_err());
+        sites().listening(80, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn serving_waits_until_the_task_listens() {
+        let sites = crate::leak(sites());
+        let waiting = tokio::spawn(async { sites.until_listening(8080).await });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        sites.listening(8080, Ok(()));
+        waiting.await.unwrap().unwrap();
+        sites.until_listening(8080).await.unwrap();
+        sites.stopped(8080);
+        let waiting = tokio::spawn(async { sites.until_listening(8080).await });
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        waiting.abort();
+    }
+
+    #[tokio::test]
+    async fn a_task_that_cannot_listen_fails_the_wait_once_and_unserves_the_port() {
+        let sites = serving("site");
+        sites.listening(8080, Err("address in use".into()));
+        assert_eq!(sites.folder_on(8080), None);
+        let error = sites.until_listening(8080).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot listen on port 8080: address in use"
+        );
+        sites.listening(8080, Ok(()));
+        sites.until_listening(8080).await.unwrap();
     }
 
     #[tokio::test]
