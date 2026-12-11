@@ -13,6 +13,15 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     let (_, reply) = demo.ask("read your status").await.unwrap();
     assert!(reply.contains("`service_status`"), "{reply}");
 
+    let (_, reply) = demo.ask("ask the helper to list the files").await.unwrap();
+    assert!(
+        reply.contains("Let me hand \"list the files\" to helper."),
+        "{reply}"
+    );
+    assert!(reply.contains("Waiting for helper to answer."), "{reply}");
+    assert!(reply.contains("helper answered:"), "{reply}");
+    assert!(reply.contains("Cargo.toml"), "{reply}");
+
     let (_, reply) = demo.ask("hello").await.unwrap();
     assert!(reply.contains("Try:"), "{reply}");
 
@@ -41,7 +50,7 @@ async fn the_terminal_demo_chats_without_serving_the_page() {
     let shown = String::from_utf8(output.stdout).unwrap();
     assert!(shown.contains("Cargo.toml"), "{shown}");
 
-    let [_, web] = demo.ports();
+    let [_, _, web] = demo.ports();
     assert!(std::net::TcpStream::connect(("127.0.0.1", web)).is_err());
     demo.stop().await.unwrap();
 }

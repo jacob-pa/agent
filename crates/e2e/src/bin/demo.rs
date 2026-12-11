@@ -6,7 +6,8 @@ const TRY: &str = r#"Try typing:
   logs of systemd-journald
   list the files
   read README.md
-  remind me in 10 seconds to stretch"#;
+  remind me in 10 seconds to stretch
+  ask the helper to read README.md"#;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

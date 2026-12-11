@@ -2,6 +2,10 @@ use serde_json::{Value, json};
 
 use crate::fake_anthropic::{Reply, Responder, ToolCall};
 
+pub const HELPER: &str = "helper";
+const ASK_AGENT: &str = "ask_agent";
+const WAIT_FOR_AGENTS: &str = "wait_for_agents";
+const PEER_HEADER: &str = "[Reply from agent \"";
 const DEFAULT_UNIT: &str = "systemd-journald";
 const DEFAULT_WAKE_SECONDS: u64 = 10;
 const LOG_LINES: u64 = 20;
@@ -31,7 +35,13 @@ struct Plan {
     input: Value,
 }
 
-const RULES: [Rule; 4] = [
+const RULES: [Rule; 5] = [
+    Rule {
+        keywords: &["ask", "helper", "delegate"],
+        tool: ASK_AGENT,
+        example: "\"ask the helper to list the files\" hands a request to the helper agent",
+        plan: plan_ask,
+    },
     Rule {
         keywords: &["status"],
         tool: "service_status",
@@ -61,22 +71,63 @@ const RULES: [Rule; 4] = [
 fn respond(request: &Value) -> Reply {
     let messages = messages(request);
     let latest = blocks(messages.last());
-    let results = tool_results(&latest);
-    if !results.is_empty() {
-        return report(&results, messages);
-    }
     let text = last_text(&latest);
-    match wake_up_note(&text) {
-        Some(note) => woken(note),
-        None => decide(&text, &offered_tools(request), messages.len()),
+    let results = tool_results(&latest);
+    let offered = offered_tools(request);
+    if let Some(reply) = arrival(&text) {
+        reply
+    } else if results.is_empty() {
+        decide(&text, &offered, messages.len())
+    } else if delegated(&results, messages) && offers(&offered, WAIT_FOR_AGENTS) {
+        wait_for_helper(messages.len())
+    } else {
+        report(&results, messages)
     }
+}
+
+fn arrival(text: &str) -> Option<Reply> {
+    wake_up_note(text)
+        .map(woken)
+        .or_else(|| peer_reply(text).map(|(agent, answer)| relay(agent, answer)))
+}
+
+fn delegated(results: &[&Value], messages: &[Value]) -> bool {
+    results.iter().any(|result| {
+        let id = result["tool_use_id"].as_str().unwrap_or_default();
+        result["is_error"] != true && tool_name(messages, id).as_deref() == Some(ASK_AGENT)
+    })
+}
+
+fn wait_for_helper(call_number: usize) -> Reply {
+    let tool_call = ToolCall {
+        id: format!("toolu_demo_{call_number}"),
+        name: WAIT_FOR_AGENTS.into(),
+        input: json!({}),
+    };
+    Reply::calling(
+        "The helper has the request, so I'll wait for its answer.",
+        &format!("Waiting for {HELPER} to answer."),
+        tool_call,
+    )
+}
+
+fn relay(agent: &str, answer: &str) -> Reply {
+    Reply::new(
+        &format!("{agent} has answered, so I'll pass its answer on."),
+        &format!("{agent} answered:\n\n{answer}"),
+    )
+}
+
+fn peer_reply(text: &str) -> Option<(&str, &str)> {
+    let (agent, answer) = text.strip_prefix(PEER_HEADER)?.split_once("\"]\n")?;
+    Some((agent, answer.trim()))
 }
 
 fn decide(text: &str, offered: &[String], call_number: usize) -> Reply {
     let words = words(text);
     RULES
         .iter()
-        .filter(|rule| offered.iter().any(|tool| tool == rule.tool))
+        .filter(|rule| offers(offered, rule.tool))
         .find_map(|rule| Some((rule, matched_keyword(rule, &words)?)))
         .map(|(rule, keyword)| call(rule, keyword, &words, call_number))
         .unwrap_or_else(|| help(offered))
@@ -102,6 +153,25 @@ fn call(rule: &Rule, keyword: &str, words: &[String], call_number: usize) -> Rep
         input: plan.input,
     };
     Reply::calling(&thinking, &format!("Let me {}.", plan.intent), tool_call)
+}
+
+fn plan_ask(words: &[String]) -> Plan {
+    let request = request_for_helper(words);
+    Plan {
+        intent: format!("hand \"{request}\" to {HELPER}"),
+        input: json!({"agent": HELPER, "message": request}),
+    }
+}
+
+fn request_for_helper(words: &[String]) -> String {
+    let after_to = words
+        .iter()
+        .position(|word| word.eq_ignore_ascii_case("to"))
+        .map_or(&[][..], |at| &words[at + 1..]);
+    match after_to {
+        [] => words.join(" "),
+        request => request.join(" "),
+    }
 }
 
 fn plan_status(words: &[String]) -> Plan {
@@ -203,7 +273,7 @@ fn words(text: &str) -> Vec<String> {
 fn help(offered: &[String]) -> Reply {
     let examples: Vec<String> = RULES
         .iter()
-        .filter(|rule| offered.iter().any(|tool| tool == rule.tool))
+        .filter(|rule| offers(offered, rule.tool))
         .map(|rule| format!("- {}", rule.example))
         .collect();
     let text = if examples.is_empty() {
@@ -271,6 +341,10 @@ fn messages(request: &Value) -> &[Value] {
     request["messages"].as_array().map_or(&[], Vec::as_slice)
 }
 
+fn offers(offered: &[String], tool: &str) -> bool {
+    offered.iter().any(|name| name == tool)
+}
+
 fn offered_tools(request: &Value) -> Vec<String> {
     request["tools"]
         .as_array()
@@ -320,7 +394,14 @@ fn text_of(content: &Value) -> String {
 mod tests {
     use super::*;
 
-    const ALL_TOOLS: [&str; 4] = ["service_status", "service_logs", "wake_after", "read"];
+    const ALL_TOOLS: [&str; 6] = [
+        "ask_agent",
+        "wait_for_agents",
+        "service_status",
+        "service_logs",
+        "wake_after",
+        "read",
+    ];
 
     fn request(tools: &[&str], messages: Value) -> Value {
         let tools: Vec<Value> = tools.iter().map(|name| json!({"name": name})).collect();
@@ -503,7 +584,7 @@ mod tests {
             reply.text,
             format!(
                 "I'm a demo model that acts on keywords. Try:\n- {}\n- {}",
-                RULES[1].example, RULES[3].example
+                RULES[2].example, RULES[4].example
             )
         );
     }
@@ -629,6 +710,110 @@ mod tests {
         assert_eq!(word_after(&words, &["of"]), Some("web".into()));
         assert_eq!(word_after(&words, &["in"]), None);
         assert_eq!(word_after(&strings(&["of", "the"]), &["of"]), None);
+    }
+
+    fn after_asking_the_helper(tools: &[&str], latest: Value) -> Reply {
+        respond(&request(
+            tools,
+            json!([
+                {"role": "user", "content": "ask the helper to list the files"},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "ask_agent", "input": {}}]},
+                {"role": "user", "content": latest},
+            ]),
+        ))
+    }
+
+    fn sent_to_helper(is_error: bool) -> Value {
+        json!([{"type": "tool_result", "tool_use_id": "t1", "content": "Sent to helper.", "is_error": is_error}])
+    }
+
+    #[test]
+    fn asking_the_helper_hands_it_what_follows_to() {
+        let reply = asked("ask the helper to read README.md");
+        assert_eq!(reply.text, "Let me hand \"read README.md\" to helper.");
+        let call = reply.tool_call.unwrap();
+        assert_eq!(call.name, "ask_agent");
+        assert_eq!(
+            call.input,
+            json!({"agent": HELPER, "message": "read README.md"})
+        );
+    }
+
+    #[test]
+    fn asking_the_helper_without_to_hands_it_the_whole_message() {
+        assert_eq!(
+            called("helper, status please").input["message"],
+            "helper status please"
+        );
+    }
+
+    #[test]
+    fn nothing_after_to_hands_the_helper_the_whole_message() {
+        assert_eq!(called("ask helper to").input["message"], "ask helper to");
+    }
+
+    #[test]
+    fn the_helper_is_not_asked_by_a_runner_without_peers() {
+        let reply = respond(&request(
+            &["read"],
+            json!([{"role": "user", "content": "ask the helper to list the files"}]),
+        ));
+        assert_eq!(reply.tool_call.unwrap().name, "read");
+    }
+
+    #[test]
+    fn once_the_helper_has_the_request_the_model_waits_for_it() {
+        let reply = after_asking_the_helper(&ALL_TOOLS, sent_to_helper(false));
+        assert_eq!(reply.text, "Waiting for helper to answer.");
+        let call = reply.tool_call.unwrap();
+        assert_eq!(call.name, "wait_for_agents");
+        assert_eq!(call.input, json!({}));
+        assert_eq!(call.id, "toolu_demo_3");
+    }
+
+    #[test]
+    fn a_request_the_helper_did_not_get_is_reported() {
+        let reply = after_asking_the_helper(&ALL_TOOLS, sent_to_helper(true));
+        assert_eq!(
+            reply.text,
+            "`ask_agent` failed:\n\n```\nSent to helper.\n```"
+        );
+    }
+
+    #[test]
+    fn without_a_wait_tool_the_sent_request_is_reported() {
+        let reply = after_asking_the_helper(&["ask_agent"], sent_to_helper(false));
+        assert!(reply.tool_call.is_none());
+        assert!(
+            reply.text.starts_with("`ask_agent` returned"),
+            "{}",
+            reply.text
+        );
+    }
+
+    #[test]
+    fn the_helpers_answer_is_passed_on_even_beside_a_tool_result() {
+        let reply = after_asking_the_helper(
+            &ALL_TOOLS,
+            json!([
+                {"type": "tool_result", "tool_use_id": "wait", "content": "Answered: helper."},
+                {"type": "text", "text": "[Reply from agent \"helper\"]\nThree files.\n"},
+            ]),
+        );
+        assert!(reply.tool_call.is_none());
+        assert_eq!(reply.text, "helper answered:\n\nThree files.");
+        assert_eq!(
+            reply.thinking,
+            "helper has answered, so I'll pass its answer on."
+        );
+    }
+
+    #[test]
+    fn a_peer_header_that_is_not_closed_is_treated_as_a_message() {
+        assert_eq!(
+            called("[Reply from agent \"x status").name,
+            "service_status"
+        );
     }
 
     #[test]
