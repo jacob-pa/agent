@@ -21,9 +21,11 @@
 //! certificate's Common Name only, so Gemini's wildcard `*.googleapis.com` may be rejected. The
 //! chip has no clock, so expiry is not checked. TLS 1.3 only.
 //!
-//! The agent's memory notes live in the `memory` partition of `partitions.csv`, which
-//! `espflash.toml` makes espflash write, and survive restarts and reflashing; erase them with
-//! `espflash erase-parts memory`. The session lives in RAM, so a restart loses it.
+//! The agent's memory notes and files live in the `memory` and `files` partitions of
+//! `partitions.csv`, which `espflash.toml` makes espflash write, and survive restarts and
+//! reflashing; erase them with `espflash erase-parts memory` or `files`. The websites the agent
+//! serves from its files, on the ports in `[tools.files].serve_ports`, are served at
+//! `http://<address>:<port>/`. The session lives in RAM, so a restart loses it.
 //! Running out of heap cannot be returned as an error: the panic handler prints a backtrace and
 //! restarts the chip, as does any startup error after a 10 second pause. While idle, Wi-Fi modem
 //! power saving lets the radio sleep between DTIM beacons; deep sleep would drop Wi-Fi and the
@@ -37,6 +39,7 @@ extern crate alloc;
 mod network;
 mod platform;
 mod secrets;
+mod site;
 mod websocket;
 mod wifi;
 
@@ -45,7 +48,7 @@ use alloc::vec::Vec;
 
 use embassy_executor::Spawner;
 use embassy_net::Stack;
-use esp_hal::peripherals::{FLASH, TSENS};
+use esp_hal::peripherals::TSENS;
 use esp_hal::system::software_reset;
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::wifi::sniffer::Sniffer as RadioSniffer;
@@ -56,6 +59,8 @@ use runner::hub::Hub;
 use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::session::Session;
+use runner::sites::Sites;
+use runner::tools::files::{Access, file_tools, site_tools};
 use runner::tools::memory::memory_tools;
 use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::{AnyTool, Toolbox};
@@ -71,14 +76,15 @@ use esp_backtrace as _;
 use platform::chip::EspChip;
 use platform::clock::EmbassyClock;
 use platform::credentials::ApiKey;
+use platform::flash::{Flash, PartitionFlash};
 use platform::http::{EspHttp, TcpState};
-use platform::memory::PartitionFlash;
 use platform::multicast::EspMulticast;
 use platform::power::WifiPowerSaving;
 use platform::scanner::RadioScanner;
 use platform::sniffer::EspSniffer;
 use platform::timer::EmbassyTimer;
 use secrets::Secrets;
+use site::SiteFiles;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -112,7 +118,9 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     );
     let config = config::built_in();
     let secrets = secrets::built_in()?;
-    let memory = open_memory(&config.tools, peripherals.FLASH).await?;
+    let flash = Flash::open(peripherals.FLASH)?;
+    let memory = open_memory(&config.tools, &flash).await?;
+    let files = open_files(&config.tools, &flash).await?;
     let (controller, station) = wifi::start(peripherals.WIFI, &secrets)?;
     let sniffer = controller.sniffer();
     spawner.spawn(wifi::stay_connected(controller)?);
@@ -120,12 +128,16 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let hub = start_hub().await?;
     let clients = leak(config.runner.clients.clone());
     serve_clients(spawner, stack, hub, clients, config.runner.listen_port)?;
+    let sites = leak(Sites::new(config.site_ports().to_vec()));
+    serve_sites(spawner, stack, sites, files)?;
     network::announce(stack, config.runner.listen_port).await;
     let devices = Devices {
         stack,
         sniffer,
         sensor: peripherals.TSENS,
         memory,
+        files,
+        sites,
     };
     let tools = device_tools(hub, &config.tools, devices)?;
     build_agent(hub, stack, config, &secrets, tools).run().await;
@@ -151,6 +163,21 @@ fn serve_clients(
 ) -> anyhow::Result<()> {
     for task in 0..websocket::SERVER_TASKS {
         spawner.spawn(websocket::serve_clients(task, stack, hub, clients, port)?);
+    }
+    Ok(())
+}
+
+fn serve_sites(
+    spawner: Spawner,
+    stack: Stack<'static>,
+    sites: &'static Sites,
+    files: Option<&'static SiteFiles>,
+) -> anyhow::Result<()> {
+    let Some(files) = files else {
+        return Ok(());
+    };
+    for &port in sites.ports() {
+        spawner.spawn(site::serve(stack, port, sites, files)?);
     }
     Ok(())
 }
@@ -184,6 +211,8 @@ struct Devices {
     sniffer: RadioSniffer,
     sensor: TSENS<'static>,
     memory: Option<&'static FlashMemory<PartitionFlash>>,
+    files: Option<&'static SiteFiles>,
+    sites: &'static Sites,
 }
 
 fn device_tools(
@@ -199,6 +228,10 @@ fn device_tools(
     tools.push(Box::new(WakeAfterTool::new(hub)));
     if let Some(memory) = devices.memory {
         tools.extend(memory_tools(memory));
+    }
+    if let Some(files) = devices.files {
+        tools.extend(file_tools(files, Access::ReadWrite));
+        tools.extend(site_tools(files, devices.sites));
     }
     Ok(Toolbox::new(tools))
 }
@@ -223,10 +256,20 @@ fn network_tools(
 
 async fn open_memory(
     kits: &ToolsConfig,
-    flash: FLASH<'static>,
+    flash: &Flash,
 ) -> anyhow::Result<Option<&'static FlashMemory<PartitionFlash>>> {
     match kits.memory {
-        Some(_) => Ok(Some(platform::memory::open(flash).await?)),
+        Some(_) => Ok(Some(flash.memory().await?)),
+        None => Ok(None),
+    }
+}
+
+async fn open_files(
+    kits: &ToolsConfig,
+    flash: &Flash,
+) -> anyhow::Result<Option<&'static SiteFiles>> {
+    match kits.files {
+        Some(_) => Ok(Some(flash.files().await?)),
         None => Ok(None),
     }
 }

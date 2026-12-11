@@ -43,7 +43,7 @@ esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32c3", "embedded-s
 esp-hal = { version = "~1.2.3", features = ["esp32c3", "log-04", "unstable"] }
 esp-println = { version = "0.18.0", features = ["esp32c3", "log-04"] }
 esp-radio = { version = "1.0.0-beta.1", features = ["esp32c3", "log-04", "unstable", "wifi", "sniffer"] }
-esp-storage = { version = "0.10.0", features = ["esp32c3"] }
+esp-storage = { version = "0.10.0", features = ["esp32c3", "embedded-storage"] }
 esp-rtos = { version = "0.4.0", features = ["esp32c3", "esp-radio", "embassy", "log-04"] }
 log = "0.4.35"
 picoserve = { version = "0.21.0", features = ["embassy", "ws"] }
@@ -61,6 +61,13 @@ llm = { path = "../llm" }
 runner = { path = "../runner" }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+
+# Optimised for size: the app partition is sized at twice the image, and the flash left over
+# goes to the agent's files (see partitions.csv).
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
 
 [workspace]
 

@@ -10,7 +10,7 @@ use llm::providers::Provider;
 use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
 
-use super::{Config, NoSettings, RunnerConfig, ToolsConfig};
+use super::{Config, FilesSettings, NoSettings, RunnerConfig, ToolsConfig};
 
 pub trait ToRust {
     fn to_rust(&self) -> String;
@@ -102,6 +102,7 @@ impl ToRust for ToolsConfig {
             sniff,
             status,
             memory,
+            files,
         } = self;
         structure(
             "::runner_esp32::config::ToolsConfig",
@@ -111,7 +112,18 @@ impl ToRust for ToolsConfig {
                 ("sniff", sniff),
                 ("status", status),
                 ("memory", memory),
+                ("files", files),
             ],
+        )
+    }
+}
+
+impl ToRust for FilesSettings {
+    fn to_rust(&self) -> String {
+        let FilesSettings { serve_ports } = self;
+        structure(
+            "::runner_esp32::config::FilesSettings",
+            &[("serve_ports", serve_ports)],
         )
     }
 }
@@ -289,6 +301,9 @@ mod tests {
             },
             tools: ToolsConfig {
                 sniff: Some(NoSettings {}),
+                files: Some(FilesSettings {
+                    serve_ports: alloc::vec![8080],
+                }),
                 ..ToolsConfig::default()
             },
         };
@@ -301,7 +316,9 @@ mod tests {
              allowed_origins: ::alloc::vec![::alloc::string::String::from(\"http://a\")] }} }}, \
              tools: ::runner_esp32::config::ToolsConfig {{ discover: {none}, scan: {none}, \
              sniff: ::core::option::Option::Some(::runner_esp32::config::NoSettings {{}}), \
-             status: {none}, memory: {none} }} }}",
+             status: {none}, memory: {none}, \
+             files: ::core::option::Option::Some(::runner_esp32::config::FilesSettings {{ \
+             serve_ports: ::alloc::vec![8080] }}) }} }}",
             llm_config().to_rust()
         );
         assert_eq!(config.to_rust(), expected);

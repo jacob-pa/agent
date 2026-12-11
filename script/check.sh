@@ -104,6 +104,18 @@ build_esp32() {
     (cd "$ESP32_FIRMWARE" && cargo build --release)
     (cd "$ESP32_FIRMWARE" && espflash save-image --chip esp32c3 \
         "target/$ESP32_TARGET/release/runner-esp32" "target/$ESP32_TARGET/release/runner-esp32.bin")
+    check_esp32_image_fits "$ESP32_FIRMWARE/target/$ESP32_TARGET/release/runner-esp32.bin"
+}
+
+check_esp32_image_fits() {
+    local image_bytes partition_bytes
+    image_bytes=$(stat -c %s "$1")
+    partition_bytes=$(( $(awk -F, '$1 == "factory" { gsub(/ /, "", $5); print $5 }' "$ESP32_FIRMWARE/partitions.csv") ))
+    if (( image_bytes > partition_bytes )); then
+        echo "The firmware is $image_bytes bytes, more than its $partition_bytes byte partition: shrink it or resize the partitions in $ESP32_FIRMWARE/partitions.csv."
+        return 1
+    fi
+    echo "The firmware is $image_bytes bytes, $(( 100 * image_bytes / partition_bytes ))% of its $partition_bytes byte partition."
 }
 
 build_pi_zero_2_w() {

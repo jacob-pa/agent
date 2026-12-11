@@ -1,0 +1,59 @@
+use embassy_net::Stack;
+use picoserve::io::Read;
+use picoserve::request::{Path, Request};
+use picoserve::response::{Response, ResponseWriter, StatusCode};
+use picoserve::routing::PathRouterService;
+use picoserve::{ResponseSent, Router, Server};
+use runner::sites::Sites;
+use runner_esp32::config::MAX_SITE_PORTS;
+use runner_esp32::files::FlashFiles;
+
+use crate::platform::flash::PartitionFlash;
+
+const HTTP_BUFFER: usize = 1024;
+const TCP_BUFFER: usize = 1536;
+
+pub type SiteFiles = FlashFiles<PartitionFlash>;
+
+#[embassy_executor::task(pool_size = MAX_SITE_PORTS)]
+pub async fn serve(
+    stack: Stack<'static>,
+    port: u16,
+    sites: &'static Sites,
+    files: &'static SiteFiles,
+) {
+    let router = Router::from_service(Site { port, sites, files });
+    let config = picoserve::Config::const_default();
+    let mut http = [0; HTTP_BUFFER];
+    let (mut rx, mut tx) = ([0; TCP_BUFFER], [0; TCP_BUFFER]);
+    Server::new(&router, &config, &mut http)
+        .listen_and_serve(usize::from(port), stack, port, &mut rx, &mut tx)
+        .await;
+}
+
+struct Site {
+    port: u16,
+    sites: &'static Sites,
+    files: &'static SiteFiles,
+}
+
+impl PathRouterService<()> for Site {
+    async fn call_path_router_service<R: Read, W: ResponseWriter<Error = R::Error>>(
+        &self,
+        _state: &(),
+        _parameters: (),
+        path: Path<'_>,
+        request: Request<'_, R>,
+        response_writer: W,
+    ) -> Result<ResponseSent, W::Error> {
+        let method = request.parts.method();
+        let answer =
+            runner::sites::respond(self.sites, self.files, self.port, method, path.encoded()).await;
+        let headers = answer.headers();
+        let response = Response::new(StatusCode::new(answer.status), answer.body.as_slice())
+            .with_content_type(answer.content_type)
+            .with_headers(headers.as_slice());
+        let connection = request.body_connection.finalize().await?;
+        response_writer.write_response(connection, response).await
+    }
+}

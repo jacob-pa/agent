@@ -14,6 +14,7 @@ const DEFAULT_MEMORY_KEY: &str = "note";
 const REMEMBER: &[&str] = &["remember", "save"];
 const RECALL: &[&str] = &["recall"];
 const FORGET: &[&str] = &["forget"];
+const DEFAULT_PAGE_TEXT: &str = "Hello from the demo";
 const VALUE_JOINERS: [&str; 4] = ["is", "are", "as", "="];
 const FILLER_WORDS: [&str; 6] = ["the", "your", "my", "a", "service", "unit"];
 const UNIT_SUFFIXES: [&str; 6] = [
@@ -40,7 +41,7 @@ struct Plan {
     input: Value,
 }
 
-const RULES: [Rule; 9] = [
+const RULES: [Rule; 15] = [
     Rule {
         keywords: &["ask", "helper", "delegate"],
         tool: ASK_AGENT,
@@ -90,10 +91,46 @@ const RULES: [Rule; 9] = [
         plan: plan_forget,
     },
     Rule {
-        keywords: &["read", "list", "file", "folder"],
-        tool: "read",
-        example: "\"list the files\" or \"read README.md\" reads the workspace",
+        keywords: &["unserve"],
+        tool: "unserve",
+        example: "\"unserve 7810\" stops serving the website on a port",
+        plan: plan_unserve,
+    },
+    Rule {
+        keywords: &["serve"],
+        tool: "serve",
+        example: "\"serve site on 7810\" serves a folder as a website on a port",
+        plan: plan_serve,
+    },
+    Rule {
+        keywords: &["write"],
+        tool: "file_write",
+        example: "\"write site/index.html saying Hello\" writes a file",
+        plan: plan_write,
+    },
+    Rule {
+        keywords: &["change", "replace", "edit"],
+        tool: "file_edit",
+        example: "\"change Hello to Goodbye in site/index.html\" edits a file",
+        plan: plan_edit,
+    },
+    Rule {
+        keywords: &["delete", "remove"],
+        tool: "file_delete",
+        example: "\"delete site/index.html\" deletes a file",
+        plan: plan_delete,
+    },
+    Rule {
+        keywords: &["read"],
+        tool: "file_read",
+        example: "\"read site/index.html\" reads a file",
         plan: plan_read,
+    },
+    Rule {
+        keywords: &["list", "file", "folder"],
+        tool: "file_list",
+        example: "\"list the files\" or \"list the files in site\" lists a folder",
+        plan: plan_list,
     },
 ];
 
@@ -233,6 +270,80 @@ fn plan_read(words: &[String]) -> Plan {
         intent: format!("read {path}"),
         input: json!({"path": path}),
     }
+}
+
+fn plan_list(words: &[String]) -> Plan {
+    let folder = path(words);
+    Plan {
+        intent: format!("list {folder}"),
+        input: json!({"folder": folder}),
+    }
+}
+
+fn plan_write(words: &[String]) -> Plan {
+    let path = path(words);
+    let text =
+        word_after_all(words, &["saying", "with"]).unwrap_or_else(|| DEFAULT_PAGE_TEXT.into());
+    let text = match path.ends_with(".html") {
+        true => format!("<h1>{text}</h1>\n"),
+        false => format!("{text}\n"),
+    };
+    Plan {
+        intent: format!("write {path}"),
+        input: json!({"path": path, "text": text}),
+    }
+}
+
+fn plan_edit(words: &[String]) -> Plan {
+    let path = path(words);
+    let old = word_after(words, &["change", "replace", "edit"]).unwrap_or_default();
+    let new = word_after(words, &["to", "with"]).unwrap_or_default();
+    Plan {
+        intent: format!("change {old} to {new} in {path}"),
+        input: json!({"path": path, "old_text": old, "new_text": new}),
+    }
+}
+
+fn plan_delete(words: &[String]) -> Plan {
+    let path = path(words);
+    Plan {
+        intent: format!("delete {path}"),
+        input: json!({"path": path}),
+    }
+}
+
+fn plan_serve(words: &[String]) -> Plan {
+    let folder = word_after(words, &["serve"])
+        .filter(|word| word.parse::<u64>().is_err() && !word.eq_ignore_ascii_case("on"))
+        .unwrap_or_else(|| ".".into());
+    let port = number(words);
+    Plan {
+        intent: format!("serve {folder} on port {port}"),
+        input: json!({"folder": folder, "port": port}),
+    }
+}
+
+fn plan_unserve(words: &[String]) -> Plan {
+    let port = number(words);
+    Plan {
+        intent: format!("stop serving port {port}"),
+        input: json!({"port": port}),
+    }
+}
+
+fn number(words: &[String]) -> u64 {
+    words
+        .iter()
+        .find_map(|word| word.parse().ok())
+        .unwrap_or_default()
+}
+
+fn word_after_all(words: &[String], markers: &[&str]) -> Option<String> {
+    let marker = words
+        .iter()
+        .position(|word| markers.contains(&word.to_lowercase().as_str()))?;
+    let rest = &words[marker + 1..];
+    (!rest.is_empty()).then(|| rest.join(" "))
 }
 
 fn plan_memory_list(_: &[String]) -> Plan {
@@ -495,7 +606,7 @@ fn text_of(content: &Value) -> String {
 mod tests {
     use super::*;
 
-    const ALL_TOOLS: [&str; 10] = [
+    const ALL_TOOLS: [&str; 16] = [
         "ask_agent",
         "wait_for_agents",
         "service_status",
@@ -505,7 +616,13 @@ mod tests {
         "memory_set",
         "memory_get",
         "memory_delete",
-        "read",
+        "unserve",
+        "serve",
+        "file_write",
+        "file_edit",
+        "file_delete",
+        "file_read",
+        "file_list",
     ];
 
     fn request(tools: &[&str], messages: Value) -> Value {
@@ -533,7 +650,7 @@ mod tests {
             &ALL_TOOLS,
             json!([
                 {"role": "user", "content": "list files"},
-                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read", "input": {}}]},
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "file_list", "input": {}}]},
                 {"role": "user", "content": [result]},
             ]),
         ))
@@ -604,26 +721,78 @@ mod tests {
     }
 
     #[test]
-    fn listing_files_reads_the_top_folder() {
+    fn listing_files_lists_the_top_folder() {
         let call = called("list the files");
-        assert_eq!(call.name, "read");
-        assert_eq!(call.input, json!({"path": "."}));
+        assert_eq!(call.name, "file_list");
+        assert_eq!(call.input, json!({"folder": "."}));
     }
 
     #[test]
     fn reading_a_named_file_keeps_its_case() {
+        let call = called("please read README.md.");
+        assert_eq!(call.name, "file_read");
+        assert_eq!(call.input, json!({"path": "README.md"}));
+    }
+
+    #[test]
+    fn listing_a_folder_lists_the_word_after_in() {
         assert_eq!(
-            called("please read README.md.").input,
-            json!({"path": "README.md"})
+            called("list the files in docs").input,
+            json!({"folder": "docs"})
         );
     }
 
     #[test]
-    fn listing_a_folder_reads_the_word_after_in() {
+    fn writing_an_html_page_wraps_the_words_after_saying_in_a_heading() {
+        let call = called("write site/index.html saying Hello there");
+        assert_eq!(call.name, "file_write");
         assert_eq!(
-            called("list the files in docs").input,
-            json!({"path": "docs"})
+            call.input,
+            json!({"path": "site/index.html", "text": "<h1>Hello there</h1>\n"})
         );
+    }
+
+    #[test]
+    fn writing_other_files_takes_the_words_as_they_are_or_a_default() {
+        assert_eq!(
+            called("write notes.txt").input,
+            json!({"path": "notes.txt", "text": "Hello from the demo\n"})
+        );
+    }
+
+    #[test]
+    fn changing_a_word_edits_the_named_file() {
+        let call = called("change Hello to Goodbye in site/index.html");
+        assert_eq!(call.name, "file_edit");
+        assert_eq!(
+            call.input,
+            json!({"path": "site/index.html", "old_text": "Hello", "new_text": "Goodbye"})
+        );
+    }
+
+    #[test]
+    fn deleting_names_the_file() {
+        let call = called("delete site/index.html");
+        assert_eq!(call.name, "file_delete");
+        assert_eq!(call.input, json!({"path": "site/index.html"}));
+    }
+
+    #[test]
+    fn serving_takes_the_folder_and_the_port() {
+        let call = called("serve site on 7810");
+        assert_eq!(call.name, "serve");
+        assert_eq!(call.input, json!({"folder": "site", "port": 7810}));
+        assert_eq!(
+            called("serve on 7810").input,
+            json!({"folder": ".", "port": 7810})
+        );
+    }
+
+    #[test]
+    fn unserving_takes_the_port() {
+        let call = called("unserve 7810");
+        assert_eq!(call.name, "unserve");
+        assert_eq!(call.input, json!({"port": 7810}));
     }
 
     #[test]
@@ -639,7 +808,7 @@ mod tests {
     #[test]
     fn a_tool_the_runner_does_not_offer_is_never_called() {
         let reply = respond(&request(
-            &["read"],
+            &["file_read"],
             json!([{"role": "user", "content": "status of sshd"}]),
         ));
         assert!(reply.tool_call.is_none());
@@ -648,19 +817,19 @@ mod tests {
     #[test]
     fn a_later_rule_is_used_when_an_earlier_tool_is_missing() {
         let reply = respond(&request(
-            &["read"],
+            &["file_read"],
             json!([{"role": "user", "content": "read the status"}]),
         ));
-        assert_eq!(reply.tool_call.unwrap().name, "read");
+        assert_eq!(reply.tool_call.unwrap().name, "file_read");
     }
 
     #[test]
     fn a_call_says_what_it_will_do_and_why() {
         let reply = asked("list the files");
-        assert_eq!(reply.text, "Let me read ..");
+        assert_eq!(reply.text, "Let me list ..");
         assert_eq!(
             reply.thinking,
-            "The message mentions \"list\", so I'll read . with the read tool."
+            "The message mentions \"list\", so I'll list . with the file_list tool."
         );
     }
 
@@ -681,7 +850,7 @@ mod tests {
     #[test]
     fn no_keyword_gets_examples_of_the_offered_tools() {
         let reply = respond(&request(
-            &["read", "service_logs"],
+            &["file_list", "service_logs"],
             json!([{"role": "user", "content": "hello"}]),
         ));
         assert!(reply.tool_call.is_none());
@@ -690,7 +859,7 @@ mod tests {
             format!(
                 "I'm a demo model that acts on keywords. Try:\n- {}\n- {}",
                 example_of("service_logs"),
-                example_of("read")
+                example_of("file_list")
             )
         );
     }
@@ -713,14 +882,14 @@ mod tests {
             json!({"type": "tool_result", "tool_use_id": "t1", "content": "a.txt", "is_error": false}),
         );
         assert!(reply.tool_call.is_none());
-        assert_eq!(reply.text, "`read` returned:\n\n```\na.txt\n```");
+        assert_eq!(reply.text, "`file_list` returned:\n\n```\na.txt\n```");
     }
 
     #[test]
     fn trailing_newlines_of_a_result_are_dropped() {
         let reply =
             after_tool(json!({"type": "tool_result", "tool_use_id": "t1", "content": "a\n\n"}));
-        assert_eq!(reply.text, "`read` returned:\n\n```\na\n```");
+        assert_eq!(reply.text, "`file_list` returned:\n\n```\na\n```");
     }
 
     #[test]
@@ -728,7 +897,7 @@ mod tests {
         let reply = after_tool(
             json!({"type": "tool_result", "tool_use_id": "t1", "content": "no such file", "is_error": true}),
         );
-        assert_eq!(reply.text, "`read` failed:\n\n```\nno such file\n```");
+        assert_eq!(reply.text, "`file_list` failed:\n\n```\nno such file\n```");
     }
 
     #[test]
@@ -743,7 +912,7 @@ mod tests {
             "type": "tool_result", "tool_use_id": "t1",
             "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
         }));
-        assert_eq!(reply.text, "`read` returned:\n\n```\na\nb\n```");
+        assert_eq!(reply.text, "`file_list` returned:\n\n```\na\nb\n```");
     }
 
     #[test]
@@ -787,7 +956,7 @@ mod tests {
                 {"type": "text", "text": "list files"},
             ]}]),
         ));
-        assert_eq!(reply.tool_call.unwrap().name, "read");
+        assert_eq!(reply.tool_call.unwrap().name, "file_list");
     }
 
     #[test]
@@ -861,10 +1030,10 @@ mod tests {
     #[test]
     fn the_helper_is_not_asked_by_a_runner_without_peers() {
         let reply = respond(&request(
-            &["read"],
+            &["file_list"],
             json!([{"role": "user", "content": "ask the helper to list the files"}]),
         ));
-        assert_eq!(reply.tool_call.unwrap().name, "read");
+        assert_eq!(reply.tool_call.unwrap().name, "file_list");
     }
 
     #[test]

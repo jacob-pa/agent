@@ -1,7 +1,7 @@
 //! The agent's memory in a flash partition, as a wear-levelled map from `sequential-storage`.
 
 #[cfg(test)]
-mod ram_flash;
+pub(crate) mod ram_flash;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;

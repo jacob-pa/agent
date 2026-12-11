@@ -51,3 +51,12 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # memory: named text notes kept in the `memory` flash partition, which survive restarts and
 # reflashing. Erase them with `espflash erase-parts memory`.
 [tools.memory]
+
+# files: text files of up to 16 KiB in the 1 MiB `files` flash partition, which the agent lists,
+# reads, writes, edits and deletes; they survive restarts and reflashing. Erase them with
+# `espflash erase-parts files`. serve_ports (at most 2) gives the agent serve and unserve, to serve
+# a folder of them as a static website at http://<address>:<port>/. Anyone on the network can then
+# read that folder: visitors can only GET files, and pages run sandboxed, unable to open
+# connections or send forms. Nothing is served after a restart until the agent serves it again.
+[tools.files]
+# serve_ports = [80]

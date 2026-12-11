@@ -6,11 +6,53 @@ use e2e::demo::{Demo, Front};
 async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     let demo = Demo::start(Front::Web).await.unwrap();
 
-    let (status, reply) = demo.ask("list the files").await.unwrap();
+    let (status, reply) = demo
+        .ask("write site/index.html saying Hello from the demo")
+        .await
+        .unwrap();
     assert!(status.success());
-    assert!(reply.contains("Let me read ."), "{reply}");
-    assert!(reply.contains("`read` returned"), "{reply}");
-    assert!(reply.contains("Cargo.toml"), "{reply}");
+    assert!(
+        reply.contains("Wrote site/index.html (29 bytes)."),
+        "{reply}"
+    );
+    let (_, reply) = demo.ask("list the files").await.unwrap();
+    assert!(reply.contains("`file_list` returned"), "{reply}");
+    assert!(reply.contains("site/"), "{reply}");
+    let (_, reply) = demo.ask("read site/index.html").await.unwrap();
+    assert!(reply.contains("<h1>Hello from the demo</h1>"), "{reply}");
+    let (_, reply) = demo
+        .ask("change Hello to Goodbye in site/index.html")
+        .await
+        .unwrap();
+    assert!(reply.contains("replaced 1 occurrence"), "{reply}");
+
+    let port = demo.site_port();
+    let page = format!("http://127.0.0.1:{port}/");
+    let (_, reply) = demo.ask(&format!("serve site on {port}")).await.unwrap();
+    assert!(
+        reply.contains(&format!("Serving site/ on port {port}.")),
+        "{reply}"
+    );
+    let served = reqwest::get(&page).await.unwrap();
+    assert_eq!(served.status(), 200);
+    assert!(
+        served.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .starts_with("sandbox")
+    );
+    assert_eq!(
+        served.text().await.unwrap(),
+        "<h1>Goodbye from the demo</h1>\n"
+    );
+    let (_, reply) = demo.ask(&format!("unserve {port}")).await.unwrap();
+    assert!(
+        reply.contains(&format!("Stopped serving site/ on port {port}.")),
+        "{reply}"
+    );
+    assert_eq!(reqwest::get(&page).await.unwrap().status(), 404);
+    let (_, reply) = demo.ask("delete site/index.html").await.unwrap();
+    assert!(reply.contains("Deleted site/index.html."), "{reply}");
 
     let (_, reply) = demo.ask("read your status").await.unwrap();
     assert!(reply.contains("`service_status`"), "{reply}");
@@ -27,7 +69,7 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     );
     assert!(reply.contains("Waiting for helper to answer."), "{reply}");
     assert!(reply.contains("helper answered:"), "{reply}");
-    assert!(reply.contains("Cargo.toml"), "{reply}");
+    assert!(reply.contains("the top folder is empty."), "{reply}");
 
     let (_, reply) = demo.ask("remember wifi is channel 6").await.unwrap();
     assert!(reply.contains("Saved \"wifi\" (9 bytes)."), "{reply}");
@@ -67,9 +109,9 @@ async fn the_terminal_demo_chats_without_serving_the_page() {
     drop(stdin);
     let output = chat.wait_with_output().await.unwrap();
     let shown = String::from_utf8(output.stdout).unwrap();
-    assert!(shown.contains("Cargo.toml"), "{shown}");
+    assert!(shown.contains("the top folder is empty."), "{shown}");
 
-    let [_, _, web] = demo.ports();
+    let [_, _, web, _] = demo.ports();
     assert!(std::net::TcpStream::connect(("127.0.0.1", web)).is_err());
     demo.stop().await.unwrap();
 }

@@ -18,6 +18,8 @@ pub use get::GetTool;
 pub use list::ListTool;
 pub use set::SetTool;
 
+use super::bytes;
+
 const KEY_RULES: &str = "1 to 64 characters: letters, digits, _ - . and /. Use / to group \
     keys, as in network/router.";
 const KEPT_ACROSS_RESTARTS: &str = "Your memory is a set of named text notes that survives \
@@ -34,13 +36,6 @@ pub fn memory_tools<M: Memory + 'static>(memory: &'static M) -> Vec<Box<dyn AnyT
 
 fn nothing_under(key: &Key) -> String {
     format!("No value is stored under \"{key}\".")
-}
-
-fn bytes(count: usize) -> String {
-    match count {
-        1 => "1 byte".into(),
-        _ => format!("{count} bytes"),
-    }
 }
 
 struct Usage {
@@ -97,12 +92,5 @@ mod tests {
         for tool in memory_tools(memory(FLASH)) {
             assert!(tool.spec().description.contains(KEPT_ACROSS_RESTARTS));
         }
-    }
-
-    #[test]
-    fn counts_bytes_in_words() {
-        assert_eq!(bytes(0), "0 bytes");
-        assert_eq!(bytes(1), "1 byte");
-        assert_eq!(bytes(2), "2 bytes");
     }
 }

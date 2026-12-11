@@ -12,7 +12,6 @@ use crate::keyword_model::{HELPER, KeywordModel};
 use crate::net::wait_for_port;
 use crate::system::{
     Binaries, Ports, ask, build_web_page, runner_command, spawn_service, web_command,
-    workspace_root,
 };
 
 const MODEL: &str = "demo-keyword-model";
@@ -96,8 +95,17 @@ impl Demo {
         format!("{}/", self.ports.web_origin())
     }
 
-    pub fn ports(&self) -> [u16; 3] {
-        [self.helper_port, self.ports.runner, self.ports.web]
+    pub fn ports(&self) -> [u16; 4] {
+        [
+            self.helper_port,
+            self.ports.runner,
+            self.ports.web,
+            self.ports.site,
+        ]
+    }
+
+    pub fn site_port(&self) -> u16 {
+        self.ports.site
     }
 
     pub fn dir(&self) -> &Path {
@@ -227,8 +235,9 @@ listen = "127.0.0.1:{runner}"
 session_file = "{session}"
 allowed_origins = ["{web_origin}"]
 
-[tools.read]
-folder = "{workspace}"
+[tools.files]
+folder = "{files}"
+serve_on = ["127.0.0.1:{site}"]
 
 [tools.memory]
 folder = "{memory}"
@@ -243,11 +252,12 @@ static_dir = "{dist}"
 "#,
         runner = ports.runner,
         web = ports.web,
+        site = ports.site,
         web_origin = ports.web_origin(),
         runner_url = ports.runner_url(),
         session = dir.join("session.jsonl").display(),
         memory = dir.join("memory").display(),
-        workspace = workspace_root().display(),
+        files = dir.join("files").display(),
         dist = dir.join("dist").display(),
     )
 }
@@ -260,6 +270,7 @@ mod tests {
         Ports {
             runner: 1111,
             web: 2222,
+            site: 5555,
         }
     }
 
@@ -273,6 +284,7 @@ mod tests {
         let helper = Ports {
             runner: 3333,
             web: 4444,
+            site: 6666,
         };
         lead_config_text(Path::new("/d"), "http://model", &ports(), &helper)
             .parse()
@@ -321,8 +333,8 @@ mod tests {
         assert!(tools.get("services").is_some());
         assert!(tools.get("memory").is_some());
         assert_eq!(
-            tools["read"]["folder"].as_str(),
-            Some(workspace_root().to_str().unwrap())
+            tools["files"]["serve_on"][0].as_str(),
+            Some("127.0.0.1:5555")
         );
     }
 
@@ -350,6 +362,10 @@ mod tests {
         assert_eq!(
             config["tools"]["memory"]["folder"].as_str(),
             Some("/d/memory")
+        );
+        assert_eq!(
+            config["tools"]["files"]["folder"].as_str(),
+            Some("/d/files")
         );
     }
 

@@ -1,8 +1,10 @@
+pub mod files;
 pub mod input;
 pub mod wait_for_agents;
 pub mod wake_after;
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -85,6 +87,13 @@ impl Toolbox {
     }
 }
 
+fn bytes(count: usize) -> String {
+    match count {
+        1 => "1 byte".into(),
+        _ => format!("{count} bytes"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -112,6 +121,13 @@ mod tests {
             .iter()
             .map(|&tool| Box::new(tool.clone()) as Box<dyn AnyTool>);
         Toolbox::new(boxed.collect())
+    }
+
+    #[test]
+    fn counts_bytes_in_words() {
+        assert_eq!(bytes(0), "0 bytes");
+        assert_eq!(bytes(1), "1 byte");
+        assert_eq!(bytes(2), "2 bytes");
     }
 
     #[test]
