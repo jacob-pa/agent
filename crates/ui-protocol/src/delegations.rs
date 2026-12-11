@@ -216,8 +216,10 @@ impl Delegation {
                     return self.answered();
                 }
             }
-            // A message entering after the request starts the answer to that one.
-            ServerMsg::TurnDone | ServerMsg::Inserted(_) => return self.answered(),
+            // A message from the user entering after the request starts the answer to that one,
+            // but a reply from an agent this one asked is part of answering ours.
+            ServerMsg::TurnDone => return self.answered(),
+            ServerMsg::Inserted(incoming) if incoming.is_from_user() => return self.answered(),
             _ => {}
         }
         Progress::Wait
@@ -610,6 +612,24 @@ mod tests {
         let inserted = ServerMsg::Inserted(Incoming::user("later"));
         let steps = receive_all(&mut delegations, &[delta("mine"), inserted]);
         assert_eq!(last_reply(steps), replied("mine"));
+    }
+
+    #[test]
+    fn a_reply_goes_on_past_the_answers_of_agents_it_asked() {
+        let mut delegations = answering();
+        let helper_answered = ServerMsg::Inserted(Incoming::from_peer("helper", "42"));
+        let steps = receive_all(
+            &mut delegations,
+            &[
+                text_block(),
+                delta("asking"),
+                helper_answered,
+                text_block(),
+                delta("it is 42"),
+                ServerMsg::TurnDone,
+            ],
+        );
+        assert_eq!(last_reply(steps), replied("asking\n\nit is 42"));
     }
 
     #[test]

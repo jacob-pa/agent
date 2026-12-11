@@ -85,11 +85,7 @@ impl System {
     }
 
     pub async fn ask(&self, message: &str) -> anyhow::Result<(ExitStatus, String)> {
-        let ask = spawn_one_message(&self.binaries.ui_linux, &self.config, "ask", message)?;
-        let output = tokio::time::timeout(CLIENT_TIMEOUT, ask.wait_with_output())
-            .await
-            .context("the ask client did not exit")??;
-        Ok((output.status, String::from_utf8(output.stdout)?))
+        ask(&self.binaries.ui_linux, &self.config, message).await
     }
 
     pub async fn send(&self, message: &str) -> anyhow::Result<ExitStatus> {
@@ -110,11 +106,7 @@ impl System {
     }
 
     pub fn stub_calls(&self) -> anyhow::Result<Vec<Call>> {
-        let record = std::fs::read_to_string(stub_files(self.dir.path()).record)?;
-        record
-            .lines()
-            .map(|line| Ok(serde_json::from_str(line)?))
-            .collect()
+        recorded_stub_calls(self.dir.path())
     }
 
     pub fn saved_session(&self) -> anyhow::Result<String> {
@@ -124,17 +116,37 @@ impl System {
     }
 }
 
+pub(crate) async fn ask(
+    ui_linux: &Path,
+    config: &Path,
+    message: &str,
+) -> anyhow::Result<(ExitStatus, String)> {
+    let ask = spawn_one_message(ui_linux, config, "ask", message)?;
+    let output = tokio::time::timeout(CLIENT_TIMEOUT, ask.wait_with_output())
+        .await
+        .context("the ask client did not exit")??;
+    Ok((output.status, String::from_utf8(output.stdout)?))
+}
+
+pub(crate) fn recorded_stub_calls(dir: &Path) -> anyhow::Result<Vec<Call>> {
+    let record = std::fs::read_to_string(stub_files(dir).record)?;
+    record
+        .lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
+}
+
 fn typed_input(lines: &[&str]) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
-struct Binaries {
-    runner: PathBuf,
-    ui_linux: PathBuf,
+pub(crate) struct Binaries {
+    pub(crate) runner: PathBuf,
+    pub(crate) ui_linux: PathBuf,
 }
 
 impl Binaries {
-    async fn build() -> anyhow::Result<Self> {
+    pub(crate) async fn build() -> anyhow::Result<Self> {
         let mut cargo = Command::new(env!("CARGO"));
         cargo.args([
             "build",
@@ -196,20 +208,20 @@ async fn run_quietly(command: &mut Command, name: &str) -> anyhow::Result<String
     Ok(String::from_utf8(output.stdout)?)
 }
 
-struct Ports {
-    runner: u16,
+pub(crate) struct Ports {
+    pub(crate) runner: u16,
     web: u16,
 }
 
 impl Ports {
-    fn pick() -> anyhow::Result<Self> {
+    pub(crate) fn pick() -> anyhow::Result<Self> {
         Ok(Self {
             runner: free_port()?,
             web: free_port()?,
         })
     }
 
-    fn runner_url(&self) -> String {
+    pub(crate) fn runner_url(&self) -> String {
         format!("ws://127.0.0.1:{}/ws", self.runner)
     }
 
@@ -230,7 +242,7 @@ fn stub_files(dir: &Path) -> StubFiles {
     }
 }
 
-fn write_model_config(dir: &Path, model: &Model) -> anyhow::Result<String> {
+pub(crate) fn write_model_config(dir: &Path, model: &Model) -> anyhow::Result<String> {
     match model {
         Model::Stub(replies) => {
             let files = stub_files(dir);
@@ -259,7 +271,7 @@ fn write_config(dir: &Path, model_config: &str, ports: &Ports) -> anyhow::Result
     Ok(path)
 }
 
-fn config_text(dir: &Path, model_config: &str, ports: &Ports) -> String {
+pub(crate) fn config_text(dir: &Path, model_config: &str, ports: &Ports) -> String {
     format!(
         r#"
 [agent]
@@ -292,7 +304,7 @@ static_dir = "{dist}"
     )
 }
 
-fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
+pub(crate) fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     let mut command = Command::new(binary);
     command
         .arg(config)

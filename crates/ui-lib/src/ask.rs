@@ -114,13 +114,17 @@ impl Reply {
         Ok(match message {
             ServerMsg::BlockStart { kind } => Step::Reply(self.text.block_started(kind).into()),
             ServerMsg::Delta { text } => Step::Reply(self.text.delta(&text).into()),
-            // A message entering after ours starts the answer to that one.
-            ServerMsg::TurnDone | ServerMsg::Inserted(_) => Step::Done(String::new()),
+            // A message from the user entering after ours starts the answer to that one,
+            // but a reply from an agent it asked is part of answering ours.
+            ServerMsg::TurnDone => Step::Done(String::new()),
+            ServerMsg::Inserted(incoming) if incoming.is_from_user() => Step::Done(String::new()),
             ServerMsg::History { entries, busy, .. } => self.resynced(&entries, busy),
             ServerMsg::Notice { text } => Step::Note(text),
             ServerMsg::Error { message } | ServerMsg::Refused { message } => Step::Note(message),
             ServerMsg::Replaced => bail!(Refusal::Replaced),
-            ServerMsg::TurnStarted { .. } | ServerMsg::Queued(_) => Step::Reply(String::new()),
+            ServerMsg::TurnStarted { .. } | ServerMsg::Queued(_) | ServerMsg::Inserted(_) => {
+                Step::Reply(String::new())
+            }
         })
     }
 
@@ -474,6 +478,21 @@ mod tests {
         let asked = ask_while_busy(vec![ServerMsg::Replaced]).await;
         assert!(asked.result.unwrap_err().to_string().contains("took over"));
         assert_eq!(asked.reply, "");
+    }
+
+    #[tokio::test]
+    async fn the_reply_goes_on_past_the_answers_of_agents_it_asked() {
+        let asked = ask_with(vec![
+            block_start(BlockKind::Text),
+            delta("asking"),
+            ServerMsg::Inserted(Incoming::from_peer("helper", "42")),
+            block_start(BlockKind::Text),
+            delta("it is 42"),
+            ServerMsg::TurnDone,
+        ])
+        .await;
+        asked.result.unwrap();
+        assert_eq!(asked.reply, "asking\n\nit is 42\n");
     }
 
     #[tokio::test]
