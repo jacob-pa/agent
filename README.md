@@ -49,4 +49,5 @@ To try it without an API key, run `script/demo.sh` (the web page) or `script/dem
 - `dns_lookup` and `ping` on the ESP32: check they work on a real board; the platform side is not unit tested.
 - `scan_wifi`: check how long the connection stalls while a scan runs.
 - Wi-Fi power saving: measure the current drawn while idle, and check clients still connect promptly.
+- `shutdown` on the ESP32: check that it deep sleeps until reset with no `restart_after_seconds`, and that a timed sleep wakes and boots on time.
 - `chip_status`: check the temperature sensor reads sensibly alongside the radio, and that a software restart reports as one.

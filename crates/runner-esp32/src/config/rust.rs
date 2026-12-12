@@ -108,6 +108,7 @@ impl ToRust for ToolsConfig {
             network,
             agents,
             time,
+            shutdown,
         } = self;
         structure(
             "::runner_esp32::config::ToolsConfig",
@@ -121,6 +122,7 @@ impl ToRust for ToolsConfig {
                 ("network", network),
                 ("agents", agents),
                 ("time", time),
+                ("shutdown", shutdown),
             ],
         )
     }
@@ -402,7 +404,7 @@ mod tests {
              files: ::core::option::Option::Some(::runner_esp32::config::FilesSettings {{ \
              serve_ports: ::alloc::vec![8080] }}), network: {none}, agents: {none}, \
              time: ::core::option::Option::Some(::runner_esp32::config::TimeSettings {{ \
-             server: ::alloc::string::String::from(\"t\") }}) }} }}",
+             server: ::alloc::string::String::from(\"t\") }}), shutdown: {none} }} }}",
             llm_config().to_rust()
         );
         assert_eq!(config.to_rust(), expected);

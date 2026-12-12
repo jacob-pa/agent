@@ -32,6 +32,7 @@ pub mod hub;
 pub mod peer;
 pub mod platform;
 pub mod session;
+pub mod shutdown;
 pub mod sites;
 #[cfg(test)]
 mod test_clock;

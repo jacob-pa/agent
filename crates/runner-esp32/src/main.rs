@@ -30,7 +30,7 @@
 //! Running out of heap cannot be returned as an error: the panic handler prints a backtrace and
 //! restarts the chip, as does any startup error after a 10 second pause. While idle, Wi-Fi modem
 //! power saving lets the radio sleep between DTIM beacons; deep sleep would drop Wi-Fi and the
-//! session.
+//! session, so the chip deep sleeps only when the agent shuts it down with `[tools.shutdown]`.
 
 #![no_std]
 #![no_main]
@@ -51,7 +51,9 @@ use alloc::vec::Vec;
 use embassy_executor::Spawner;
 use embassy_net::Stack;
 use esp_hal::peripherals::TSENS;
+use esp_hal::rtc_cntl::sleep::{LowPower, RtcSleepConfig};
 use esp_hal::system::software_reset;
+use esp_hal::time::{Duration, Instant};
 use esp_hal::timer::timg::TimerGroup;
 use esp_radio::wifi::sniffer::Sniffer as RadioSniffer;
 use llm::transport::Transport;
@@ -62,11 +64,13 @@ use runner::leak;
 use runner::platform::store::MemoryStore;
 use runner::platform::wall_clock::WallClock;
 use runner::session::Session;
+use runner::shutdown::{Ending, Shutdown};
 use runner::sites::Sites;
 use runner::tools::ask_agent::{agent_tools, peers};
 use runner::tools::files::{Access, file_tools, site_tools};
 use runner::tools::get_time::GetTimeTool;
 use runner::tools::memory::memory_tools;
+use runner::tools::shutdown::RestartableShutdownTool;
 use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::wake_at::WakeAtTool;
 use runner::tools::{AnyTool, Toolbox};
@@ -106,6 +110,10 @@ const HEAP_BYTES: usize = 160 * 1024;
 const RECLAIMED_HEAP_BYTES: usize = 64 * 1024;
 const EVENT_BACKLOG: usize = 256;
 const RESTART_DELAY_SECONDS: u64 = 10;
+const SHUTDOWN_DELAY_SECONDS: u64 = 1;
+// Deep sleep with no wake-up source panics, which resets the chip, so "off" is a sleep that
+// outlasts any plausible power supply but still fits the RTC's 48-bit alarm.
+const OFF: Duration = Duration::from_hours(10 * 365 * 24);
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
@@ -121,6 +129,7 @@ async fn main(spawner: Spawner) -> ! {
 
 async fn run(spawner: Spawner) -> anyhow::Result<()> {
     let peripherals = esp_hal::init(esp_hal::Config::default());
+    let low_power = LowPower::new(peripherals.LPWR);
     init_heap();
     esp_rtos::start(
         TimerGroup::new(peripherals.TIMG0).timer0,
@@ -153,10 +162,31 @@ async fn run(spawner: Spawner) -> anyhow::Result<()> {
     };
     let mut tools = device_tools(hub, &config.tools, devices)?;
     tools.extend(peer_tools(spawner, hub, stack, &config.tools)?);
-    build_agent(hub, stack, config, &secrets, Toolbox::new(tools))
+    let ending = build_agent(hub, stack, config, &secrets, Toolbox::new(tools))
         .run()
         .await;
+    if let Ending::Shutdown(shutdown) = ending {
+        shut_down(shutdown, low_power).await;
+    }
     Ok(())
+}
+
+// The short wait lets the clients receive the end of the turn before the network goes.
+async fn shut_down(shutdown: Shutdown, low_power: LowPower<'static>) -> ! {
+    log::info!("the agent asked to shut down: {shutdown}");
+    embassy_time::Timer::after_secs(SHUTDOWN_DELAY_SECONDS).await;
+    match shutdown {
+        Shutdown::Stop => sleep_deep(low_power, OFF),
+        Shutdown::Restart { after_seconds: 0 } => software_reset(),
+        Shutdown::Restart { after_seconds } => {
+            sleep_deep(low_power, Duration::from_secs(after_seconds.into()))
+        }
+    }
+}
+
+fn sleep_deep(mut low_power: LowPower<'static>, duration: Duration) -> ! {
+    low_power.set_wakeup_deadline(Instant::now() + duration);
+    low_power.sleep_deep(RtcSleepConfig::deep())
 }
 
 fn init_heap() {
@@ -242,6 +272,9 @@ fn device_tools(
         tools.push(Box::new(status_tool(chip, devices.clock)));
     }
     tools.push(Box::new(WakeAfterTool::new(hub)));
+    if kits.shutdown.is_some() {
+        tools.push(Box::new(RestartableShutdownTool::new(hub)));
+    }
     if let Some(clock) = devices.clock {
         tools.push(Box::new(WakeAtTool::new(hub, clock)));
         tools.push(Box::new(GetTimeTool::new(clock)));

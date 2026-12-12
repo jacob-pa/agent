@@ -77,6 +77,11 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # which sets a wake-up for a time of day, is always on, like wake_after.
 # [tools.time]
 
+# shutdown: lets the agent stop the runner. It stops as soon as the tool returns, dropping any
+# messages still waiting, and the process exits; restarting it is left to whatever started it.
+# It takes no settings.
+# [tools.shutdown]
+
 # agents: other runners this agent may ask for help with an ask_agent tool, each under the name
 # the agent knows it by. It does not wait for them; each reply arrives later as a message from
 # that agent, and wait_for_agents waits for those replies. Each request resets the other agent's

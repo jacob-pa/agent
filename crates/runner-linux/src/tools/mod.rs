@@ -9,6 +9,7 @@ mod lines;
 mod memory;
 mod network;
 mod services;
+mod shutdown;
 mod time;
 
 use anyhow::{Context, anyhow};
@@ -17,13 +18,14 @@ use runner::tools::AnyTool;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-const KITS: [Kit; 6] = [
+const KITS: [Kit; 7] = [
     Kit::of::<files::FilesKit>(),
     Kit::of::<memory::MemoryKit>(),
     Kit::of::<services::ServicesKit>(),
     Kit::of::<agents::AgentsKit>(),
     Kit::of::<network::NetworkKit>(),
     Kit::of::<time::TimeKit>(),
+    Kit::of::<shutdown::ShutdownKit>(),
 ];
 
 pub type Tools = Vec<Box<dyn AnyTool>>;
@@ -144,7 +146,7 @@ pub(crate) mod tests {
         let error = tool_names("[raed]").await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "there are no tools called [tools.raed]; the tools are files, memory, services, agents, network, time"
+            "there are no tools called [tools.raed]; the tools are files, memory, services, agents, network, time, shutdown"
         );
     }
 

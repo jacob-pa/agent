@@ -379,7 +379,10 @@ mod tests {
         saving_ok(&store);
         serve_with(hub, vec![detach(), user_message("ignored")]).await;
         assert!(hub.lock().await.messages().is_empty());
-        assert_eq!(hub.next_work().await, crate::hub::Work::Stop);
+        assert_eq!(
+            hub.next_work().await,
+            crate::hub::Work::Stop(crate::shutdown::Ending::Detached)
+        );
     }
 
     #[tokio::test]

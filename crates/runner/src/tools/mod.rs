@@ -20,6 +20,7 @@ use llm::conversation::ToolSpec;
 
 pub mod memory;
 pub mod network;
+pub mod shutdown;
 
 #[derive(Default)]
 pub struct Toolbox {

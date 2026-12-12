@@ -74,6 +74,12 @@ allowed_origins = ["http://127.0.0.1:7800"]
 [tools.files]
 # serve_ports = [80]
 
+# shutdown: lets the agent shut the chip down or restart it. It stops as soon as the tool returns,
+# dropping any messages still waiting, and the conversation, held in RAM, is lost. Without
+# restart_after_seconds the chip deep sleeps until it is power-cycled or reset; with 0 it restarts
+# at once, and with more (up to 30 days) it deep sleeps that long and then boots afresh.
+# [tools.shutdown]
+
 # agents: other runners this agent may ask for help with ask_agent, each under the name the agent
 # knows it by, as in package/agent.toml. At most 4, each at a ws:// URL (no wss://), which the chip
 # looks up over DNS unless it is an address. deadline_seconds is how long a reply may take.

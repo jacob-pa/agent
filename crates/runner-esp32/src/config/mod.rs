@@ -57,6 +57,7 @@ pub struct ToolsConfig {
     pub network: Option<NoSettings>,
     pub agents: Option<BTreeMap<String, PeerSettings>>,
     pub time: Option<TimeSettings>,
+    pub shutdown: Option<NoSettings>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -186,7 +187,7 @@ mod tests {
     #[test]
     fn each_listed_kit_is_turned_on() {
         let tools = with_tools(
-            "[tools.discover]\n[tools.sniff]\n[tools.memory]\n[tools.files]\n[tools.network]\n",
+            "[tools.discover]\n[tools.sniff]\n[tools.memory]\n[tools.files]\n[tools.network]\n[tools.shutdown]\n",
         )
         .unwrap()
         .tools;
@@ -202,6 +203,7 @@ mod tests {
                 network: Some(NoSettings {}),
                 agents: None,
                 time: None,
+                shutdown: Some(NoSettings {}),
             }
         );
     }
@@ -272,7 +274,7 @@ mod tests {
     fn an_unknown_kit_is_refused_and_the_kits_are_named() {
         let error = with_tools("[tools.raed]\n").unwrap_err();
         assert!(error.to_string().contains(
-            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `files`, `network`, `agents`, `time`"
+            "unknown field `raed`, expected one of `discover`, `scan`, `sniff`, `status`, `memory`, `files`, `network`, `agents`, `time`, `shutdown`"
         ));
     }
 

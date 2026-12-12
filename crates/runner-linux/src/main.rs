@@ -40,6 +40,7 @@ use runner::agent::Agent;
 use runner::clients::ClientsConfig;
 use runner::hub::{EVENT_BACKLOG, Hub};
 use runner::session::Session;
+use runner::shutdown::Ending;
 use runner::tools::Toolbox;
 use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::wake_at::WakeAtTool;
@@ -154,10 +155,17 @@ fn build_tools(hub: &'static Hub, config: &Config) -> anyhow::Result<Toolbox> {
     Ok(Toolbox::new(tools))
 }
 
-fn agent_stopped(stopped: Result<(), JoinError>) -> anyhow::Result<()> {
-    stopped.map_err(|error| anyhow!("the agent crashed: {error}"))?;
-    tracing::info!("the client detached and the agent is done; stopping");
+fn agent_stopped(stopped: Result<Ending, JoinError>) -> anyhow::Result<()> {
+    let ending = stopped.map_err(|error| anyhow!("the agent crashed: {error}"))?;
+    tracing::info!("{}; stopping", ending_reason(ending));
     Ok(())
+}
+
+fn ending_reason(ending: Ending) -> &'static str {
+    match ending {
+        Ending::Detached => "the client detached and the agent is done",
+        Ending::Shutdown(_) => "the agent shut the runner down",
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -499,7 +507,15 @@ mod tests {
 
     #[test]
     fn agent_finishing_is_a_clean_stop() {
-        assert!(agent_stopped(Ok(())).is_ok());
+        assert!(agent_stopped(Ok(Ending::Detached)).is_ok());
+    }
+
+    #[test]
+    fn the_log_says_why_the_runner_stopped() {
+        let detached = "the client detached and the agent is done";
+        assert_eq!(ending_reason(Ending::Detached), detached);
+        let shutdown = Ending::Shutdown(runner::shutdown::Shutdown::Stop);
+        assert_eq!(ending_reason(shutdown), "the agent shut the runner down");
     }
 
     #[tokio::test]

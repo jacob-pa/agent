@@ -289,6 +289,8 @@ listen = "127.0.0.1:{runner}"
 session_file = "{session}"
 allowed_origins = ["{web_origin}"]
 
+[tools.shutdown]
+
 [ui]
 listen = "127.0.0.1:{web}"
 runner_url = "{runner_url}"

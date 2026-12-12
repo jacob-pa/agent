@@ -2,7 +2,7 @@ use e2e::browser::Browser;
 use e2e::chat_page::{ChatPage, RenderedBlock, RenderedChat, RenderedEntry};
 use e2e::fake_anthropic::FakeAnthropic;
 use e2e::system::{API_KEY, MODEL, Model, System};
-use llm::conversation::{Content, Message};
+use llm::conversation::{Content, Message, ToolCall};
 use llm::stub::{Call, Reply};
 use serde_json::json;
 
@@ -124,6 +124,30 @@ async fn the_runner_admits_only_its_own_page_among_browser_origins() {
             .await
             .unwrap()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_can_shut_the_runner_down() {
+    let mut system = System::start(Model::Stub(vec![shutdown()])).await.unwrap();
+
+    let (status, _) = system.ask("Please shut down.").await.unwrap();
+    assert!(status.success());
+    assert!(system.runner_exit().await.unwrap().success());
+    let calls = system.stub_calls().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].tools.iter().any(|tool| tool.name == "shutdown"));
+    assert!(system.saved_session().unwrap().contains("Shutting down."));
+}
+
+fn shutdown() -> Reply {
+    Reply {
+        content: vec![Content::ToolCall(ToolCall {
+            id: "s1".into(),
+            name: "shutdown".into(),
+            input: json!({}),
+            extra: None,
+        })],
+    }
 }
 
 fn scripted_replies(turns: &[Turn]) -> Vec<Reply> {
