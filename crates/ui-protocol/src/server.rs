@@ -3,12 +3,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
 
-use crate::{Block, BlockKind, Entry, Incoming, Role, ServerMsg};
+use crate::{Block, BlockKind, Entry, Incoming, Pending, Role, ServerMsg};
 
 #[derive(Debug, Default)]
 pub struct Server {
     streaming: Option<Vec<Block>>,
-    queue: VecDeque<Incoming>,
+    queue: VecDeque<Pending>,
     detached: bool,
     current_client: u64,
 }
@@ -17,13 +17,18 @@ pub struct Server {
 pub enum Refusal {
     Blank,
     Detached,
-    Busy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission<'a> {
     Start(&'a str),
     Queue(&'a str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetAdmission {
+    Now,
+    Queue,
 }
 
 impl Server {
@@ -35,8 +40,16 @@ impl Server {
         !self.queue.is_empty()
     }
 
-    pub fn has_user_message_queued(&self) -> bool {
-        self.queue.iter().any(Incoming::is_from_user)
+    pub fn has_message_next(&self) -> bool {
+        matches!(self.queue.front(), Some(Pending::Message(_)))
+    }
+
+    pub fn has_reset_next(&self) -> bool {
+        self.queue.front() == Some(&Pending::Reset)
+    }
+
+    pub fn has_queued_from_user(&self) -> bool {
+        self.queue.iter().any(Pending::is_from_user)
     }
 
     pub fn is_detached(&self) -> bool {
@@ -70,24 +83,48 @@ impl Server {
 
     // Replies from other agents are queued too, even once detached: the runner waits for them before it stops.
     pub fn queue(&mut self, incoming: Incoming) -> ServerMsg {
-        self.queue.push_back(incoming.clone());
-        ServerMsg::Queued(incoming)
+        self.push(Pending::Message(incoming))
+    }
+
+    pub fn queue_reset(&mut self) -> ServerMsg {
+        self.push(Pending::Reset)
+    }
+
+    fn push(&mut self, pending: Pending) -> ServerMsg {
+        self.queue.push_back(pending.clone());
+        ServerMsg::Queued(pending)
     }
 
     // The runner saves the returned message into the conversation; if no turn is running, this starts one.
+    // A queued reset holds back the messages behind it, so they start the new conversation.
     pub fn take_queued(&mut self) -> Option<(Incoming, ServerMsg)> {
-        let incoming = self.queue.pop_front()?;
+        let Some(Pending::Message(incoming)) = self.queue.front().cloned() else {
+            return None;
+        };
+        self.queue.pop_front();
         self.streaming.get_or_insert_with(Vec::new);
         let inserted = ServerMsg::Inserted(incoming.clone());
         Some((incoming, inserted))
     }
 
-    // Resetting mid-turn would pull the conversation out from under the agent.
-    pub fn check_reset(&self) -> Result<(), Refusal> {
-        if self.is_busy() || self.has_queued() {
-            return Err(Refusal::Busy);
+    // Resetting mid-turn would pull the conversation out from under the agent, so a busy runner queues the reset.
+    pub fn check_reset(&self) -> Result<ResetAdmission, Refusal> {
+        if self.detached {
+            return Err(Refusal::Detached);
         }
-        Ok(())
+        if self.is_busy() || self.has_queued() {
+            return Ok(ResetAdmission::Queue);
+        }
+        Ok(ResetAdmission::Now)
+    }
+
+    // The runner clears the conversation when this returns true.
+    pub fn take_reset(&mut self) -> bool {
+        let ready = !self.is_busy() && self.has_reset_next();
+        if ready {
+            self.queue.pop_front();
+        }
+        ready
     }
 
     pub fn start_turn(&mut self, text: &str) -> ServerMsg {
@@ -141,7 +178,6 @@ impl Display for Refusal {
         f.write_str(match self {
             Self::Blank => "The message is empty.",
             Self::Detached => "The runner is finishing its last turn and will then stop.",
-            Self::Busy => "The agent is busy, so its conversation cannot be reset.",
         })
     }
 }
@@ -176,11 +212,11 @@ mod tests {
         (entries, busy)
     }
 
-    fn queued(server: &Server) -> Vec<String> {
+    fn queued(server: &Server) -> Vec<Pending> {
         let ServerMsg::History { queued, .. } = server.history(vec![]) else {
             unreachable!("history always answers with History")
         };
-        queued.into_iter().map(|incoming| incoming.text).collect()
+        queued
     }
 
     #[test]
@@ -190,30 +226,96 @@ mod tests {
         let reply = Incoming::from_peer("helper", "done");
         assert_eq!(
             server.queue(reply.clone()),
-            ServerMsg::Queued(reply.clone())
+            ServerMsg::Queued(Pending::Message(reply.clone()))
         );
         assert_eq!(server.take_queued().unwrap().0, reply);
     }
 
     #[test]
-    fn only_a_message_from_the_user_counts_as_a_user_message_queued() {
+    fn a_reply_from_another_agent_is_not_queued_from_the_user() {
         let mut server = Server::default();
         server.queue(Incoming::from_peer("helper", "done"));
-        assert!(!server.has_user_message_queued());
-        server.queue(Incoming::user("stop"));
-        assert!(server.has_user_message_queued());
+        assert!(!server.has_queued_from_user());
     }
 
     #[test]
-    fn reset_is_allowed_only_while_idle_with_nothing_queued() {
+    fn a_message_or_a_reset_from_the_user_is_queued_from_the_user() {
         let mut server = Server::default();
-        assert_eq!(server.check_reset(), Ok(()));
+        server.queue(Incoming::user("stop"));
+        assert!(server.has_queued_from_user());
+        let mut server = Server::default();
+        server.queue_reset();
+        assert!(server.has_queued_from_user());
+    }
+
+    #[test]
+    fn a_reset_goes_ahead_at_once_only_while_idle_with_nothing_queued() {
+        let mut server = Server::default();
+        assert_eq!(server.check_reset(), Ok(ResetAdmission::Now));
         server.queue(Incoming::user("q"));
-        assert_eq!(server.check_reset(), Err(Refusal::Busy));
+        assert_eq!(server.check_reset(), Ok(ResetAdmission::Queue));
         server.take_queued();
-        assert_eq!(server.check_reset(), Err(Refusal::Busy));
+        assert_eq!(server.check_reset(), Ok(ResetAdmission::Queue));
         server.finish_turn();
-        assert_eq!(server.check_reset(), Ok(()));
+        assert_eq!(server.check_reset(), Ok(ResetAdmission::Now));
+    }
+
+    #[test]
+    fn a_reset_once_detached_is_refused() {
+        let mut server = Server::default();
+        server.detach();
+        assert_eq!(server.check_reset(), Err(Refusal::Detached));
+    }
+
+    #[test]
+    fn queueing_a_reset_announces_it_and_lists_it() {
+        let mut server = busy();
+        assert_eq!(server.queue_reset(), ServerMsg::Queued(Pending::Reset));
+        assert_eq!(queued(&server), [Pending::Reset]);
+        assert!(server.has_reset_next());
+        assert!(!server.has_message_next());
+    }
+
+    #[test]
+    fn messages_queued_before_a_reset_are_taken_but_not_those_after() {
+        let mut server = busy();
+        server.queue(Incoming::user("before"));
+        server.queue_reset();
+        server.queue(Incoming::user("after"));
+        assert_eq!(server.take_queued().unwrap().0, Incoming::user("before"));
+        assert_eq!(server.take_queued(), None);
+        assert_eq!(queued(&server), [Pending::Reset, Pending::user("after")]);
+    }
+
+    #[test]
+    fn a_queued_reset_waits_for_the_turn_to_end() {
+        let mut server = busy();
+        server.queue_reset();
+        assert!(!server.take_reset());
+        server.finish_turn();
+        assert!(server.take_reset());
+        assert!(!server.has_queued());
+    }
+
+    #[test]
+    fn a_reset_is_not_taken_while_a_message_is_ahead_of_it() {
+        let mut server = busy();
+        server.queue(Incoming::user("before"));
+        server.queue_reset();
+        server.finish_turn();
+        assert!(!server.take_reset());
+        assert!(server.has_message_next());
+    }
+
+    #[test]
+    fn messages_behind_a_taken_reset_come_next() {
+        let mut server = busy();
+        server.queue_reset();
+        server.queue(Incoming::user("after"));
+        server.finish_turn();
+        server.take_reset();
+        assert!(server.has_message_next());
+        assert_eq!(server.take_queued().unwrap().0, Incoming::user("after"));
     }
 
     #[test]
@@ -255,11 +357,11 @@ mod tests {
         let mut server = busy();
         assert_eq!(
             server.queue(Incoming::user("a")),
-            ServerMsg::Queued(Incoming::user("a"))
+            ServerMsg::Queued(Pending::user("a"))
         );
         server.queue(Incoming::user("b"));
         assert!(server.has_queued());
-        assert_eq!(queued(&server), ["a", "b"]);
+        assert_eq!(queued(&server), [Pending::user("a"), Pending::user("b")]);
     }
 
     #[test]
@@ -275,7 +377,7 @@ mod tests {
                 ServerMsg::Inserted(Incoming::user("a"))
             ))
         );
-        assert_eq!(queued(&server), ["b"]);
+        assert_eq!(queued(&server), [Pending::user("b")]);
         assert!(server.take_queued().is_some());
         assert_eq!(server.take_queued(), None);
         assert!(!server.has_queued());
@@ -430,10 +532,6 @@ mod tests {
         assert_eq!(
             Refusal::Detached.to_string(),
             "The runner is finishing its last turn and will then stop."
-        );
-        assert_eq!(
-            Refusal::Busy.to_string(),
-            "The agent is busy, so its conversation cannot be reset."
         );
     }
 }

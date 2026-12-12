@@ -4,7 +4,7 @@ use buffa::{EnumValue, Message};
 
 use crate::wire::client_msg::Kind as ClientKind;
 use crate::wire::server_msg::Kind as ServerKind;
-use crate::{Block, BlockKind, ClientMsg, Entry, Incoming, Role, ServerMsg};
+use crate::{Block, BlockKind, ClientMsg, Entry, Incoming, Pending, Role, ServerMsg};
 
 impl ClientMsg {
     pub fn encode(self) -> Vec<u8> {
@@ -43,7 +43,7 @@ impl From<ServerMsg> for ServerKind {
                 queued: queued.into_iter().map(Into::into).collect(),
             }),
             ServerMsg::TurnStarted { text } => Self::TurnStarted(crate::wire::TurnStarted { text }),
-            ServerMsg::Queued(incoming) => Self::Queued(incoming.into()),
+            ServerMsg::Queued(pending) => Self::Queued(pending.into()),
             ServerMsg::Inserted(Incoming { text, from }) => {
                 Self::Inserted(crate::wire::Inserted { text, from })
             }
@@ -60,9 +60,19 @@ impl From<ServerMsg> for ServerKind {
     }
 }
 
-impl From<Incoming> for crate::wire::Queued {
-    fn from(Incoming { text, from }: Incoming) -> Self {
-        Self { text, from }
+impl From<Pending> for crate::wire::Queued {
+    fn from(pending: Pending) -> Self {
+        match pending {
+            Pending::Message(Incoming { text, from }) => Self {
+                text,
+                from,
+                reset: false,
+            },
+            Pending::Reset => Self {
+                reset: true,
+                ..Self::default()
+            },
+        }
     }
 }
 
@@ -140,7 +150,7 @@ mod tests {
                 blocks: vec![Block::empty(BlockKind::Thinking)],
             }],
             busy: true,
-            queued: vec![Incoming::from_peer("p", "q")],
+            queued: vec![Pending::Message(Incoming::from_peer("p", "q"))],
         };
         let entry = [0x08, 0x02, 0x12, 0x02, 0x08, 0x02, 0x1a, 0x01, b'a'];
         let mut expected = vec![0x0a, 21, 0x0a, entry.len() as u8];
@@ -148,5 +158,13 @@ mod tests {
         expected.extend([0x10, 0x01]);
         expected.extend([0x1a, 0x06, 0x0a, 0x01, b'q', 0x12, 0x01, b'p']);
         assert_eq!(message.encode(), expected);
+    }
+
+    #[test]
+    fn queued_reset_wire_format() {
+        assert_eq!(
+            ServerMsg::Queued(Pending::Reset).encode(),
+            [0x4a, 0x02, 0x18, 0x01]
+        );
     }
 }

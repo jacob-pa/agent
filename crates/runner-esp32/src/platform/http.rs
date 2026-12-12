@@ -20,7 +20,8 @@ use reqwless::request::{Method, RequestBuilder};
 use reqwless::response::Response;
 
 pub const TCP_BUFFER: usize = 4096;
-pub type TcpState = TcpClientState<1, TCP_BUFFER, TCP_BUFFER>;
+pub const SOCKETS: usize = 1;
+pub type TcpState = TcpClientState<SOCKETS, TCP_BUFFER, TCP_BUFFER>;
 
 // TLS 1.3 records can be up to 16 KiB plus overhead, and servers ignore smaller fragment limits.
 const TLS_READ_BUFFER: usize = 16_640;

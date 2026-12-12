@@ -7,13 +7,14 @@ use anyhow::Context;
 use crate::broadcast::{Broadcast, Receiver};
 use crate::session::Session;
 use crate::shutdown::{Ending, Shutdown};
+use crate::wake_ups::{TooMany, WakeUp, WakeUps};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::{Mutex, MutexGuard};
 use embassy_sync::signal::Signal;
 use llm::conversation::{Content, Message};
 use llm::model::{EventSink, StreamEvent};
 use ui_protocol::delegations::{Delegations, Reply};
-use ui_protocol::server::{Admission, Server};
+use ui_protocol::server::{Admission, ResetAdmission, Server};
 use ui_protocol::{ClientMsg, Incoming, ServerMsg};
 
 pub const EVENT_BACKLOG: usize = 4096;
@@ -25,6 +26,7 @@ type Events = Broadcast<ServerMsg>;
 pub struct Hub {
     shared: Mutex<RawMutex, HubState>,
     wake_agent: Signal<RawMutex, ()>,
+    wake_up_requested: Signal<RawMutex, ()>,
 }
 
 impl Hub {
@@ -33,6 +35,7 @@ impl Hub {
         crate::leak(Self {
             shared: Mutex::new(HubState::new(session, events)),
             wake_agent: Signal::new(),
+            wake_up_requested: Signal::new(),
         })
     }
 
@@ -52,7 +55,9 @@ impl Hub {
     }
 
     pub async fn reset(&self) -> anyhow::Result<()> {
-        self.lock().await.reset().await
+        self.lock().await.request_reset().await?;
+        self.wake_agent.signal(());
+        Ok(())
     }
 
     pub async fn peer_message(&self, peer: &str, message: &ServerMsg) -> Vec<ClientMsg> {
@@ -85,6 +90,37 @@ impl Hub {
         state.deliver(reply);
         drop(state);
         self.wake_agent.signal(());
+    }
+
+    pub async fn schedule_wake_up(&self, wake_up: WakeUp) -> Result<(), TooMany> {
+        self.lock().await.wake_ups.schedule(wake_up)?;
+        self.wake_up_requested.signal(());
+        Ok(())
+    }
+
+    pub async fn next_wake_up_request(&self) -> WakeUp {
+        loop {
+            if let Some(wake_up) = self.lock().await.wake_ups.take_request() {
+                return wake_up;
+            }
+            self.wake_up_requested.wait().await;
+        }
+    }
+
+    pub async fn wake_up(&self, wake_up: &WakeUp) {
+        let mut state = self.lock().await;
+        state.wake_ups.fired();
+        let text = crate::wake_ups::message(wake_up);
+        let queued = state
+            .server
+            .queue(Incoming::from_peer(crate::wake_ups::SENDER, text));
+        state.emit(queued);
+        drop(state);
+        self.wake_agent.signal(());
+    }
+
+    pub async fn pending_work(&self) -> Option<Work> {
+        self.lock().await.pending_work()
     }
 
     // Ends early when the user sends a message, so a waiting agent can be steered rather than left to its peers' deadlines.
@@ -130,6 +166,7 @@ pub enum Waited {
 #[derive(Debug, PartialEq)]
 pub enum Work {
     Turn,
+    Reset,
     Stop(Ending),
 }
 
@@ -138,6 +175,7 @@ pub struct HubState {
     server: Server,
     delegations: Delegations,
     shutdown: Option<Shutdown>,
+    wake_ups: WakeUps,
     events: &'static Events,
 }
 
@@ -148,6 +186,7 @@ impl HubState {
             server: Server::default(),
             delegations: Delegations::default(),
             shutdown: None,
+            wake_ups: WakeUps::default(),
             events,
         }
     }
@@ -185,8 +224,8 @@ impl HubState {
         }
     }
 
-    pub fn has_queued(&self) -> bool {
-        self.server.has_queued()
+    pub fn has_message_next(&self) -> bool {
+        self.server.has_message_next()
     }
 
     // A queued message joins the conversation even if saving it fails, like the agent's own output.
@@ -211,6 +250,10 @@ impl HubState {
         self.delegations.is_asked(peer)
     }
 
+    pub fn has_pending_wake_ups(&self) -> bool {
+        self.wake_ups.has_pending()
+    }
+
     pub fn outstanding_among(&self, peers: &[String]) -> Vec<String> {
         let asked = peers.iter().filter(|peer| self.is_delegated(peer));
         asked.cloned().collect()
@@ -220,18 +263,36 @@ impl HubState {
         let outstanding = self.outstanding_among(peers);
         if outstanding.is_empty() {
             Some(Waited::Answered)
-        } else if self.server.has_user_message_queued() {
+        } else if self.server.has_queued_from_user() {
             Some(Waited::Interrupted { outstanding })
         } else {
             None
         }
     }
 
-    async fn reset(&mut self) -> anyhow::Result<()> {
-        self.server.check_reset()?;
-        self.session.clear().await.context("clearing session")?;
+    async fn request_reset(&mut self) -> anyhow::Result<()> {
+        match self.server.check_reset()? {
+            ResetAdmission::Now => self.clear().await,
+            ResetAdmission::Queue => {
+                let queued = self.server.queue_reset();
+                self.emit(queued);
+                Ok(())
+            }
+        }
+    }
+
+    pub async fn apply_queued_reset(&mut self) -> anyhow::Result<()> {
+        if !self.server.take_reset() {
+            return Ok(());
+        }
+        self.clear().await
+    }
+
+    // The history goes out even when clearing fails, so clients stop showing the reset as queued.
+    async fn clear(&mut self) -> anyhow::Result<()> {
+        let cleared = self.session.clear().await.context("clearing session");
         self.emit(self.history());
-        Ok(())
+        cleared
     }
 
     fn deliver(&mut self, reply: Option<Reply>) {
@@ -298,17 +359,23 @@ impl HubState {
     }
 
     // Only the agent asks, and only between turns, so a busy hub or a queued message means a turn is waiting to run.
-    // A detached runner still waits for the replies it asked for, and reads them, before it stops.
+    // A detached runner still waits for the replies and wake-ups it asked for, and reads them, before it stops.
     fn pending_work(&self) -> Option<Work> {
         if let Some(shutdown) = self.shutdown {
             Some(Work::Stop(Ending::Shutdown(shutdown)))
-        } else if self.server.is_busy() || self.server.has_queued() {
+        } else if self.server.is_busy() || self.server.has_message_next() {
             Some(Work::Turn)
-        } else if self.server.is_detached() && !self.delegations.has_outstanding() {
+        } else if self.server.has_reset_next() {
+            Some(Work::Reset)
+        } else if self.server.is_detached() && !self.is_waiting_for_anything() {
             Some(Work::Stop(Ending::Detached))
         } else {
             None
         }
+    }
+
+    fn is_waiting_for_anything(&self) -> bool {
+        self.delegations.has_outstanding() || self.wake_ups.has_pending()
     }
 
     fn history(&self) -> ServerMsg {
@@ -345,7 +412,7 @@ pub fn drain(events: &mut Receiver<'static, ServerMsg>) -> Vec<ServerMsg> {
 mod tests {
     use std::time::Duration;
 
-    use ui_protocol::{Block, BlockKind, Entry, Role};
+    use ui_protocol::{Block, BlockKind, Entry, Pending, Role};
 
     use super::*;
     use crate::platform::store::StoreSpy;
@@ -401,13 +468,13 @@ mod tests {
         hub.submit(" again ").await.unwrap();
         assert_eq!(
             drain(&mut events),
-            [ServerMsg::Queued(Incoming::user("again"))]
+            [ServerMsg::Queued(Pending::user("again"))]
         );
         assert_eq!(hub.lock().await.messages().len(), 1);
         let ServerMsg::History { queued, .. } = history_of(hub).await else {
             panic!()
         };
-        assert_eq!(queued, [Incoming::user("again")]);
+        assert_eq!(queued, [Pending::user("again")]);
     }
 
     #[tokio::test]
@@ -430,7 +497,7 @@ mod tests {
             Message::user_text("b"),
         ];
         assert_eq!(hub.lock().await.messages(), texts);
-        assert!(!hub.lock().await.has_queued());
+        assert!(!hub.lock().await.has_message_next());
     }
 
     #[tokio::test]
@@ -495,7 +562,7 @@ mod tests {
     }
 
     fn reply(text: &str) -> ServerMsg {
-        ServerMsg::Queued(Incoming::from_peer("helper", text))
+        ServerMsg::Queued(Pending::Message(Incoming::from_peer("helper", text)))
     }
 
     #[tokio::test]
@@ -520,6 +587,88 @@ mod tests {
         tokio::task::yield_now().await;
         hub.peer_expired("helper").await;
         assert_eq!(waiting.await.unwrap(), Work::Turn);
+    }
+
+    fn wake_up(note: &str) -> WakeUp {
+        WakeUp {
+            after: Duration::from_secs(30),
+            note: note.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wake_up_is_requested_once_and_pending_until_it_fires() {
+        let (hub, _) = test_hub(vec![]);
+        hub.schedule_wake_up(wake_up("look again")).await.unwrap();
+        assert!(hub.lock().await.has_pending_wake_ups());
+        assert_eq!(hub.next_wake_up_request().await, wake_up("look again"));
+        let again = tokio::time::timeout(Duration::from_millis(10), hub.next_wake_up_request());
+        assert!(again.await.is_err());
+        hub.wake_up(&wake_up("look again")).await;
+        assert!(!hub.lock().await.has_pending_wake_ups());
+    }
+
+    #[tokio::test]
+    async fn a_wake_up_request_wakes_whoever_waits_for_one() {
+        let (hub, _) = test_hub(vec![]);
+        let waiting = tokio::spawn(hub.next_wake_up_request());
+        tokio::task::yield_now().await;
+        hub.schedule_wake_up(wake_up("now")).await.unwrap();
+        assert_eq!(waiting.await.unwrap(), wake_up("now"));
+    }
+
+    #[tokio::test]
+    async fn too_many_wake_ups_are_refused() {
+        let (hub, _) = test_hub(vec![]);
+        for _ in 0..crate::wake_ups::MAX_PENDING {
+            hub.schedule_wake_up(wake_up("")).await.unwrap();
+        }
+        let refused = hub.schedule_wake_up(wake_up("")).await;
+        assert_eq!(refused, Err(TooMany));
+    }
+
+    #[tokio::test]
+    async fn a_fired_wake_up_is_queued_from_the_timer_and_wakes_the_agent() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        let mut events = hub.lock().await.connect_client().events;
+        hub.schedule_wake_up(wake_up("look again")).await.unwrap();
+        let waiting = tokio::spawn(hub.next_work());
+        tokio::task::yield_now().await;
+        hub.wake_up(&wake_up("look again")).await;
+        assert_eq!(waiting.await.unwrap(), Work::Turn);
+        let text = crate::wake_ups::message(&wake_up("look again"));
+        let from_timer = Incoming::from_peer(crate::wake_ups::SENDER, text);
+        assert_eq!(
+            drain(&mut events),
+            [ServerMsg::Queued(Pending::Message(from_timer))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_detached_runner_waits_for_its_wake_ups() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        hub.schedule_wake_up(wake_up("later")).await.unwrap();
+        hub.detach().await;
+        assert_eq!(next_work_soon(hub).await, None);
+        hub.wake_up(&wake_up("later")).await;
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
+        hub.lock().await.insert_queued().await.unwrap();
+        hub.lock().await.finish_turn();
+        assert_eq!(
+            next_work_soon(hub).await,
+            Some(Work::Stop(Ending::Detached))
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_work_is_reported_without_waiting() {
+        let (hub, store) = test_hub(vec![]);
+        saving_ok(&store);
+        assert_eq!(hub.pending_work().await, None);
+        hub.submit("go").await.unwrap();
+        assert_eq!(hub.pending_work().await, Some(Work::Turn));
     }
 
     #[tokio::test]
@@ -650,6 +799,107 @@ mod tests {
     async fn a_hub_starts_without_shutting_down() {
         let (hub, _) = test_hub(vec![]);
         assert!(!hub.lock().await.is_shutting_down());
+    }
+
+    #[tokio::test]
+    async fn a_reset_from_the_user_interrupts_the_wait() {
+        let (hub, _) = delegated_hub().await;
+        hub.submit("go").await.unwrap();
+        hub.reset().await.unwrap();
+        let interrupted = Waited::Interrupted {
+            outstanding: names(&["helper"]),
+        };
+        assert_eq!(wait_soon(hub, &["helper"]).await, Some(interrupted));
+    }
+
+    fn empty_history() -> ServerMsg {
+        ServerMsg::History {
+            entries: vec![],
+            busy: false,
+            queued: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_while_idle_clears_the_conversation_at_once() {
+        let (hub, store) = test_hub(vec![Message::user_text("old")]);
+        store.clear.returns.set([Ok(())]);
+        let mut events = hub.lock().await.connect_client().events;
+        hub.reset().await.unwrap();
+        assert_eq!(drain(&mut events), [empty_history()]);
+        assert!(hub.lock().await.messages().is_empty());
+        assert_eq!(next_work_soon(hub).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_reset_while_busy_waits_for_the_turn_to_end() {
+        let (hub, _store, mut events) = busy_hub().await;
+        hub.reset().await.unwrap();
+        assert_eq!(drain(&mut events), [ServerMsg::Queued(Pending::Reset)]);
+        assert_eq!(hub.lock().await.messages().len(), 1);
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
+        hub.lock().await.finish_turn();
+        assert_eq!(next_work_soon(hub).await, Some(Work::Reset));
+    }
+
+    #[tokio::test]
+    async fn a_queued_reset_clears_the_conversation_and_lets_later_messages_through() {
+        let (hub, store, mut events) = busy_hub().await;
+        store.clear.returns.set([Ok(())]);
+        hub.reset().await.unwrap();
+        hub.submit("after").await.unwrap();
+        hub.lock().await.finish_turn();
+        drain(&mut events);
+        hub.lock().await.apply_queued_reset().await.unwrap();
+        let history = ServerMsg::History {
+            entries: vec![],
+            busy: false,
+            queued: vec![Pending::user("after")],
+        };
+        assert_eq!(drain(&mut events), [history]);
+        assert!(hub.lock().await.messages().is_empty());
+        assert_eq!(next_work_soon(hub).await, Some(Work::Turn));
+    }
+
+    #[tokio::test]
+    async fn applying_with_no_reset_ready_does_nothing() {
+        let (hub, _store, mut events) = busy_hub().await;
+        hub.reset().await.unwrap();
+        drain(&mut events);
+        hub.lock().await.apply_queued_reset().await.unwrap();
+        assert!(drain(&mut events).is_empty());
+        assert_eq!(hub.lock().await.messages().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_queued_reset_that_cannot_clear_still_leaves_the_queue() {
+        let (hub, store, mut events) = busy_hub().await;
+        store.clear.returns.set([Err(anyhow::anyhow!("read-only"))]);
+        hub.reset().await.unwrap();
+        hub.lock().await.finish_turn();
+        drain(&mut events);
+        let error = hub.lock().await.apply_queued_reset().await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "clearing session: read-only");
+        let ServerMsg::History {
+            entries, queued, ..
+        } = &drain(&mut events)[0]
+        else {
+            panic!("the history goes out")
+        };
+        assert_eq!(entries.len(), 1);
+        assert!(queued.is_empty());
+        assert_eq!(next_work_soon(hub).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_reset_once_detached_is_refused() {
+        let (hub, _) = test_hub(vec![]);
+        hub.detach().await;
+        let error = hub.reset().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The runner is finishing its last turn and will then stop."
+        );
     }
 
     #[tokio::test]

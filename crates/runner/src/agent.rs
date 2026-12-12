@@ -5,8 +5,11 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use anyhow::anyhow;
+use embassy_futures::select::{Either, select};
 
 use crate::hub::{Hub, Work};
+use crate::platform::clock::Clock;
+use crate::platform::power::PowerSaving;
 use crate::shutdown::Ending;
 use crate::tools::Toolbox;
 use llm::conversation::{Content, Message, ToolCall, ToolResult};
@@ -16,33 +19,83 @@ pub struct Agent {
     hub: &'static Hub,
     model: Box<dyn Model>,
     tools: Toolbox,
+    clock: Box<dyn Clock>,
+    power: Option<Box<dyn PowerSaving>>,
     max_steps: u32,
 }
 
 type Step = ControlFlow<()>;
 
 impl Agent {
-    pub fn new(hub: &'static Hub, model: Box<dyn Model>, tools: Toolbox, max_steps: u32) -> Self {
+    pub fn new(
+        hub: &'static Hub,
+        model: Box<dyn Model>,
+        tools: Toolbox,
+        clock: Box<dyn Clock>,
+        max_steps: u32,
+    ) -> Self {
         Self {
             hub,
             model,
             tools,
+            clock,
+            power: None,
             max_steps,
         }
     }
 
+    pub fn with_power_saving(self, power: Box<dyn PowerSaving>) -> Self {
+        Self {
+            power: Some(power),
+            ..self
+        }
+    }
+
+    // Wake-ups are kept only while the agent runs, and it stops only once none are pending.
     pub async fn run(&self) -> Ending {
+        let wake_ups = crate::wake_ups::keep(self.hub, self.clock.as_ref());
+        match select(self.serve_turns(), wake_ups).await {
+            Either::First(ending) => ending,
+            Either::Second(never) => never,
+        }
+    }
+
+    async fn serve_turns(&self) -> Ending {
         loop {
-            match self.hub.next_work().await {
+            match self.next_work().await {
                 Work::Turn => self.serve_turn().await,
+                Work::Reset => self.reset().await,
                 Work::Stop(ending) => return ending,
             }
+        }
+    }
+
+    async fn next_work(&self) -> Work {
+        if let Some(work) = self.hub.pending_work().await {
+            return work;
+        }
+        self.save_power(true);
+        let work = self.hub.next_work().await;
+        self.save_power(false);
+        work
+    }
+
+    fn save_power(&self, saving: bool) {
+        if let Some(power) = &self.power {
+            power.set_saving(saving);
         }
     }
 
     async fn serve_turn(&self) {
         self.run_turn().await;
         self.hub.lock().await.finish_turn();
+    }
+
+    async fn reset(&self) {
+        let reset = self.hub.lock().await.apply_queued_reset().await;
+        if let Err(error) = reset {
+            self.fail(error).await;
+        }
     }
 
     async fn run_turn(&self) {
@@ -58,7 +111,7 @@ impl Agent {
                 return Ok(());
             }
             self.hub.lock().await.insert_queued().await?;
-            if self.step().await?.is_break() && !self.hub.lock().await.has_queued() {
+            if self.step().await?.is_break() && !self.hub.lock().await.has_message_next() {
                 return Ok(());
             }
         }
@@ -179,13 +232,14 @@ fn without_tool_calls(content: Vec<Content>) -> Vec<Content> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use ui_protocol::{BlockKind, Incoming, ServerMsg};
+    use ui_protocol::{BlockKind, Incoming, Pending, ServerMsg};
 
     use super::*;
     use crate::broadcast::Receiver;
     use crate::hub::{drain, test_hub};
+    use crate::platform::power::PowerSavingSpy;
     use crate::platform::store::StoreSpy;
-    use crate::tools::{Tool, ToolSpy};
+    use crate::tools::{AnyTool, AnyToolSpy};
     use llm::conversation::{ToolSpec, parse_tool_input};
     use llm::model::{EventSink, Model, StreamEvent};
 
@@ -203,7 +257,7 @@ mod tests {
     struct Harness {
         agent: Agent,
         model: ModelSpy,
-        tools: ToolSpy,
+        tools: AnyToolSpy,
         store: StoreSpy,
         events: Receiver<'static, ServerMsg>,
     }
@@ -220,9 +274,10 @@ mod tests {
         let (hub, store) = test_hub(vec![Message::user_text("hi")]);
         store.append.returns.set_fn(|_| Ok(()));
         let events = hub.lock().await.connect_client().events;
-        let (model, tools) = (ModelSpy::default(), ToolSpy::default());
+        let (model, tools) = (ModelSpy::default(), AnyToolSpy::default());
+        tools.name.returns.set_fn(|_| "echo");
         tools.spec.returns.set_fn(|_| echo_spec());
-        let agent = Agent::new(hub, Box::new(model.clone()), toolbox(&tools), 3);
+        let agent = Agent::new(hub, Box::new(model.clone()), toolbox(&tools), clock(), 3);
         Harness {
             agent,
             model,
@@ -232,8 +287,12 @@ mod tests {
         }
     }
 
-    fn toolbox(tool: &ToolSpy) -> Toolbox {
-        Toolbox::new(vec![Box::new(tool.clone()) as Box<dyn Tool>])
+    fn clock() -> Box<dyn Clock> {
+        Box::new(crate::test_clock::TokioClock::new())
+    }
+
+    fn toolbox(tool: &AnyToolSpy) -> Toolbox {
+        Toolbox::new(vec![Box::new(tool.clone()) as Box<dyn AnyTool>])
     }
 
     // The spy does not capture the event sink, so streaming needs a hand-written model.
@@ -289,6 +348,7 @@ mod tests {
             harness.agent.hub,
             Box::new(model),
             toolbox(&harness.tools),
+            clock(),
             3,
         )
     }
@@ -366,6 +426,7 @@ mod tests {
             harness.agent.hub,
             Box::new(StreamingModel),
             toolbox(&harness.tools),
+            clock(),
             3,
         );
         agent.run_turn().await;
@@ -387,9 +448,9 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({"x": 1}))]),
             reply(StopReason::EndTurn, vec![text("done")]),
         ]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.run_turn().await;
-        assert_eq!(harness.tools.run.arguments, [json!({"x": 1})]);
+        assert_eq!(harness.tools.call.arguments, [json!({"x": 1})]);
         assert_eq!(
             messages(&harness).await[2],
             Message::user(vec![tool_result("t1", "out", false)])
@@ -403,7 +464,7 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
             reply(StopReason::EndTurn, vec![]),
         ]);
-        harness.tools.run.returns.set([Err(anyhow!("boom"))]);
+        harness.tools.call.returns.set([Err(anyhow!("boom"))]);
         harness.agent.run_turn().await;
         assert_eq!(
             messages(&harness).await[2],
@@ -422,7 +483,7 @@ mod tests {
             reply(StopReason::EndTurn, vec![]),
         ]);
         harness.agent.run_turn().await;
-        assert!(harness.tools.run.arguments.is_empty());
+        assert!(harness.tools.call.arguments.is_empty());
         assert_eq!(
             messages(&harness).await[2],
             Message::user(vec![tool_result(
@@ -449,7 +510,7 @@ mod tests {
         ]);
         harness
             .tools
-            .run
+            .call
             .returns
             .set([Ok("1".into()), Ok("2".into())]);
         harness.agent.run_turn().await;
@@ -470,7 +531,7 @@ mod tests {
             vec![text("checking"), tool_call("t1", parse_tool_input("{\"a"))],
         )]);
         harness.agent.run_turn().await;
-        assert!(harness.tools.run.arguments.is_empty());
+        assert!(harness.tools.call.arguments.is_empty());
         assert_eq!(
             messages(&harness).await[1],
             Message::assistant(vec![text("checking")])
@@ -570,7 +631,7 @@ mod tests {
             .stream
             .returns
             .set([reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))])]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.run_turn().await;
         assert_eq!(harness.model.stream.arguments.len(), 1);
         assert_eq!(
@@ -637,11 +698,11 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
             reply(StopReason::EndTurn, vec![text("done")]),
         ]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.hub.submit("go").await.unwrap();
         harness.agent.hub.detach().await;
         assert_eq!(harness.agent.run().await, Ending::Detached);
-        assert_eq!(harness.tools.run.arguments.len(), 1);
+        assert_eq!(harness.tools.call.arguments.len(), 1);
         assert_eq!(
             drain(&mut harness.events).last(),
             Some(&ServerMsg::TurnDone)
@@ -655,7 +716,7 @@ mod tests {
             reply(StopReason::ToolUse, vec![tool_call("t1", json!({}))]),
             reply(StopReason::EndTurn, vec![]),
         ]);
-        harness.tools.run.returns.set([Ok("out".into())]);
+        harness.tools.call.returns.set([Ok("out".into())]);
         harness.agent.hub.submit("go").await.unwrap();
         interrupted_agent(&harness).serve_turn().await;
         let (seen, _) = harness.model.stream.arguments.take().remove(1);
@@ -689,7 +750,7 @@ mod tests {
             drain(&mut harness.events),
             [
                 ServerMsg::TurnStarted { text: "go".into() },
-                ServerMsg::Queued(Incoming::user("also")),
+                ServerMsg::Queued(Pending::user("also")),
                 ServerMsg::Inserted(Incoming::user("also")),
                 ServerMsg::TurnDone
             ]
@@ -708,8 +769,8 @@ mod tests {
     fn shutting_down_agent(harness: &Harness) -> Agent {
         let hub = harness.agent.hub;
         let tool = crate::tools::shutdown::ShutdownTool::new(hub);
-        let tools = Toolbox::new(vec![Box::new(tool) as Box<dyn Tool>]);
-        Agent::new(hub, Box::new(harness.model.clone()), tools, 3)
+        let tools = Toolbox::new(vec![Box::new(tool) as Box<dyn AnyTool>]);
+        Agent::new(hub, Box::new(harness.model.clone()), tools, clock(), 3)
     }
 
     #[tokio::test]
@@ -753,6 +814,109 @@ mod tests {
         harness.agent.hub.detach().await;
         assert_eq!(harness.agent.run().await, Ending::Detached);
         assert!(harness.model.stream.arguments.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_up_set_before_detaching_is_answered_before_run_returns() {
+        let harness = harness().await;
+        harness
+            .model
+            .stream
+            .returns
+            .set([reply(StopReason::EndTurn, vec![])]);
+        let wake_up = crate::wake_ups::WakeUp {
+            after: core::time::Duration::from_secs(600),
+            note: "look again".into(),
+        };
+        harness
+            .agent
+            .hub
+            .schedule_wake_up(wake_up.clone())
+            .await
+            .unwrap();
+        harness.agent.hub.detach().await;
+        harness.agent.run().await;
+        let (seen, _) = harness.model.stream.arguments.take().remove(0);
+        let text = crate::wake_ups::message(&wake_up);
+        assert_eq!(seen.last(), Some(&Message::from_peer("timer", text)));
+    }
+
+    #[tokio::test]
+    async fn a_reset_queued_mid_turn_clears_the_conversation_before_the_next_message() {
+        let harness = harness().await;
+        harness.store.clear.returns.set([Ok(())]);
+        harness
+            .model
+            .stream
+            .returns
+            .set_fn(|_| reply(StopReason::EndTurn, vec![]));
+        let hub = harness.agent.hub;
+        hub.submit("go").await.unwrap();
+        hub.reset().await.unwrap();
+        hub.submit("after").await.unwrap();
+        hub.detach().await;
+        harness.agent.run().await;
+        let seen: Vec<Vec<Message>> = harness
+            .model
+            .stream
+            .arguments
+            .take()
+            .into_iter()
+            .map(|(messages, _)| messages)
+            .collect();
+        let first = vec![Message::user_text("hi"), Message::user_text("go")];
+        assert_eq!(seen, [first, vec![Message::user_text("after")]]);
+    }
+
+    #[tokio::test]
+    async fn a_queued_reset_that_fails_is_reported() {
+        let mut harness = harness().await;
+        harness
+            .store
+            .clear
+            .returns
+            .set([Err(anyhow::anyhow!("read-only"))]);
+        harness
+            .model
+            .stream
+            .returns
+            .set_fn(|_| reply(StopReason::EndTurn, vec![]));
+        let hub = harness.agent.hub;
+        hub.submit("go").await.unwrap();
+        hub.reset().await.unwrap();
+        hub.detach().await;
+        harness.agent.run().await;
+        let error = ServerMsg::Error {
+            message: "clearing session: read-only".into(),
+        };
+        assert!(drain(&mut harness.events).contains(&error));
+    }
+
+    fn power_saving(harness: Harness) -> (Agent, PowerSavingSpy) {
+        let power = PowerSavingSpy::default();
+        power.set_saving.returns.set_fn(|_| ());
+        let agent = harness.agent.with_power_saving(Box::new(power.clone()));
+        (agent, power)
+    }
+
+    #[tokio::test]
+    async fn power_is_saved_only_while_waiting_for_work() {
+        let (agent, power) = power_saving(harness().await);
+        let hub = agent.hub;
+        let waiting = tokio::spawn(async move { agent.next_work().await });
+        tokio::task::yield_now().await;
+        assert_eq!(power.set_saving.arguments, [true]);
+        hub.detach().await;
+        assert_eq!(waiting.await.unwrap(), Work::Stop(Ending::Detached));
+        assert_eq!(power.set_saving.arguments, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn power_saving_is_left_alone_when_work_is_already_waiting() {
+        let (agent, power) = power_saving(harness().await);
+        agent.hub.submit("go").await.unwrap();
+        assert_eq!(agent.next_work().await, Work::Turn);
+        assert!(power.set_saving.arguments.is_empty());
     }
 
     #[tokio::test]

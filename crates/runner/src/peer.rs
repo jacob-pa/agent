@@ -81,7 +81,7 @@ mod tests {
     use alloc::vec;
     use std::convert::Infallible;
 
-    use ui_protocol::{ClientMsg, Incoming, Role};
+    use ui_protocol::{ClientMsg, Incoming, Pending, Role};
 
     use super::*;
     use crate::broadcast::Receiver;
@@ -183,7 +183,7 @@ mod tests {
     }
 
     fn queued_reply(text: &str) -> ServerMsg {
-        ServerMsg::Queued(Incoming::from_peer(PEER, text))
+        ServerMsg::Queued(Pending::Message(Incoming::from_peer(PEER, text)))
     }
 
     #[tokio::test]
@@ -247,7 +247,7 @@ mod tests {
         )
         .await;
         assert!(
-            matches!(&drain(&mut events)[..], [ServerMsg::Queued(reply)] if reply.text.contains("lost"))
+            matches!(&drain(&mut events)[..], [ServerMsg::Queued(Pending::Message(reply))] if reply.text.contains("lost"))
         );
     }
 
@@ -259,7 +259,7 @@ mod tests {
         let incoming = futures_util::stream::iter(frames(answering_peer()));
         relay(hub, PEER, broken, incoming, never_due()).await;
         assert!(
-            matches!(&drain(&mut events)[..], [ServerMsg::Queued(reply)] if reply.text.contains("lost"))
+            matches!(&drain(&mut events)[..], [ServerMsg::Queued(Pending::Message(reply))] if reply.text.contains("lost"))
         );
     }
 

@@ -12,7 +12,7 @@ pub fn admit(clients: &ClientsConfig, headers: &HeaderMap) -> Result<(), StatusC
     if clients.admits(origin) {
         return Ok(());
     }
-    tracing::warn!(origin = ?headers.get(ORIGIN), "refused a page from an origin not in [clients].allowed_origins");
+    tracing::warn!(origin = ?headers.get(ORIGIN), "refused a page from an origin not in [runner].allowed_origins");
     Err(StatusCode::FORBIDDEN)
 }
 

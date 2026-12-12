@@ -1,9 +1,27 @@
+//! The `ui-linux` binary: the terminal clients for a runner, and the server for the web page.
+//! `ui-linux --help` lists its commands.
+//!
+//! `web` serves the page and a `config.json` naming the runner, and the page then opens its own
+//! WebSocket to that runner. So the runner must be reachable from the browser's machine and list
+//! the page's origin in `[runner].allowed_origins`. Add `?runner=ws://<host>:<port>/ws` to the
+//! page's address to point it at another runner.
+//!
+//! In a terminal, `chat` is full screen: Enter sends a line, Ctrl+R starts a new session, Ctrl+D
+//! ends the session (the runner finishes and stops) and Ctrl+C only disconnects. A line sent
+//! while the agent works is queued and read before its next model call.
+//! Piped input instead waits for each turn to finish and exits when the input ends, which suits
+//! scripts: `printf 'hello\n' | ui-linux chat`. `ask` prints only the reply's text to stdout, and
+//! notices and errors to stderr. `send` detaches once the runner has accepted the message: the
+//! runner refuses further messages, finishes the turn and its tool calls, saves it and exits (an
+//! ESP32 restarts).
+
 mod chat;
 mod config;
 #[cfg(test)]
 mod fake_runner;
 #[cfg(test)]
 mod log_capture;
+mod tui;
 mod web;
 mod websocket;
 
@@ -18,7 +36,7 @@ use config::UiConfig;
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Config file (reads its [ui] section).
+    /// Config file (reads its `[ui]` section).
     #[arg(short, long, global = true, default_value = "package/agent.toml")]
     config: PathBuf,
 

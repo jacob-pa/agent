@@ -10,8 +10,9 @@ ESP32_CRATES=(-p ui-protocol -p llm -p runner)
 # single core; the crates linted on their own need to be told the same.
 ESP32_LINT_FLAGS="--cfg portable_atomic_unsafe_assume_single_core"
 MIN_COVERAGE=99
-# The e2e crate is test code, and the web page's browser bindings run only in a browser.
-COVERAGE_IGNORED='crates/(e2e/|ui-web/src/(main\.rs|browser/))'
+# The e2e crate is test code, the web page's browser bindings run only in a browser, and the patched
+# crates are other people's code.
+COVERAGE_IGNORED='crates/(e2e/|patched/|ui-web/src/(main\.rs|browser/))'
 
 main() {
     cd "$(dirname "$0")/.."
@@ -19,6 +20,7 @@ main() {
     lint_native
     lint_wasm
     lint_esp32
+    check_docs
     run_unit_tests_with_coverage
     run_end_to_end_tests
     build_native
@@ -58,6 +60,15 @@ lint_esp32() {
     (cd "$ESP32_FIRMWARE" && cargo clippy --release -- -D warnings)
 }
 
+check_docs() {
+    step "Checking the docs and their links"
+    # The `runner` binary and the `runner` library share a doc folder, so document the binary
+    # first and let the library's docs win.
+    RUSTDOCFLAGS="-D warnings" cargo doc -p runner-linux --no-deps --document-private-items
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude runner-linux --no-deps --document-private-items
+    (cd "$ESP32_FIRMWARE" && RUSTDOCFLAGS="-D warnings" cargo doc --lib --no-deps --document-private-items --target "$(host_target)")
+}
+
 run_unit_tests_with_coverage() {
     step "Running the unit tests and checking coverage is at least $MIN_COVERAGE%"
     cargo llvm-cov --workspace --exclude e2e \
@@ -89,8 +100,21 @@ build_wasm() {
 }
 
 build_esp32() {
-    step "Building the ESP32 firmware"
+    step "Building the ESP32 firmware and checking it fits its partition"
     (cd "$ESP32_FIRMWARE" && cargo build --release)
+    (cd "$ESP32_FIRMWARE" && espflash save-image --chip esp32c3 \
+        "target/$ESP32_TARGET/release/runner-esp32" "target/$ESP32_TARGET/release/runner-esp32.bin")
+    check_esp32_image_fits "$ESP32_FIRMWARE/target/$ESP32_TARGET/release/runner-esp32.bin"
+}
+
+check_esp32_image_fits() {
+    local image_bytes partition_bytes
+    image_bytes=$(stat -c %s "$1")
+    partition_bytes=$(( $(awk -F, '$1 == "factory" { gsub(/ /, "", $5); print $5 }' "$ESP32_FIRMWARE/partitions.csv") ))
+    if (( image_bytes > partition_bytes )); then
+        echo "The firmware is $image_bytes bytes, more than its $partition_bytes byte partition: shrink it or resize the partitions in $ESP32_FIRMWARE/partitions.csv."
+        return 1
+    fi
 }
 
 build_pi_zero_2_w() {

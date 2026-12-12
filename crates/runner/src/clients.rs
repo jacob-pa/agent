@@ -52,8 +52,9 @@ mod tests {
     }
 
     #[test]
-    fn no_browser_is_admitted_by_default() {
-        assert!(!ClientsConfig::default().admits(Some(b"http://127.0.0.1:7800")));
+    fn no_browser_is_admitted_unless_configured() {
+        let clients: ClientsConfig = serde_json::from_str("{}").unwrap();
+        assert!(!clients.admits(Some(b"http://127.0.0.1:7800")));
     }
 
     #[test]

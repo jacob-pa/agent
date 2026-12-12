@@ -1,3 +1,11 @@
+//! What the clients and the runner say to each other: protobuf messages in binary WebSocket
+//! frames, `no_std`.
+//!
+//! The schema is `messages.proto`, and `buffa` generates its bindings at build time. Both ends
+//! are sans-io state machines: [`client`], which every client drives, and [`server`], which the
+//! runner's hub drives. `tests/client_and_server.rs` runs them against each other.
+//! [`page_config`] is the `config.json` that tells the web page which runner to connect to.
+
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
@@ -37,12 +45,12 @@ pub enum ServerMsg {
     History {
         entries: Vec<Entry>,
         busy: bool,
-        queued: Vec<Incoming>,
+        queued: Vec<Pending>,
     },
     TurnStarted {
         text: String,
     },
-    Queued(Incoming),
+    Queued(Pending),
     Inserted(Incoming),
     Refused {
         message: String,
@@ -82,6 +90,13 @@ pub struct Entry {
 pub struct Incoming {
     pub text: String,
     pub from: String,
+}
+
+// What waits in the queue: a message for the agent, or a reset that clears the conversation once the agent is idle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pending {
+    Message(Incoming),
+    Reset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +140,23 @@ impl Incoming {
 
     pub fn is_from_user(&self) -> bool {
         self.from.is_empty()
+    }
+}
+
+impl Pending {
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::Message(Incoming::user(text))
+    }
+
+    pub fn message(&self) -> Option<&Incoming> {
+        match self {
+            Self::Message(incoming) => Some(incoming),
+            Self::Reset => None,
+        }
+    }
+
+    pub fn is_from_user(&self) -> bool {
+        self.message().is_none_or(Incoming::is_from_user)
     }
 }
 
@@ -207,6 +239,19 @@ mod tests {
             entries,
             [entry(Role::User, "q"), entry(Role::Assistant, "a")]
         );
+    }
+
+    #[test]
+    fn a_pending_message_holds_what_was_sent() {
+        assert_eq!(Pending::user("q").message(), Some(&Incoming::user("q")));
+        assert_eq!(Pending::Reset.message(), None);
+    }
+
+    #[test]
+    fn a_reset_and_a_user_message_come_from_the_user_but_a_reply_does_not() {
+        assert!(Pending::Reset.is_from_user());
+        assert!(Pending::user("q").is_from_user());
+        assert!(!Pending::Message(Incoming::from_peer("helper", "a")).is_from_user());
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! Type a line and press Enter to send it. While the agent is working, lines
-//! are queued and read when it is ready. When stdin is piped, each line waits
-//! for the previous turn to finish, and the client exits once stdin ends and
-//! the last turn is done.
+//! In a terminal, the chat is the full-screen [`crate::tui`]. Otherwise lines are read from stdin:
+//! type a line and press Enter to send it, and while the agent is working, lines are queued and
+//! read when it is ready. When stdin is piped, each line waits for the previous turn to finish,
+//! and the client exits once stdin ends and the last turn is done.
 
 use std::io::{IsTerminal, Write};
 
@@ -14,6 +14,9 @@ use ui_protocol::client::{Client, Phase, Refusal};
 use ui_protocol::{ClientMsg, ServerMsg};
 
 pub async fn run(runner_url: &str) -> anyhow::Result<()> {
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        return crate::tui::run(runner_url).await;
+    }
     let mut client = crate::websocket::connect(runner_url).await?;
     let interactive = std::io::stdin().is_terminal();
     let mut chat = Chat {

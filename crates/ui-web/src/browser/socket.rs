@@ -11,4 +11,10 @@ impl Socket for WebSocket {
         self.send_with_u8_array(bytes)
             .map_err(|error| crate::describe(&error))
     }
+
+    fn close(&self) {
+        if let Err(error) = WebSocket::close(self) {
+            crate::report("closing the connection", &error);
+        }
+    }
 }

@@ -1,5 +1,8 @@
 # Coding Rules
 
+## Responses
+- Be very concise. Keep responses minimal and on point, but never omit important information.
+
 ## Layout
 - Keep the top level uncluttered as much as possible, only leave files there that have to be there, put other files in nice subfolders
 
@@ -27,11 +30,19 @@
 - Tests must assert real behaviour. A test that only runs code to raise the coverage number, without checking what it did, doesn't count.
 - Put dependencies behind traits so they can be mocked, and use the `autospy` crate for test doubles where it fits.
 
+## UI parity
+- Keep the terminal chat (`ui-linux`'s `tui/`) and the web page (`ui-web`) in feature parity as much as possible. Put behaviour they share in `ui_lib::chat`, so each UI only draws it. A feature, key or message added to one goes into the other in the same change, unless the medium makes it impossible; then say why in `docs/decisions.md`.
+
+## End-to-end demo
+- Whatever can easily be added to the e2e demo (`crates/e2e`, run by `script/demo.sh`) goes into it in the same change: a new tool gets a keyword rule in `keyword_model.rs`, the setting that turns it on goes into the demo's config, and `tests/demo.rs` exercises it. Leave something out only when the demo cannot reasonably run it, such as hardware the host lacks.
+
 ## Design decisions
 - When you make or change a major design decision, record it in `docs/decisions.md`: what was decided and why, in a few lines. Update or remove entries that no longer hold.
 
 ## Worktrees
 - Do every code change in your own git worktree on its own branch, never in the main checkout. Several Claude sessions often work on this repo at once, and edits to a shared working tree overwrite each other.
+- Create the worktree with `script/new-worktree.sh <branch>`. It gives the worktree its own build cache, a reflink copy of the main checkout's, so the first check is warm. Never symlink `target` folders between worktrees: cargo then makes the worktrees wait on each other's builds and rebuild each other's crates.
+- While working, build and test only the crates you change (`cargo test -p <crate>`); run the full `script/check.sh` before finishing.
 - When the user says they are happy that a feature is done: merge its branch into `master`, push `master` to `origin`, then delete the feature's worktree.
 
 ## Before finishing any code change

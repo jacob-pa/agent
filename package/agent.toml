@@ -1,12 +1,16 @@
-# Shared by every binary: the runner reads [agent] and [runner], the UIs read [ui], the ESP32 firmware reads [agent] and [esp32].
+# Shared by the Linux binaries: the runner reads [agent], [runner] and [tools], the UIs read [ui].
+# The ESP32 firmware has a file of its own, package/esp32.toml. Where the runner listens, where it
+# keeps the conversation and which folders its tools use must be set. A setting shown commented
+# out is its default; under [tools] they are examples.
 
 [agent]
+model = "claude-opus-5-5"
 # anthropic | openai | gemini. openai speaks Chat Completions, so it also fits compatible
 # servers (vLLM, Ollama, OpenRouter, LiteLLM): point api_base at one, e.g. "http://localhost:11434/v1".
 # Credentials: ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY, GEMINI_API_KEY.
-provider = "anthropic"
-model = "claude-opus-5-5"
+# provider = "anthropic"
 # api_base defaults to the provider's own API.
+# Defaults to 32000; lower it for servers that refuse large values.
 max_tokens = 64000
 # Passed to the provider as is, so use a value the model accepts. Leave it out to use the model's default.
 # anthropic: low | medium | high | xhigh | max  (Opus 5.5's own default is medium)
@@ -14,50 +18,79 @@ max_tokens = 64000
 # gemini: thinkingLevel, e.g. low | high
 effort = "medium"
 # summarized: stream a readable summary of the model's thinking; omitted: hide it. Ignored by openai.
-thinking_display = "summarized"
+# thinking_display = "summarized"
 # Anthropic only: server-side fallback to another model if a request is declined by safety classifiers.
-fallbacks = true
+# fallbacks = true
 # Model calls allowed in one turn (each tool round or paused turn is one) before the agent stops.
-max_steps_per_turn = 100
-# Both runners: gives the agent a shutdown tool. The runner stops as soon as the tool returns,
-# dropping any messages still waiting. On Linux the process exits; on the ESP32 the agent may
-# instead restart the chip, optionally after a deep sleep, and without a restart the chip sleeps
-# until it is power-cycled or reset. Off unless set.
-# shutdown_tool = true
-system_prompt = """
-You are a helpful assistant running as an agent. \
-Answer the user's messages directly and concisely."""
+# max_steps_per_turn = 100
+# system_prompt = "You are a helpful assistant running as an agent. Answer the user's messages directly and concisely."
 
 [runner]
-# Browsers connect to the runner directly, so to reach it from another device listen on a
-# network address, such as "0.0.0.0:7801".
+# Required. Anyone who can reach this address can drive the agent, so keep it on 127.0.0.1 unless
+# other devices must connect; then listen on a network address, such as "0.0.0.0:7801", and the
+# runner warns at startup.
 listen = "127.0.0.1:7801"
+# Required. The whole conversation, including whatever the agent read, is kept in this file.
 session_file = "session.jsonl"
-# Linux only: lets the agent read files and list folders inside this folder, and nowhere else.
-# The agent is not told where the folder is. Leave it out to give the agent no read tool.
-# read_folder = "workspace"
-# Linux only: lets the agent read the journal of any systemd service it names, as far as the
-# runner's user may read it. Off unless set.
-# service_logs = true
-# Linux only: lets the agent read the state of any systemd unit it names through systemctl
-# show: running or failed, how its main process last ended, restarts, memory and CPU. Off unless set.
-# service_status = true
+# A browser names the page that opened a connection (its origin: scheme,
+# host and port), and the runner refuses any page not listed here, so other websites open in the
+# same browser cannot drive the agent. Clients that are not browsers send no origin and are let in.
+# No browser is let in unless listed; this is the page `ui-linux web` serves below.
+allowed_origins = ["http://127.0.0.1:7800"]
 
-# Linux only: other runners this agent may ask for help with an ask_agent tool. It does not wait
-# for them; each reply arrives later as a message from that agent. Each request resets the other
-# agent's conversation first, so give it a runner of its own that no one else is using. One block
-# per agent; deadline_seconds (default 600) is how long a reply may take before it counts as failed.
-# [[peers]]
-# name = "researcher"
+# Each [tools.<name>] section present gives the agent that kit of tools; leave a section out and
+# the agent does not get them.
+
+# files: lets the agent list, read, write, edit and delete text files inside folder (required),
+# and nowhere else; links leading out are refused. The agent is not told where the folder is.
+# read_only = true leaves it file_list and file_read, and the folder must exist; otherwise it is
+# made if missing. serve_on gives the agent serve and unserve, to serve a folder of its files as a
+# static website on one of these addresses, each with a port of its own. An address is listened on
+# only while a folder is served there, and nothing is served after a restart until the agent
+# serves it again. Anyone who reaches the address can
+# read that folder: visitors can only GET files, and pages run sandboxed, unable to open
+# connections or send forms.
+# [tools.files]
+# folder = "workspace"
+# read_only = false
+# serve_on = ["127.0.0.1:7810"]
+
+# memory: named text notes that survive restarts, kept in folder (required) as one file per note
+# (a / in a note's key is a subfolder). Created if missing.
+# [tools.memory]
+# folder = "memory"
+
+# services: service_logs reads the journal of any systemd service the agent names, as far as the
+# runner's user may read it; service_status reads its state through systemctl show: running or
+# failed, how its main process last ended, restarts, memory and CPU. services is required:
+# "all", or a list of the units the agent may look at, where a bare name means name.service.
+# Logs often hold secrets, so list only the services the agent needs.
+# [tools.services]
+# services = ["nginx", "myapp"]
+
+# network: dns_lookup resolves host names through the system resolver; ping sends ICMP echo
+# requests to any host the agent names, which needs the runner's group in
+# net.ipv4.ping_group_range (most distributions allow every group).
+# [tools.network]
+
+# time: get_time tells the date and time from the system clock. It takes no settings. wake_at,
+# which sets a wake-up for a time of day, is always on, like wake_after.
+# [tools.time]
+
+# shutdown: lets the agent stop the runner. It stops as soon as the tool returns, dropping any
+# messages still waiting, and the process exits; restarting it is left to whatever started it.
+# It takes no settings.
+# [tools.shutdown]
+
+# agents: other runners this agent may ask for help with an ask_agent tool, each under the name
+# the agent knows it by. It does not wait for them; each reply arrives later as a message from
+# that agent, and wait_for_agents waits for those replies. Each request resets the other agent's
+# conversation first, so give it a runner of its own that no one else is using. deadline_seconds
+# is how long a reply may take before it counts as failed.
+# [tools.agents.researcher]
 # url = "ws://127.0.0.1:7811/ws"
 # description = "Reads the logs and status of this machine's services."
 # deadline_seconds = 600
-
-# Both runners read this. A browser names the page that opened a connection (its origin: scheme,
-# host and port), and the runner refuses any page not listed here, so other websites open in the
-# same browser cannot drive the agent. Clients that are not browsers send no origin and are let in.
-[clients]
-allowed_origins = ["http://127.0.0.1:7800"]
 
 # Read by ui-linux. `web` serves the page and tells it runner_url; the page then talks to
 # the runner itself, so runner_url must be reachable from the browser's machine.
@@ -65,8 +98,3 @@ allowed_origins = ["http://127.0.0.1:7800"]
 listen = "127.0.0.1:7800"
 runner_url = "ws://127.0.0.1:7801/ws"
 static_dir = "crates/ui-web/dist"
-
-# Only the ESP32 firmware reads this; it replaces [agent].max_tokens to fit the chip's RAM.
-[esp32]
-max_tokens = 4096
-listen_port = 7801

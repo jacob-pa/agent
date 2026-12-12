@@ -5,7 +5,7 @@ use buffa::{EnumValue, Message, MessageView};
 
 use crate::wire::client_msg::KindView as ClientKindView;
 use crate::wire::server_msg::Kind as ServerKind;
-use crate::{Block, BlockKind, ClientMsgRef, Entry, Incoming, Role, ServerMsg};
+use crate::{Block, BlockKind, ClientMsgRef, Entry, Incoming, Pending, Role, ServerMsg};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodeError {
@@ -101,12 +101,15 @@ impl TryFrom<crate::wire::Entry> for Entry {
     }
 }
 
-impl From<crate::wire::Queued> for Incoming {
+impl From<crate::wire::Queued> for Pending {
     fn from(queued: crate::wire::Queued) -> Self {
-        Self {
+        if queued.reset {
+            return Self::Reset;
+        }
+        Self::Message(Incoming {
             text: queued.text,
             from: queued.from,
-        }
+        })
     }
 }
 
@@ -235,7 +238,11 @@ mod tests {
                 },
             ],
             busy: true,
-            queued: vec![Incoming::user("next"), Incoming::user("after")],
+            queued: vec![
+                Pending::user("next"),
+                Pending::Reset,
+                Pending::user("after"),
+            ],
         });
     }
 
@@ -250,9 +257,12 @@ mod tests {
 
     #[test]
     fn queue_messages_round_trip() {
-        assert_round_trips(ServerMsg::Queued(Incoming::user("q")));
+        assert_round_trips(ServerMsg::Queued(Pending::user("q")));
         assert_round_trips(ServerMsg::Inserted(Incoming::user("q")));
-        assert_round_trips(ServerMsg::Queued(Incoming::from_peer("p", "q")));
+        assert_round_trips(ServerMsg::Queued(Pending::Message(Incoming::from_peer(
+            "p", "q",
+        ))));
+        assert_round_trips(ServerMsg::Queued(Pending::Reset));
         assert_round_trips(ServerMsg::Inserted(Incoming::from_peer("p", "q")));
         assert_round_trips(ServerMsg::Refused {
             message: "r".into(),

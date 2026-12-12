@@ -68,9 +68,11 @@ message Error {
 message Replaced {}
 
 // `from` names the agent a reply came from, and is empty for a message from the user.
+// A queued reset sets `reset` and leaves the other fields empty.
 message Queued {
   string text = 1;
   string from = 2;
+  bool reset = 3;
 }
 
 message Inserted {
