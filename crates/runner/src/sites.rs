@@ -260,7 +260,7 @@ fn percent_decode(text: &str) -> Option<String> {
 
 const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
 
-pub fn content_type(path: &FilePath) -> &'static str {
+fn content_type(path: &FilePath) -> &'static str {
     let extension = path.extension().map(str::to_ascii_lowercase);
     match extension.as_deref() {
         Some("html" | "htm") => "text/html; charset=utf-8",

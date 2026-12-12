@@ -2,8 +2,8 @@ use crate::tools::mac::{Mac, is_group};
 
 use super::frame::{Role, Sighting, sighting};
 
-pub const MAX_RADIOS: usize = 64;
-pub const MAX_NETWORKS: usize = 16;
+const MAX_RADIOS: usize = 64;
+const MAX_NETWORKS: usize = 16;
 const MAX_SSID_BYTES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

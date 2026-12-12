@@ -20,12 +20,12 @@ use crate::platform::files::{FileLimits, Files};
 use crate::sites::Sites;
 use crate::tools::{AnyTool, bytes};
 
-pub use delete::DeleteTool;
-pub use edit::EditTool;
-pub use list::ListTool;
-pub use read::ReadTool;
-pub use serve::{ServeTool, UnserveTool};
-pub use write::WriteTool;
+use delete::DeleteTool;
+use edit::EditTool;
+use list::ListTool;
+use read::ReadTool;
+use serve::{ServeTool, UnserveTool};
+use write::WriteTool;
 
 const YOUR_FILES: &str = "Your files are text files in a folder of their own that survives \
     restarts. Paths are relative to its top folder, with / between folders, as in site/index.html.";
@@ -81,13 +81,13 @@ fn size_text(limits: FileLimits) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use alloc::string::ToString;
 
     use super::*;
     use crate::platform::files::{FilePath, FilesSpy};
 
-    pub const LIMITS: FileLimits = FileLimits {
+    const LIMITS: FileLimits = FileLimits {
         max_file_bytes: 16,
         max_read_bytes: 64,
     };

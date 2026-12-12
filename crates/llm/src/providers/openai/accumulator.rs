@@ -6,8 +6,8 @@ use serde_json::Value;
 use ui_protocol::BlockKind;
 
 use crate::conversation::{Content, ToolCall, parse_tool_input};
+use crate::decoding::{OpenBlock, calls_tools, parse_chunk};
 use crate::model::{Response, StopReason, StreamEvent};
-use crate::providers::decoding::{OpenBlock, calls_tools, parse_chunk};
 use crate::transport::StreamDecoder;
 
 // Tool calls are numbered from zero. A far larger index means a corrupt stream, and growing the

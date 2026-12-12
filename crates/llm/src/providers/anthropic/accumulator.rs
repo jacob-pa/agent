@@ -8,8 +8,8 @@ use serde_json::{Map, Value, json};
 use ui_protocol::BlockKind;
 
 use crate::conversation::parse_tool_input;
+use crate::decoding::parse_chunk;
 use crate::model::{Response, StreamEvent};
-use crate::providers::decoding::parse_chunk;
 use crate::transport::StreamDecoder;
 
 // The API numbers content blocks from zero. A far larger index means a corrupt stream, and

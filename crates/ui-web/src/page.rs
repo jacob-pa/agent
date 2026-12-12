@@ -15,13 +15,11 @@ pub trait View {
     fn scroll_to_bottom(&mut self);
 }
 
-pub const WORKING: &str = "Working…";
-pub const WORKING_WITH_QUEUE: &str =
-    "Working… Queued messages will be read when the agent is ready.";
-pub const RECONNECTING: &str = "Disconnected, reconnecting…";
-pub const REPLACED: &str = "This session was opened in another window. Reload to continue here.";
-pub const ENDED: &str =
-    "Session ended. The runner stops once it has finished; you can close this tab.";
+const WORKING: &str = "Working…";
+const WORKING_WITH_QUEUE: &str = "Working… Queued messages will be read when the agent is ready.";
+const RECONNECTING: &str = "Disconnected, reconnecting…";
+const REPLACED: &str = "This session was opened in another window. Reload to continue here.";
+const ENDED: &str = "Session ended. The runner stops once it has finished; you can close this tab.";
 pub const CONFIRM_END: &str =
     "End this session? The runner finishes what it is doing and then stops.";
 pub const CONFIRM_RESET: &str = "Start a new session? The conversation so far will be cleared.";

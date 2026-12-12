@@ -6,7 +6,7 @@ use embassy_net::dns::DnsQueryType;
 use embassy_net::tcp::TcpSocket;
 use embassy_net::{IpAddress, IpEndpoint, Stack};
 use embassy_time::Duration;
-use runner::hub::Hub;
+use runner::Hub;
 use runner::tools::ask_agent::Peer;
 use runner_esp32::agents::{PeerUrl, Ports, Requests, talk};
 use runner_esp32::config::MAX_AGENTS;

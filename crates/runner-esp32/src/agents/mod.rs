@@ -15,7 +15,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embedded_io_async::{Read, Write};
 use llm::platform::timer::Timer;
-use runner::hub::Hub;
+use runner::Hub;
 use runner::peer::Deadline;
 use runner::platform::link::Link;
 use runner::tools::ask_agent::Peer;
@@ -111,8 +111,8 @@ mod tests {
     use alloc::vec::Vec;
     use core::cell::Cell;
 
-    use runner::broadcast::Receiver;
-    use runner::hub::EVENT_BACKLOG;
+    use runner::EVENT_BACKLOG;
+    use runner::Receiver;
     use runner::platform::store::MemoryStore;
     use runner::session::Session;
     use ui_protocol::{Incoming, Pending, ServerMsg};

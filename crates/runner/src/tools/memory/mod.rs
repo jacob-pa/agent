@@ -13,10 +13,10 @@ use core::fmt;
 use crate::platform::memory::{Key, Memory};
 use crate::tools::AnyTool;
 
-pub use delete::DeleteTool;
-pub use get::GetTool;
-pub use list::ListTool;
-pub use set::SetTool;
+use delete::DeleteTool;
+use get::GetTool;
+use list::ListTool;
+use set::SetTool;
 
 use super::bytes;
 

@@ -116,7 +116,7 @@ impl System {
     }
 }
 
-pub(crate) async fn ask(
+pub async fn ask(
     ui_linux: &Path,
     config: &Path,
     message: &str,
@@ -128,7 +128,7 @@ pub(crate) async fn ask(
     Ok((output.status, String::from_utf8(output.stdout)?))
 }
 
-pub(crate) fn recorded_stub_calls(dir: &Path) -> anyhow::Result<Vec<Call>> {
+pub fn recorded_stub_calls(dir: &Path) -> anyhow::Result<Vec<Call>> {
     let record = std::fs::read_to_string(stub_files(dir).record)?;
     record
         .lines()
@@ -140,13 +140,13 @@ fn typed_input(lines: &[&str]) -> String {
     lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
-pub(crate) struct Binaries {
-    pub(crate) runner: PathBuf,
-    pub(crate) ui_linux: PathBuf,
+pub struct Binaries {
+    pub runner: PathBuf,
+    pub ui_linux: PathBuf,
 }
 
 impl Binaries {
-    pub(crate) async fn build() -> anyhow::Result<Self> {
+    pub async fn build() -> anyhow::Result<Self> {
         let mut cargo = Command::new(env!("CARGO"));
         cargo.args([
             "build",
@@ -179,11 +179,11 @@ fn built_executable(cargo_messages: &str, name: &str) -> anyhow::Result<PathBuf>
         .with_context(|| format!("cargo built no `{name}` executable"))
 }
 
-pub(crate) fn workspace_root() -> PathBuf {
+pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-pub(crate) async fn build_web_page(dist: &Path) -> anyhow::Result<()> {
+pub async fn build_web_page(dist: &Path) -> anyhow::Result<()> {
     let mut trunk = Command::new("trunk");
     trunk
         .arg("build")
@@ -208,14 +208,14 @@ async fn run_quietly(command: &mut Command, name: &str) -> anyhow::Result<String
     Ok(String::from_utf8(output.stdout)?)
 }
 
-pub(crate) struct Ports {
-    pub(crate) runner: u16,
-    pub(crate) web: u16,
-    pub(crate) site: u16,
+pub struct Ports {
+    pub runner: u16,
+    pub web: u16,
+    pub site: u16,
 }
 
 impl Ports {
-    pub(crate) fn pick() -> anyhow::Result<Self> {
+    pub fn pick() -> anyhow::Result<Self> {
         Ok(Self {
             runner: free_port()?,
             web: free_port()?,
@@ -223,11 +223,11 @@ impl Ports {
         })
     }
 
-    pub(crate) fn runner_url(&self) -> String {
+    pub fn runner_url(&self) -> String {
         format!("ws://127.0.0.1:{}/ws", self.runner)
     }
 
-    pub(crate) fn web_origin(&self) -> String {
+    pub fn web_origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.web)
     }
 }
@@ -244,7 +244,7 @@ fn stub_files(dir: &Path) -> StubFiles {
     }
 }
 
-pub(crate) fn write_model_config(dir: &Path, model: &Model) -> anyhow::Result<String> {
+pub fn write_model_config(dir: &Path, model: &Model) -> anyhow::Result<String> {
     match model {
         Model::Stub(replies) => {
             let files = stub_files(dir);
@@ -273,7 +273,7 @@ fn write_config(dir: &Path, model_config: &str, ports: &Ports) -> anyhow::Result
     Ok(path)
 }
 
-pub(crate) fn config_text(dir: &Path, model_config: &str, ports: &Ports) -> String {
+pub fn config_text(dir: &Path, model_config: &str, ports: &Ports) -> String {
     format!(
         r#"
 [agent]
@@ -303,11 +303,11 @@ static_dir = "{dist}"
     )
 }
 
-pub(crate) fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
+pub fn spawn_runner(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     spawn_service(runner_command(binary, config), "runner")
 }
 
-pub(crate) fn runner_command(binary: &Path, config: &Path) -> Command {
+pub fn runner_command(binary: &Path, config: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .arg(config)
@@ -321,13 +321,13 @@ fn spawn_web(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     spawn_service(web_command(binary, config), "ui-linux web")
 }
 
-pub(crate) fn web_command(binary: &Path, config: &Path) -> Command {
+pub fn web_command(binary: &Path, config: &Path) -> Command {
     let mut command = Command::new(binary);
     command.arg("--config").arg(config).arg("web");
     command
 }
 
-pub(crate) fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
+pub fn spawn_service(mut command: Command, name: &str) -> anyhow::Result<Child> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

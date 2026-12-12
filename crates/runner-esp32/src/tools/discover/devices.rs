@@ -7,8 +7,8 @@ use super::dns::{Data, Name, Record};
 use super::mdns::is_service_type_listing;
 use super::ssdp::Reply;
 
-pub const MAX_DEVICES: usize = 32;
-pub const MAX_ENTRIES: usize = 8;
+const MAX_DEVICES: usize = 32;
+const MAX_ENTRIES: usize = 8;
 const MAX_ENTRY_CHARS: usize = 96;
 const DESCRIPTIVE_TXT_KEYS: [&str; 12] = [
     "md",

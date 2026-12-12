@@ -11,7 +11,7 @@ use anyhow::anyhow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
-pub const MAX_HOST_BYTES: usize = 253;
+const MAX_HOST_BYTES: usize = 253;
 const MAX_LABEL_BYTES: usize = 63;
 
 // Name resolution and ICMP echo, for the network tools. `lookup` returns an IP literal as itself.

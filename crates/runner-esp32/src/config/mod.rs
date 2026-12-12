@@ -20,7 +20,7 @@ use crate::agents::PeerUrl;
 pub use rust::ToRust;
 
 /// A whole reply is held in RAM, and the C3 has about 300 KiB in total.
-pub const MAX_REPLY_TOKENS: u32 = 4096;
+const MAX_REPLY_TOKENS: u32 = 4096;
 /// Each website port has a server task and a socket of its own, set aside when the firmware is
 /// built.
 pub const MAX_SITE_PORTS: usize = 2;

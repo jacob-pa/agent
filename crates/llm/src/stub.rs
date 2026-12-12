@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use ui_protocol::BlockKind;
 
 use crate::conversation::{Content, Message, ToolSpec};
+use crate::decoding::calls_tools;
 use crate::model::{EventSink, Model, Response, StopReason, StreamEvent};
-use crate::providers::decoding::calls_tools;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reply {

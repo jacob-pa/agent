@@ -10,13 +10,12 @@ use ui_protocol::client::{Client, Phase, Refusal};
 use ui_lib::chat::editor::Editor;
 use ui_lib::chat::transcript::{NoteKind, REPLACED, Transcript};
 
-pub const HINTS: &str =
+const HINTS: &str =
     " Enter send · Shift+Enter new line · Ctrl+R new session · Ctrl+D end session · Ctrl+C quit ";
 pub const ENDED: &str = "Session ended. The runner stops once it has finished.";
-pub const CONNECTING: &str = "Connecting…";
-pub const WORKING: &str = "Working…";
-pub const WORKING_WITH_QUEUE: &str =
-    "Working… Queued messages will be read when the agent is ready.";
+const CONNECTING: &str = "Connecting…";
+const WORKING: &str = "Working…";
+const WORKING_WITH_QUEUE: &str = "Working… Queued messages will be read when the agent is ready.";
 pub const QUIT: &str = "Disconnected. The runner keeps the session.";
 pub const HUNG_UP: &str = "Disconnected from the runner.";
 const MAX_QUEUED_SHOWN: usize = 5;

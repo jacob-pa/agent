@@ -12,7 +12,7 @@ mod services;
 mod time;
 
 use anyhow::{Context, anyhow};
-use runner::hub::Hub;
+use runner::Hub;
 use runner::tools::AnyTool;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -95,25 +95,25 @@ fn kit_names() -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use runner::hub::EVENT_BACKLOG;
+pub mod tests {
+    use runner::EVENT_BACKLOG;
     use runner::platform::store::MemoryStore;
     use runner::session::Session;
 
     use super::*;
 
-    pub(crate) async fn deps() -> Deps {
+    pub async fn deps() -> Deps {
         let store = Box::new(MemoryStore::default());
         Deps {
             hub: Hub::start(Session::load(store).await.unwrap(), EVENT_BACKLOG),
         }
     }
 
-    pub(crate) fn names(tools: &Tools) -> Vec<String> {
+    pub fn names(tools: &Tools) -> Vec<String> {
         tools.iter().map(|tool| tool.spec().name).collect()
     }
 
-    pub(crate) fn section(text: &str) -> toml::Value {
+    pub fn section(text: &str) -> toml::Value {
         toml::Value::Table(toml::from_str(text).unwrap())
     }
 

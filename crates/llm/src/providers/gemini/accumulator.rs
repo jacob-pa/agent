@@ -8,9 +8,9 @@ use ui_protocol::BlockKind;
 
 use crate::conversation::{Content, ProviderFields, ToolCall};
 
+use crate::decoding::{OpenBlock, calls_tools, parse_chunk};
 use crate::model::{Response, StopReason, StreamEvent};
 use crate::providers::Provider;
-use crate::providers::decoding::{OpenBlock, calls_tools, parse_chunk};
 use crate::transport::StreamDecoder;
 
 // Older models name no function calls, so calls get an id of our own that is never sent back.

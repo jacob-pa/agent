@@ -3,9 +3,9 @@
 
 mod allowed;
 mod logs;
-pub(crate) mod program;
+pub mod program;
 mod status;
-pub(crate) mod unit_name;
+pub mod unit_name;
 
 use serde::Deserialize;
 

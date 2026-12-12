@@ -14,7 +14,7 @@ use crate::platform::network::{Host, Network};
 use crate::tools::Tool;
 use crate::tools::input::WholeNumber;
 
-pub const TIMEOUT: Duration = Duration::from_secs(2);
+const TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_COUNT: u64 = 4;
 const MAX_COUNT: u64 = 10;
 

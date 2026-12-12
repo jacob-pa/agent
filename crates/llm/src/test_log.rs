@@ -32,7 +32,7 @@ pub fn capture() {
     RECORDS.with(|records| records.borrow_mut().clear());
 }
 
-pub fn records() -> Vec<String> {
+fn records() -> Vec<String> {
     RECORDS.with(|records| records.borrow().clone())
 }
 

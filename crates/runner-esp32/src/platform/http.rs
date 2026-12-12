@@ -19,7 +19,7 @@ use reqwless::headers::ContentType;
 use reqwless::request::{Method, RequestBuilder};
 use reqwless::response::Response;
 
-pub const TCP_BUFFER: usize = 4096;
+const TCP_BUFFER: usize = 4096;
 pub const SOCKETS: usize = 1;
 pub type TcpState = TcpClientState<SOCKETS, TCP_BUFFER, TCP_BUFFER>;
 

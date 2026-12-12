@@ -64,7 +64,7 @@ impl FilePath {
         self.0.split('/')
     }
 
-    pub fn file_name(&self) -> &str {
+    fn file_name(&self) -> &str {
         self.0.rsplit('/').next().unwrap_or_default()
     }
 

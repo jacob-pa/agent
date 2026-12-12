@@ -210,7 +210,7 @@ impl HubState {
         })
     }
 
-    pub async fn admit(&mut self, text: &str) -> anyhow::Result<()> {
+    async fn admit(&mut self, text: &str) -> anyhow::Result<()> {
         match self.server.check_submit(text)? {
             Admission::Start(text) => self.begin_turn(text).await,
             Admission::Queue(text) => {
@@ -310,7 +310,7 @@ impl HubState {
         Ok(())
     }
 
-    pub fn apply_stream_event(&mut self, event: StreamEvent) {
+    fn apply_stream_event(&mut self, event: StreamEvent) {
         let message = match event {
             StreamEvent::BlockStart(kind) => self.server.block_started(kind),
             StreamEvent::Delta(text) => self.server.delta(text),

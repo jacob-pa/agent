@@ -25,7 +25,7 @@ pub const PROFILE: Profile = Profile {
     build_model: ApiModel::<Gemini>::boxed,
 };
 
-pub struct Gemini;
+struct Gemini;
 
 impl Api for Gemini {
     type Decoder = Accumulator;

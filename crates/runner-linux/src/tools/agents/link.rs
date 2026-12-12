@@ -2,7 +2,7 @@ use std::future::ready;
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use runner::hub::Hub;
+use runner::Hub;
 use runner::peer::Deadline;
 use runner::platform::link::Link;
 use runner::tools::ask_agent::Peer;
@@ -58,8 +58,8 @@ fn binary(message: Option<Message>) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use runner::broadcast::Receiver;
-    use runner::hub::EVENT_BACKLOG;
+    use runner::EVENT_BACKLOG;
+    use runner::Receiver;
     use runner::platform::store::MemoryStore;
     use runner::session::Session;
     use tokio::net::TcpListener;
