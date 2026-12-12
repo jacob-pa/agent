@@ -36,7 +36,7 @@ impl Server {
         self.streaming.is_some()
     }
 
-    pub fn has_queued(&self) -> bool {
+    fn has_queued(&self) -> bool {
         !self.queue.is_empty()
     }
 

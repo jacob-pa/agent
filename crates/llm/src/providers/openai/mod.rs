@@ -27,7 +27,7 @@ pub const PROFILE: Profile = Profile {
 
 // Speaks the Chat Completions API, which OpenAI and most compatible servers (vLLM, Ollama,
 // OpenRouter, LiteLLM) all offer.
-pub struct OpenAi;
+struct OpenAi;
 
 impl Api for OpenAi {
     type Decoder = Accumulator;

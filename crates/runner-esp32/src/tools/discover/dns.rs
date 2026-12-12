@@ -147,13 +147,13 @@ pub mod tests {
             self.record(owner, TYPE_PTR, &encoded(target))
         }
 
-        pub fn srv(self, owner: &[&str], target: &[&str]) -> Self {
+        fn srv(self, owner: &[&str], target: &[&str]) -> Self {
             let mut rdata = vec![0, 0, 0, 0, 0x1f, 0x49];
             rdata.extend(encoded(target));
             self.record(owner, TYPE_SRV, &rdata)
         }
 
-        pub fn txt(self, owner: &[&str], strings: &[&str]) -> Self {
+        fn txt(self, owner: &[&str], strings: &[&str]) -> Self {
             let mut rdata = Vec::new();
             for string in strings {
                 rdata.push(string.len() as u8);
@@ -162,7 +162,7 @@ pub mod tests {
             self.record(owner, TYPE_TXT, &rdata)
         }
 
-        pub fn record(mut self, owner: &[&str], record_type: u16, rdata: &[u8]) -> Self {
+        fn record(mut self, owner: &[&str], record_type: u16, rdata: &[u8]) -> Self {
             self.packet.extend(encoded(owner));
             self.packet.extend_from_slice(&record_type.to_be_bytes());
             self.packet

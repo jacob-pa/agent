@@ -14,7 +14,7 @@ const NTP_SECONDS_AT_UNIX_EPOCH: u64 = 2_208_988_800;
 const ERA_SECONDS: u64 = 1 << 32;
 const MICROS: u64 = 1_000_000;
 
-pub type Origin = [u8; 8];
+type Origin = [u8; 8];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ServerTimes {
@@ -100,7 +100,7 @@ pub mod tests {
 
     use super::*;
 
-    pub const ORIGIN: Origin = [1, 2, 3, 4, 5, 6, 7, 8];
+    const ORIGIN: Origin = [1, 2, 3, 4, 5, 6, 7, 8];
     pub const UNIX_SECONDS: u64 = 1_796_972_400;
 
     pub fn ntp(unix_seconds: u64, half_second: bool) -> [u8; 8] {

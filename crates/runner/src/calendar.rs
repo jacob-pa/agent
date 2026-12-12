@@ -4,7 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 
-pub const EXAMPLE: &str = "2026-12-11T07:00:00Z";
+const EXAMPLE: &str = "2026-12-11T07:00:00Z";
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;

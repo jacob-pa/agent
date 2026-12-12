@@ -5,7 +5,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use ui_protocol::{ClientMsg, ClientMsgRef, ServerMsg};
 
-pub type Answer = fn(&ClientMsg) -> Vec<ServerMsg>;
+type Answer = fn(&ClientMsg) -> Vec<ServerMsg>;
 
 pub enum Script {
     Answer(Answer),

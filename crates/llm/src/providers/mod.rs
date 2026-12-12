@@ -1,8 +1,7 @@
-pub mod anthropic;
+mod anthropic;
 mod api_model;
-pub(crate) mod decoding;
-pub mod gemini;
-pub mod openai;
+mod gemini;
+mod openai;
 mod profile;
 
 use alloc::boxed::Box;

@@ -11,8 +11,8 @@ use core::net::IpAddr;
 use crate::platform::network::{Host, Network};
 use crate::tools::AnyTool;
 
-pub use dns_lookup::DnsLookupTool;
-pub use ping::{PingTool, TIMEOUT};
+use dns_lookup::DnsLookupTool;
+use ping::PingTool;
 
 const HOST_RULES: &str = "A host name, such as example.com, or an IP address.";
 

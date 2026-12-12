@@ -4,8 +4,8 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::http::header::ORIGIN;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use runner::Hub;
 use runner::clients::ClientsConfig;
-use runner::hub::Hub;
 
 pub fn admit(clients: &ClientsConfig, headers: &HeaderMap) -> Result<(), StatusCode> {
     let origin = headers.get(ORIGIN).map(HeaderValue::as_bytes);

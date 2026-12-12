@@ -1,8 +1,5 @@
 //! The agent's memory in a flash partition, as a wear-levelled map from `sequential-storage`.
 
-#[cfg(test)]
-pub(crate) mod ram_flash;
-
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -19,8 +16,8 @@ use sequential_storage::Error;
 use sequential_storage::cache::{Cache, Uncached};
 use sequential_storage::map::{MapConfig, MapStorage};
 
-pub const MAX_KEYS: usize = 64;
-pub const MAX_VALUE_BYTES: usize = 1024;
+const MAX_KEYS: usize = 64;
+const MAX_VALUE_BYTES: usize = 1024;
 // A stored key carries a two-byte length, and the map reads whole four-byte words.
 const BUFFER_BYTES: usize = (2 + MAX_KEY_BYTES + MAX_VALUE_BYTES).next_multiple_of(4);
 
@@ -127,8 +124,8 @@ mod tests {
     use alloc::format;
     use alloc::string::ToString;
 
-    use super::ram_flash::RamFlash;
     use super::*;
+    use crate::ram_flash::RamFlash;
 
     const PAGES: usize = 48;
 

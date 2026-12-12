@@ -16,8 +16,8 @@ use runner::platform::wall_clock::{TimeReading, WallClock};
 
 use crate::elapsed::elapsed;
 
-pub const SYNC_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
-pub const RETRY_INTERVAL: Duration = Duration::from_secs(60);
+const SYNC_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+const RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 #[cfg_attr(test, autospy::autospy)]
 #[async_trait::async_trait(?Send)]
@@ -75,7 +75,7 @@ impl SntpClock {
         }
     }
 
-    pub async fn sync(&self, server: &dyn TimeServer) -> Duration {
+    async fn sync(&self, server: &dyn TimeServer) -> Duration {
         match self.ask(server).await {
             Ok(unix_micros_at_start) => {
                 self.synced(unix_micros_at_start);

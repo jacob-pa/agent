@@ -88,7 +88,7 @@ impl<T: MultiwriteNorFlash> MultiwriteNorFlash for FlashWindow<T> {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::ram_flash::{PAGE_BYTES, RamFlash};
+    use crate::ram_flash::{PAGE_BYTES, RamFlash};
 
     const PAGE: u32 = PAGE_BYTES as u32;
 
@@ -140,7 +140,7 @@ mod tests {
             Err(WindowError::OutOfBounds)
         );
         assert_eq!(
-            WindowError::<crate::memory::ram_flash::Failed>::OutOfBounds.kind(),
+            WindowError::<crate::ram_flash::Failed>::OutOfBounds.kind(),
             NorFlashErrorKind::OutOfBounds
         );
     }

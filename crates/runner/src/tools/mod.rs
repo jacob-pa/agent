@@ -2,7 +2,7 @@ pub mod ask_agent;
 pub mod files;
 pub mod get_time;
 pub mod input;
-pub mod wait_for_agents;
+mod wait_for_agents;
 pub mod wake_after;
 pub mod wake_at;
 

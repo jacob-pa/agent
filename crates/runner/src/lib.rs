@@ -2,7 +2,7 @@
 //!
 //! [`agent::Agent`] owns the session and runs the loop: it calls the model, runs every tool call
 //! the reply asks for, sends all the results back in one message, and repeats until the model
-//! stops. [`hub::Hub`] is what clients, other agents and wake-ups talk to. It serves one client at
+//! stops. [`Hub`] is what clients, other agents and wake-ups talk to. It serves one client at
 //! a time: a new one takes over and is sent the history, including a reply still streaming.
 //! Messages that arrive mid-turn are queued and read before the next model call. Storage, the
 //! clock and power saving are traits in [`platform`] that each binary implements.
@@ -23,12 +23,12 @@
 extern crate alloc;
 
 pub mod agent;
-pub mod broadcast;
+mod broadcast;
 pub mod calendar;
 pub mod clients;
 pub mod config;
 pub mod connection;
-pub mod hub;
+mod hub;
 pub mod peer;
 pub mod platform;
 pub mod session;
@@ -40,8 +40,10 @@ mod test_clock;
 mod test_log;
 pub mod tools;
 mod transcript;
-pub mod wake_ups;
+mod wake_ups;
 
+pub use broadcast::Receiver;
+pub use hub::{EVENT_BACKLOG, Hub};
 pub use llm::{MaybeSend, MaybeSync};
 
 // Shared state lives as long as the process (or, on a device, until it resets), and `Arc` needs

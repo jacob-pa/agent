@@ -1,4 +1,4 @@
-//! The `[tools.agents]` kit: `ask_agent`, and [`WaitForAgentsTool`] to wait for the replies. Each
+//! The `[tools.agents]` kit: `ask_agent`, and `wait_for_agents` to wait for the replies. Each
 //! request resets the other agent's conversation, and a new client takes over a runner, so each
 //! peer needs a runner of its own. Peers may have peers of their own and form a tree, but nothing
 //! stops a loop. A peer that refuses, hangs up, cannot be reached or misses its deadline sends a
@@ -78,7 +78,7 @@ pub fn agent_tools(
     ]
 }
 
-pub struct AskAgentTool {
+struct AskAgentTool {
     hub: &'static Hub,
     peers: Vec<Peer>,
     link: Box<dyn Link>,
@@ -119,7 +119,7 @@ impl Tool for AskAgentTool {
 }
 
 impl AskAgentTool {
-    pub fn new(hub: &'static Hub, peers: Vec<Peer>, link: Box<dyn Link>) -> Self {
+    fn new(hub: &'static Hub, peers: Vec<Peer>, link: Box<dyn Link>) -> Self {
         Self { hub, peers, link }
     }
 

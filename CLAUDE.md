@@ -11,6 +11,10 @@
 - Never glob import: no `use std::*;`, `use std::io::*;` or the like. The one exception is `use super::*;` in a test module.
 - Prefer the full path at the call site, such as `std::fs::read_to_string(path)`. When the path is too long to read comfortably, import the specific item, such as `use std::path::PathBuf;`.
 
+## Visibility
+- An item is private or `pub`, never `pub(crate)`, `pub(super)` or `pub(in …)`. Make it `pub` only when another file uses it.
+- In a library, keep internal modules private and `pub use` just what other crates need. A private module at the crate root is visible to the whole crate. Make a module `pub` only when most of it is public or the sub-folder reads better.
+
 ## Comments
 - Strongly prefer no comments. Clear function and variable names should carry the meaning.
 - Comment only when the *why* behind a decision isn't obvious from the code, and that should be rare.

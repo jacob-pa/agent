@@ -8,9 +8,11 @@ extern crate alloc;
 
 pub mod agents;
 pub mod config;
-pub mod elapsed;
+mod elapsed;
 pub mod files;
 pub mod memory;
+#[cfg(test)]
+mod ram_flash;
 pub mod time;
 pub mod tools;
 pub mod window;

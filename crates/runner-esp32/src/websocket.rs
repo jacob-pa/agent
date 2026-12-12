@@ -13,8 +13,8 @@ use picoserve::response::StatusCode;
 use picoserve::response::ws::{Message, SocketRx, SocketTx, WebSocketCallback, WebSocketUpgrade};
 use picoserve::routing::get;
 use picoserve::{Router, Server};
+use runner::Hub;
 use runner::clients::ClientsConfig;
-use runner::hub::Hub;
 
 pub const SERVER_TASKS: usize = 2;
 pub const SOCKETS: usize = SERVER_TASKS;

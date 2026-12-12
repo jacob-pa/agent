@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::ToString;
 
 use super::*;
-use crate::memory::ram_flash::RamFlash;
+use crate::ram_flash::RamFlash;
 
 const PAGES: usize = 48;
 

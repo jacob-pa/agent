@@ -16,8 +16,6 @@ use crate::platform::timer::Timer;
 use retry::Decision;
 use sse::SseParser;
 
-pub use retry::MAX_ATTEMPTS;
-
 pub struct Transport {
     http: Box<dyn Http>,
     credentials: Box<dyn Credentials>,
@@ -256,6 +254,7 @@ mod tests {
 
     use serde_json::json;
 
+    use super::retry::MAX_ATTEMPTS;
     use super::testing::*;
     use super::*;
     use crate::conversation::Content;
