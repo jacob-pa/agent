@@ -53,7 +53,7 @@
 - When the user says they are happy that a feature is done: merge its branch into `master`, push `master` to `origin`, then delete the feature's worktree.
 
 ## Before finishing any code change
-Run the check script and fix every warning, lint and failure before calling the work done:
+A change to Markdown files alone (`*.md` outside `crates/`) needs no build or test run: check its relative links resolve instead. Any other change, run the check script and fix every warning, lint and failure before calling the work done:
 
 ```sh
 script/check.sh
