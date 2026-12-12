@@ -1,6 +1,6 @@
 # agent
 
-A minimal single-session Claude agent in Rust: a runner that holds the session and runs the agent loop, on Linux or an ESP32-C3, and clients that talk to it over one WebSocket protocol.
+A minimal single-session Claude agent in Rust: a runner on Linux or an ESP32-C3, and clients that talk to it over one WebSocket protocol. How they fit together, and who runs the agent: [`docs/architecture.md`](docs/architecture.md).
 
 Each crate's entry file (`src/lib.rs` or `src/main.rs`) opens with a doc comment saying what the crate is for and how to work in it, and so do the tool modules. `script/check.sh` builds them with `cargo doc` and fails on a link to an item that no longer exists.
 
@@ -39,15 +39,6 @@ To try it without an API key, run `script/demo.sh` (the web page) or `script/dem
 - Adding a provider: the `llm` crate docs.
 - Raspberry Pi and ESP32 builds: the `runner-linux` and `runner-esp32` crate docs.
 - Checks and tests: `script/install-dev-deps.sh`, then `script/check.sh`.
+- How the provider, runner and UIs connect: [`docs/architecture.md`](docs/architecture.md).
 - Why things are the way they are: [`docs/decisions.md`](docs/decisions.md).
-
-## To do
-
-- Try the ESP32 network tools and `ask_agent` on a real board. So far they have only been unit tested and built.
-- `sniff_stations`: check that promiscuous mode works while the device stays connected to Wi-Fi, and that it doesn't drop the connection.
-- `discover_devices`: check that devices answer mDNS queries sent from an ordinary port rather than 5353 (legacy unicast). Replies too big for one packet are lost, because the network stack doesn't reassemble IP fragments.
-- `dns_lookup` and `ping` on the ESP32: check they work on a real board; the platform side is not unit tested.
-- `scan_wifi`: check how long the connection stalls while a scan runs.
-- Wi-Fi power saving: measure the current drawn while idle, and check clients still connect promptly.
-- `shutdown` on the ESP32: check that it deep sleeps until reset with no `restart_after_seconds`, and that a timed sleep wakes and boots on time.
-- `chip_status`: check the temperature sensor reads sensibly alongside the radio, and that a software restart reports as one.
+- Work still to do: one file per task in [`docs/tasks/todo/`](docs/tasks/todo/).

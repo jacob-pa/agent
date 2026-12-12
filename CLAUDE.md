@@ -39,6 +39,13 @@
 ## Design decisions
 - When you make or change a major design decision, record it in `docs/decisions.md`: what was decided and why, in a few lines. Update or remove entries that no longer hold.
 
+## Tasks
+- Record every piece of future work as its own file in `docs/tasks/todo/`, named in kebab case, such as `ota-updates.md`. Don't keep to-do lists anywhere else.
+- Title it as a user story: `# As a <user> I can <action> so that <value>`.
+- Then a short explanation: the context and why it matters, the files and crates involved, constraints, design choices already made, and open questions. A future session must be able to do the task from this file alone, so be thorough but concise.
+- End with `## Acceptance criteria`, a list of `Given … when … then …` statements that can each be checked.
+- When a change finishes a task, move its file to `docs/tasks/done/` in that same change.
+
 ## Worktrees
 - Do every code change in your own git worktree on its own branch, never in the main checkout. Several Claude sessions often work on this repo at once, and edits to a shared working tree overwrite each other.
 - Create the worktree with `script/new-worktree.sh <branch>`. It gives the worktree its own build cache, a reflink copy of the main checkout's, so the first check is warm. Never symlink `target` folders between worktrees: cargo then makes the worktrees wait on each other's builds and rebuild each other's crates.
