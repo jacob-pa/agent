@@ -14,7 +14,19 @@ main() {
     install_coverage_tools
     install_pi_zero_2_w_cross_compiler
     install_espflash
+    allow_unprivileged_ping
     echo "Dev dependencies installed."
+}
+
+# The ping tests open unprivileged ICMP sockets, which Linux allows only to groups in this range.
+# Some systems, WSL among them, ship it empty and reset it on restart, so it is also saved.
+allow_unprivileged_ping() {
+    if [[ "$(uname)" != Linux ]]; then
+        return
+    fi
+    local range="0 2147483647"
+    sudo sysctl -w net.ipv4.ping_group_range="$range"
+    echo "net.ipv4.ping_group_range = $range" | sudo tee /etc/sysctl.d/99-ping-group-range.conf >/dev/null
 }
 
 install_rustup() {
