@@ -20,6 +20,7 @@ pub mod radio;
 #[cfg(test)]
 mod ram_flash;
 pub mod secrets;
+pub mod site;
 pub mod time;
 pub mod tools;
 pub mod websocket;
