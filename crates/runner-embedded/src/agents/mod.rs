@@ -25,7 +25,7 @@ use runner::tools::ask_agent::Peer;
 
 use crate::platform::entropy::Entropy;
 
-pub use link::PeerLink;
+pub use link::{PeerLink, SOCKETS as LINK_SOCKETS};
 pub use url::PeerUrl;
 
 const UPGRADE_SECONDS: u64 = 10;

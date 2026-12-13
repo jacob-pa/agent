@@ -30,13 +30,6 @@ pub async fn on_stack<T: Future>(test: impl FnOnce(Stack<'static>) -> T) -> T::O
     run_on(static_config(), test).await
 }
 
-/// Runs `test` on a stack still waiting for DHCP, which never answers.
-pub async fn on_stack_without_address<T: Future>(
-    test: impl FnOnce(Stack<'static>) -> T,
-) -> T::Output {
-    run_on(Config::dhcpv4(Default::default()), test).await
-}
-
 async fn run_on<T: Future>(config: Config, test: impl FnOnce(Stack<'static>) -> T) -> T::Output {
     let resources = Box::leak(Box::new(StackResources::<SOCKETS>::new()));
     let (stack, mut runner) = embassy_net::new(Loopback::default(), config, resources, 7);

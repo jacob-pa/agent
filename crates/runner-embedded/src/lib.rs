@@ -12,6 +12,7 @@ pub mod agents;
 pub mod config;
 mod elapsed;
 pub mod files;
+pub mod firmware;
 #[cfg(test)]
 mod loopback;
 pub mod memory;
