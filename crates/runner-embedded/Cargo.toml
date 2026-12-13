@@ -8,14 +8,20 @@ publish = false
 anyhow = { version = "1.0.105", default-features = false }
 async-trait = "0.1.92"
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+# embedded-tls, under reqwless, uses der's heapless types without asking for them.
+der = { version = "0.8.3", default-features = false, features = ["heapless"] }
 embassy-futures = "0.1.2"
+embassy-net = { version = "0.9.1", features = ["dhcpv4", "medium-ethernet", "tcp", "udp", "dns", "icmp"] }
 embassy-sync = "0.9.0"
+embassy-time = "0.5.2"
 embedded-io-async = { version = "0.7.0", features = ["alloc"] }
 embedded-storage-async = "0.4.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "sink"] }
 httparse = { version = "1.10.1", default-features = false }
 llm = { path = "../llm", default-features = false }
 log = "0.4.35"
+picoserve = { version = "0.21.0", features = ["embassy", "ws"] }
+reqwless = { version = "0.14.0", features = ["alloc", "rsa"] }
 runner = { path = "../runner", default-features = false }
 schemars = { version = "1.2.3", default-features = false, features = ["derive"] }
 sequential-storage = { version = "8.0.2", features = ["alloc"] }
@@ -27,6 +33,10 @@ ui-protocol = { path = "../ui-protocol" }
 [dev-dependencies]
 autospy = "1.6.1"
 critical-section = { version = "1.2.0", features = ["std"] }
+# The tests run the firmware's sockets on a real embassy-net stack over a loopback driver.
+embassy-net = { version = "0.9.1", features = ["medium-ip", "auto-icmp-echo-reply"] }
+embassy-net-driver = "0.2.0"
+embassy-time = { version = "0.5.2", features = ["std", "generic-queue-64"] }
 toml = "1.2.3"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 

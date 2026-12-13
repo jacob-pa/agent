@@ -1,6 +1,8 @@
-//! The firmware's agent tools, its client for the [`agents`] it may ask, and its [`config`],
-//! `no_std` with the socket and radio behind traits, so they build and test on the host. The firmware implements those traits and adds the
-//! tools of each kit its config lists to the `Toolbox` in its `device_tools`. Use the network tools only on networks you own or may test.
+//! The runner on a microcontroller, for any chip embassy-net runs on. It holds the agent's tools,
+//! its client for the [`agents`] it may ask, its [`config`], the servers for chats and websites
+//! and the [`firmware`] that starts them all; a chip's crate supplies only a [`board::Board`] and
+//! the tasks embassy needs. It builds and tests on the host, the sockets on a real embassy-net
+//! stack over a loopback driver. Use the network tools only on networks you own or may test.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -10,9 +12,14 @@ pub mod agents;
 pub mod config;
 mod elapsed;
 pub mod files;
+#[cfg(test)]
+mod loopback;
 pub mod memory;
+pub mod platform;
+pub mod radio;
 #[cfg(test)]
 mod ram_flash;
+pub mod secrets;
 pub mod time;
 pub mod tools;
 pub mod window;
