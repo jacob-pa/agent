@@ -8,8 +8,8 @@ use embassy_net::{IpAddress, IpEndpoint, Stack};
 use embassy_time::Duration;
 use runner::Hub;
 use runner::tools::ask_agent::Peer;
-use runner_esp32::agents::{PeerUrl, Ports, Requests, talk};
-use runner_esp32::config::MAX_AGENTS;
+use runner_embedded::agents::{PeerUrl, Ports, Requests, talk};
+use runner_embedded::config::MAX_AGENTS;
 
 use crate::platform::entropy::RadioEntropy;
 use crate::platform::timer::EmbassyTimer;

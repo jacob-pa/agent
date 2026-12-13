@@ -8,8 +8,8 @@ use embassy_net::dns::DnsQueryType;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Stack};
 use embassy_time::{Duration, with_timeout};
-use runner_esp32::time::TimeServer;
-use runner_esp32::time::sntp::{PACKET_BYTES, PORT};
+use runner_embedded::time::TimeServer;
+use runner_embedded::time::sntp::{PACKET_BYTES, PORT};
 
 pub const SOCKETS: usize = 1;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);

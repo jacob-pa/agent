@@ -1,5 +1,5 @@
 use esp_hal::rng::Rng;
-use runner_esp32::agents::Entropy;
+use runner_embedded::agents::Entropy;
 
 // The RNG draws on radio noise, which is there once Wi-Fi is up.
 pub struct RadioEntropy;

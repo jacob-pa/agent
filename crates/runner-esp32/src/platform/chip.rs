@@ -8,8 +8,8 @@ use esp_hal::efuse::InterfaceMacAddress;
 use esp_hal::peripherals::TSENS;
 use esp_hal::tsens::TemperatureSensor;
 use esp_radio::wifi::WifiController;
-use runner_esp32::tools::mac::Mac;
-use runner_esp32::tools::status::{Chip, ChipStatus, HeapUse, WifiLink};
+use runner_embedded::tools::mac::Mac;
+use runner_embedded::tools::status::{Chip, ChipStatus, HeapUse, WifiLink};
 
 use crate::platform::requests::LINKS;
 

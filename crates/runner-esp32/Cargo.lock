@@ -2733,6 +2733,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "runner-embedded"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "embassy-futures",
+ "embassy-sync 0.9.0",
+ "embedded-io-async 0.7.0",
+ "embedded-storage-async",
+ "futures-util",
+ "httparse",
+ "llm",
+ "log",
+ "runner",
+ "schemars",
+ "sequential-storage",
+ "serde",
+ "serde_json",
+ "simple-dns",
+ "ui-protocol",
+]
+
+[[package]]
 name = "runner-esp32"
 version = "0.1.0"
 dependencies = [
@@ -2765,6 +2789,7 @@ dependencies = [
  "picoserve",
  "reqwless",
  "runner",
+ "runner-embedded",
  "schemars",
  "sequential-storage",
  "serde",

@@ -74,14 +74,14 @@ use runner::tools::shutdown::RestartableShutdownTool;
 use runner::tools::wake_after::WakeAfterTool;
 use runner::tools::wake_at::WakeAtTool;
 use runner::tools::{AnyTool, Toolbox};
-use runner_esp32::agents::Requests;
-use runner_esp32::config::{Config, TimeSettings, ToolsConfig};
-use runner_esp32::memory::FlashMemory;
-use runner_esp32::time::SntpClock;
-use runner_esp32::tools::discover::DiscoverTool;
-use runner_esp32::tools::scan::ScanTool;
-use runner_esp32::tools::sniff::SniffTool;
-use runner_esp32::tools::status::StatusTool;
+use runner_embedded::agents::Requests;
+use runner_embedded::config::{Config, TimeSettings, ToolsConfig};
+use runner_embedded::memory::FlashMemory;
+use runner_embedded::time::SntpClock;
+use runner_embedded::tools::discover::DiscoverTool;
+use runner_embedded::tools::scan::ScanTool;
+use runner_embedded::tools::sniff::SniffTool;
+use runner_embedded::tools::status::StatusTool;
 
 use esp_backtrace as _;
 
@@ -353,7 +353,7 @@ fn start_clock(
 
 #[embassy_executor::task]
 async fn keep_time(clock: &'static SntpClock, server: &'static SntpServer) {
-    runner_esp32::time::keep_synced(clock, server).await
+    runner_embedded::time::keep_synced(clock, server).await
 }
 
 async fn open_memory(

@@ -8,7 +8,7 @@ use embassy_time::{Duration, with_timeout};
 use esp_radio::wifi::WifiController;
 use esp_radio::wifi::ap::AccessPointInfo;
 use esp_radio::wifi::scan::ScanConfig;
-use runner_esp32::tools::scan::{AccessPoint, AccessPoints};
+use runner_embedded::tools::scan::{AccessPoint, AccessPoints};
 
 use crate::platform::requests::SCANS;
 

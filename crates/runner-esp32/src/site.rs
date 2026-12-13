@@ -5,8 +5,8 @@ use picoserve::response::{Response, ResponseWriter, StatusCode};
 use picoserve::routing::PathRouterService;
 use picoserve::{ResponseSent, Router, Server};
 use runner::sites::Sites;
-use runner_esp32::config::MAX_SITE_PORTS;
-use runner_esp32::files::FlashFiles;
+use runner_embedded::config::MAX_SITE_PORTS;
+use runner_embedded::files::FlashFiles;
 
 use crate::platform::flash::PartitionFlash;
 
