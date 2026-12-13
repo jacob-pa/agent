@@ -20,13 +20,11 @@ use runner::peer::Deadline;
 use runner::platform::link::Link;
 use runner::tools::ask_agent::Peer;
 
+use crate::platform::entropy::Entropy;
+
 pub use url::PeerUrl;
 
 const UPGRADE_SECONDS: u64 = 10;
-
-pub trait Entropy {
-    fn random(&self) -> u32;
-}
 
 pub struct Ports<'a> {
     pub timer: &'a dyn Timer,

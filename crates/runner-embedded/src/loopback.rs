@@ -6,13 +6,16 @@ use alloc::collections::VecDeque;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::future::Future;
 use core::net::Ipv4Addr;
 use core::task::{Context, Waker};
 
 use embassy_futures::select::{Either, select};
+use embassy_net::tcp::TcpSocket;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{Config, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
+use embedded_io_async::{Read, Write};
 use embassy_net_driver::{Capabilities, Driver, HardwareAddress, LinkState, RxToken, TxToken};
 use simple_dns::rdata::{A, RData};
 use simple_dns::{CLASS, Packet, RCODE, ResourceRecord};
@@ -159,4 +162,64 @@ fn dns_reply(query: &[u8], known: &[(&str, Ipv4Addr)]) -> Vec<u8> {
         None => *reply.rcode_mut() = RCODE::NameError,
     }
     reply.build_bytes_vec().unwrap()
+}
+
+/// How [`serve_http`] ends each connection once it has answered.
+#[derive(Clone, Copy)]
+pub enum Ending {
+    Close,
+    Reset,
+}
+
+/// Answers each HTTP request on `port` with `response` and ends the connection, forever,
+/// keeping the last request it read in `request`.
+pub async fn serve_http(
+    stack: Stack<'static>,
+    port: u16,
+    (response, ending): (&[u8], Ending),
+    request: &RefCell<Vec<u8>>,
+) -> ! {
+    let (mut rx, mut tx) = (vec![0; 8192], vec![0; 8192]);
+    loop {
+        let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
+        socket.accept(port).await.unwrap();
+        *request.borrow_mut() = read_request(&mut socket).await;
+        socket.write_all(response).await.unwrap();
+        socket.flush().await.unwrap();
+        match ending {
+            Ending::Close => socket.close(),
+            Ending::Reset => socket.abort(),
+        }
+        let _ = socket.flush().await;
+    }
+}
+
+async fn read_request(socket: &mut TcpSocket<'_>) -> Vec<u8> {
+    let mut request = Vec::new();
+    let mut buffer = [0; 1024];
+    while !request_complete(&request) {
+        match socket.read(&mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) => request.extend_from_slice(&buffer[..read]),
+        }
+    }
+    request
+}
+
+fn request_complete(request: &[u8]) -> bool {
+    let mut headers = [httparse::EMPTY_HEADER; 32];
+    let mut parsed = httparse::Request::new(&mut headers);
+    let head = match parsed.parse(request) {
+        Ok(httparse::Status::Complete(head)) => head,
+        Ok(httparse::Status::Partial) => return false,
+        Err(_not_http) => return true,
+    };
+    let length = parsed
+        .headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |header| {
+            core::str::from_utf8(header.value).unwrap().parse().unwrap()
+        });
+    request.len() >= head + length
 }

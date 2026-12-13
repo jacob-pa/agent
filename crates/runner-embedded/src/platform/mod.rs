@@ -1,5 +1,7 @@
 pub mod clock;
 pub mod credentials;
+pub mod entropy;
+pub mod http;
 pub mod multicast;
 pub mod network;
 pub mod resolve;

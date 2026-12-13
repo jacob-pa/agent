@@ -8,7 +8,7 @@ use embedded_io_async::{Read, Write};
 use futures_util::{Sink, Stream};
 use ui_protocol::ServerMsg;
 
-use super::Entropy;
+use crate::platform::entropy::Entropy;
 
 /// A runner first sends its whole conversation, which may not fit in the chip's RAM.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
