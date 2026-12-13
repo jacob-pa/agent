@@ -63,6 +63,6 @@ A change to Markdown files alone (`*.md` outside `crates/`) needs no build or te
 script/check.sh
 ```
 
-It checks formatting, runs clippy for the native, wasm and ESP32 (`riscv32imc-unknown-none-elf`) targets, runs every unit test under `cargo llvm-cov` and fails below 99% line or region coverage, runs the end-to-end tests, and builds all the binaries, including the web page, the ESP32 firmware (`crates/runner-esp32`, outside the workspace) and the Pi Zero 2 W cross compile. When you add a new kind of check, crate or target, add it to `script/check.sh` too.
+It checks formatting, runs clippy for the native, wasm and ESP32 (`riscv32imc-unknown-none-elf`) targets, runs every unit test under `cargo llvm-cov` and fails below 99% line or region coverage, runs the end-to-end tests, and builds all the binaries, including the web page, the ESP32 firmware (`crates/runner-esp32`, outside the workspace like `crates/runner-embedded`, whose tests it also runs) and the Pi Zero 2 W cross compile. When you add a new kind of check, crate or target, add it to `script/check.sh` too.
 
 `script/install-dev-deps.sh` sets up everything the checks need, so a fresh machine passes `script/check.sh` after running it. Whenever the check needs something new from the machine (a package, a tool, a target or a system setting), add the step that provides it to `script/install-dev-deps.sh` in the same change.

@@ -1,26 +1,20 @@
 use alloc::boxed::Box;
 use alloc::format;
-use alloc::string::String;
 
 use embassy_net::Stack;
-use embassy_time::{Duration, Instant, with_timeout};
+use embassy_time::Instant;
 use esp_hal::efuse::InterfaceMacAddress;
 use esp_hal::peripherals::TSENS;
 use esp_hal::tsens::TemperatureSensor;
 use esp_radio::wifi::WifiController;
-use runner_esp32::tools::mac::Mac;
-use runner_esp32::tools::status::{Chip, ChipStatus, HeapUse, WifiLink};
-
-use crate::platform::requests::LINKS;
-
-// The Wi-Fi task answers only while connected; between attempts nobody is listening.
-const LINK_TIMEOUT: Duration = Duration::from_millis(500);
-
-pub type LinkAnswer = Result<WifiLink, String>;
+use runner_embedded::radio::{LinkAnswer, Radio};
+use runner_embedded::tools::mac::Mac;
+use runner_embedded::tools::status::{Chip, ChipStatus, HeapUse, WifiLink};
 
 pub struct EspChip {
     temperature: TemperatureSensor<'static>,
     stack: Stack<'static>,
+    radio: &'static Radio,
 }
 
 #[async_trait::async_trait(?Send)]
@@ -35,7 +29,7 @@ impl Chip for EspChip {
             uptime_seconds: Instant::now().as_secs(),
             reset_code: esp_hal::system::reset_reason().map(|reason| reason as u8),
             heap: heap_use(),
-            wifi: self.link().await,
+            wifi: self.radio.link().await,
             ip_address: self
                 .stack
                 .config_v4()
@@ -45,16 +39,18 @@ impl Chip for EspChip {
 }
 
 impl EspChip {
-    pub fn new(sensor: TSENS<'static>, stack: Stack<'static>) -> anyhow::Result<Self> {
+    pub fn new(
+        sensor: TSENS<'static>,
+        stack: Stack<'static>,
+        radio: &'static Radio,
+    ) -> anyhow::Result<Self> {
         let temperature = TemperatureSensor::new(sensor, Default::default())
             .map_err(|error| anyhow::anyhow!("starting the temperature sensor: {error:?}"))?;
-        Ok(Self { temperature, stack })
-    }
-
-    async fn link(&self) -> LinkAnswer {
-        with_timeout(LINK_TIMEOUT, LINKS.ask())
-            .await
-            .unwrap_or_else(|_| Err("the Wi-Fi task did not answer".into()))
+        Ok(Self {
+            temperature,
+            stack,
+            radio,
+        })
     }
 }
 

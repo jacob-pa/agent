@@ -5,7 +5,7 @@ How the provider, the runner and the UIs connect, and who runs the agent in each
 ## Roles
 
 - **Provider**: the model's API (Anthropic, OpenAI or Gemini), reached over HTTPS through the `llm` crate.
-- **Runner**: a device that has tools: a Linux machine (`runner-linux`) or an ESP32-C3 (`runner-esp32`). In autonomous mode it also holds the session and runs the agent loop (`runner`).
+- **Runner**: a device that has tools: a Linux machine (`runner-linux`) or an ESP32-C3 (`runner-esp32`, on `runner-embedded`). In autonomous mode it also holds the session and runs the agent loop (`runner`).
 - **UI**: the terminal chat and the web page (`ui-linux`, `ui-web`, sharing `ui-lib`). Today it only shows what the runner sends. In driven mode it will run the agent loop.
 - **Peers**: other runners that a runner asks for help with `ask_agent`, as one client of theirs.
 

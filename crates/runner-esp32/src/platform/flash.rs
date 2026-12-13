@@ -9,9 +9,9 @@ use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
 use esp_bootloader_esp_idf::partitions::{FlashStorage, PARTITION_TABLE_MAX_LEN};
 use esp_hal::peripherals::FLASH;
-use runner_esp32::files::FlashFiles;
-use runner_esp32::memory::FlashMemory;
-use runner_esp32::window::FlashWindow;
+use runner_embedded::files::FlashFiles;
+use runner_embedded::memory::FlashMemory;
+use runner_embedded::window::FlashWindow;
 
 type Chip = BlockingAsync<FlashStorage<'static>>;
 

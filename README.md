@@ -9,6 +9,7 @@ Each crate's entry file (`src/lib.rs` or `src/main.rs`) opens with a doc comment
 | [`llm`](crates/llm/src/lib.rs) | The model interface and its providers |
 | [`runner`](crates/runner/src/lib.rs) | The agent, `no_std` |
 | [`runner-linux`](crates/runner-linux/src/main.rs) | The `runner` binary |
+| [`runner-embedded`](crates/runner-embedded/src/lib.rs) | The runner on any embassy chip, tested on the host |
 | [`runner-esp32`](crates/runner-esp32/src/main.rs) | The ESP32-C3 firmware |
 | [`ui-protocol`](crates/ui-protocol/src/lib.rs) | The messages between clients and runner |
 | [`ui-lib`](crates/ui-lib/src/lib.rs) | A client library for any transport |
@@ -37,9 +38,9 @@ To run it on an ESP32-C3 plugged into USB, run [`script/deploy-esp32.sh`](script
 
 ## Where to look
 
-- Tools: each module under `crates/runner/src/tools/`, `crates/runner-linux/src/tools/` and `crates/runner-esp32/src/tools/` describes its tool to the model in its `Tool` impl: a description and a typed `Input` whose schema is generated. Adding one: the `runner` crate docs.
+- Tools: each module under `crates/runner/src/tools/`, `crates/runner-linux/src/tools/` and `crates/runner-embedded/src/tools/` describes its tool to the model in its `Tool` impl: a description and a typed `Input` whose schema is generated. Adding one: the `runner` crate docs.
 - Adding a provider: the `llm` crate docs.
-- Raspberry Pi and ESP32 builds: the `runner-linux` and `runner-esp32` crate docs.
+- Raspberry Pi and ESP32 builds: the `runner-linux`, `runner-embedded` and `runner-esp32` crate docs.
 - Checks and tests: `script/install-dev-deps.sh`, then `script/check.sh`.
 - How the provider, runner and UIs connect: [`docs/architecture.md`](docs/architecture.md).
 - Why things are the way they are: [`docs/decisions.md`](docs/decisions.md).

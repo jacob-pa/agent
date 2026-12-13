@@ -29,7 +29,7 @@ This is the step that turns a scripted prototype into its final form ([`docs/arc
 ## Work
 
 - New `partitions.csv` and `espflash.toml` settings. Change `script/check.sh` to compare the image against the OTA slot size.
-- An update receiver in `runner-esp32`: messages, flash writes, verification, setting the boot slot, and confirming after reconnect. Keep the logic in the testable library (`crates/runner-esp32/src/lib.rs`), behind traits for flash and reboot.
+- An update receiver in `runner-esp32`: messages, flash writes, verification, setting the boot slot, and confirming after reconnect. Keep the logic in the testable library (`crates/runner-embedded`), behind traits for flash and reboot.
 - In both UIs (parity rule): choose an image file, show its version and size, ask for approval, send it with progress, and report the result. Shared logic goes in `ui_lib::chat`.
 - A signing tool or script, and where the key lives, in the `runner-esp32` crate docs.
 - Add to the e2e demo whatever can run without hardware: the protocol flow, using a fake flash.

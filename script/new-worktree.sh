@@ -8,7 +8,7 @@ set -euo pipefail
 # them. A target folder shared through a symlink makes concurrent cargo runs wait on one lock, lets
 # one worktree's `cargo clean` wipe every worktree's cache, and leaks paths between worktrees.
 
-TARGET_DIRS=(target crates/runner-esp32/target)
+TARGET_DIRS=(target crates/runner-embedded/target crates/runner-esp32/target)
 
 main() {
     local branch="${1:?usage: script/new-worktree.sh <branch> [cache-source-checkout]}"

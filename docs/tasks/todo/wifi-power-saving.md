@@ -1,6 +1,6 @@
 # As a developer I know what the ESP32-C3 draws while idle so that battery-powered boards can be sized
 
-While idle, the firmware turns on Wi-Fi modem power saving, so the radio sleeps between DTIM beacons (`crates/runner-esp32/src/platform/power.rs`, `POWER_SAVING`, applied in `src/wifi.rs`). Neither the current drawn nor the delay it adds to clients connecting has been measured. Measuring needs a USB power meter or a current probe in series with the board's supply.
+While idle, the firmware turns on Wi-Fi modem power saving, so the radio sleeps between DTIM beacons (`crates/runner-embedded/src/radio.rs`, `Radio::power_saving`, applied in `crates/runner-esp32/src/wifi.rs`). Neither the current drawn nor the delay it adds to clients connecting has been measured. Measuring needs a USB power meter or a current probe in series with the board's supply.
 
 How to try it on a board: put `WIFI_SSID`, `WIFI_PASSWORD` and `ANTHROPIC_API_KEY` in `~/.config/agent/esp32.env` or the environment (see the crate docs in `crates/runner-esp32/src/main.rs`), turn the tool's section on in `package/esp32.toml`, and run `script/deploy-esp32.sh`, which builds and flashes the board, waits for it to report its address and opens the terminal chat with it. Fix any bug you find, with a unit test where the code allows. A limit that can't be fixed goes into the tool's description, so the model knows it, and into `docs/decisions.md`.
 

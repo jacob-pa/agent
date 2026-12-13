@@ -5,12 +5,12 @@ Today the UI ↔ runner link and the runner ↔ runner link (`ask_agent`) are pl
 ## Design already decided
 
 - **Mutual TLS on both links.** Each side presents a certificate and checks the other's against a trusted set. A peer that can't present a trusted certificate is refused before any protocol message.
-- **Pairing.** Use a small private CA, or pinned self-signed certificates per device. Pick one and record it in `docs/decisions.md`. Provisioning must work for the ESP32, where secrets are baked in at build time (`crates/runner-esp32/src/secrets.rs`, the `build.rs` pattern used for the provider CA certificate), and for Linux, where paths go in `package/agent.toml`. Keys stay out of the repo.
+- **Pairing.** Use a small private CA, or pinned self-signed certificates per device. Pick one and record it in `docs/decisions.md`. Provisioning must work for the ESP32, where secrets are baked in at build time (`crates/runner-embedded/src/secrets.rs`, the `build.rs` pattern used for the provider CA certificate), and for Linux, where paths go in `package/agent.toml`. Keys stay out of the repo.
 - **Config.** `wss://` URLs, plus certificate, key and trust settings in `[runner]`, `[ui]` and each `[tools.agents.<name>]`. Plain `ws://` remains allowed only for `127.0.0.1`, and the runner keeps warning at startup when it listens on a network address.
 
 ## Constraints and gaps
 
-- **ESP32 as a TLS server.** `embedded-tls` (used for the provider) is client-only, and the WebSocket is served by picoserve in plain text (`crates/runner-esp32/src/websocket.rs`). Options:
+- **ESP32 as a TLS server.** `embedded-tls` (used for the provider) is client-only, and the WebSocket is served by picoserve in plain text (`crates/runner-embedded/src/websocket.rs`). Options:
   - The C3 dials out as the TLS client. This fits driven mode, where the runner dials the UI.
   - Find or build a TLS 1.3 server for `no_std` that fits the heap. `HEAP_BYTES` is 160 KB plus 64 KB reclaimed, in `src/main.rs`.
 

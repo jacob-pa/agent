@@ -7,12 +7,8 @@ use esp_radio::wifi::{
     AuthenticationMethodConfig, Config, ControllerConfig, Interface, Password, Ssid,
     WifiController, WifiError,
 };
-
-use crate::platform::chip;
-use crate::platform::power::{self, POWER_SAVING};
-use crate::platform::requests::{LINKS, SCANS};
-use crate::platform::scanner;
-use crate::secrets::Secrets;
+use runner_embedded::radio::Radio;
+use runner_embedded::secrets::Secrets;
 
 const RECONNECT_DELAY_SECONDS: u64 = 5;
 
@@ -39,6 +35,9 @@ fn station_config(secrets: &Secrets) -> anyhow::Result<Config> {
     ))
 }
 
+/// The tools' requests to the radio, which only the task owning the controller can answer.
+pub static RADIO: Radio = Radio::new();
+
 #[embassy_executor::task]
 pub async fn stay_connected(mut controller: WifiController<'static>) {
     loop {
@@ -55,16 +54,18 @@ async fn serve_until_disconnected(controller: &mut WifiController<'static>) {
     loop {
         let event = select4(
             controller.wait_for_disconnect_async(),
-            SCANS.next(),
-            LINKS.next(),
-            POWER_SAVING.wait(),
+            RADIO.scans.next(),
+            RADIO.links.next(),
+            RADIO.power_saving.wait(),
         )
         .await;
         match event {
             Either4::First(disconnect) => return report_disconnect(disconnect),
-            Either4::Second(()) => SCANS.answer(scanner::scan(controller).await),
-            Either4::Third(()) => LINKS.answer(chip::link(controller)),
-            Either4::Fourth(saving) => power::apply(controller, saving),
+            Either4::Second(()) => RADIO
+                .scans
+                .answer(crate::platform::scanner::scan(controller).await),
+            Either4::Third(()) => RADIO.links.answer(crate::platform::chip::link(controller)),
+            Either4::Fourth(saving) => crate::platform::power::apply(controller, saving),
         }
     }
 }

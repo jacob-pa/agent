@@ -1,9 +1,9 @@
 extern crate alloc;
 
-#[path = "src/config/mod.rs"]
+#[path = "../runner-embedded/src/config/mod.rs"]
 mod config;
 
-#[path = "src/agents/url.rs"]
+#[path = "../runner-embedded/src/agents/url.rs"]
 mod peer_url;
 
 mod agents {
@@ -46,7 +46,7 @@ fn read_config() -> anyhow::Result<Config> {
 
 fn embed_config(out: &Path, config: &Config) -> anyhow::Result<()> {
     let rust = format!(
-        "pub fn built_in() -> ::runner_esp32::config::Config {{ {} }}\n",
+        "pub fn built_in() -> ::runner_embedded::config::Config {{ {} }}\n",
         config.to_rust()
     );
     std::fs::write(out.join("config.rs"), rust)?;

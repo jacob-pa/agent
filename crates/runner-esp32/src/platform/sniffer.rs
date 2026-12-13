@@ -5,9 +5,9 @@ use core::time::Duration;
 use anyhow::anyhow;
 use critical_section::Mutex;
 use esp_radio::wifi::sniffer::{PromiscuousPkt, Sniffer as RadioSniffer};
-use runner_esp32::tools::sniff::{Census, Sniffer};
+use runner_embedded::tools::sniff::{Census, Sniffer};
 
-use crate::platform::timer::embassy_duration;
+use runner_embedded::platform::timer::embassy_duration;
 
 // The radio driver calls back with a bare fn pointer, so the frames it hands over can only reach
 // a static.

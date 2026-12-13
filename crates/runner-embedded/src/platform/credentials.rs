@@ -10,3 +10,14 @@ impl Credentials for ApiKey {
         Ok(Credential::ApiKey(self.0.into()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hands_out_the_built_in_key() {
+        let credential = ApiKey("sk-test").credential().await.unwrap();
+        assert!(matches!(credential, Credential::ApiKey(key) if key == "sk-test"));
+    }
+}

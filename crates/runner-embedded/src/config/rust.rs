@@ -26,7 +26,7 @@ impl ToRust for Config {
             tools,
         } = self;
         structure(
-            "::runner_esp32::config::Config",
+            "::runner_embedded::config::Config",
             &[("agent", agent), ("runner", runner), ("tools", tools)],
         )
     }
@@ -80,7 +80,7 @@ impl ToRust for RunnerConfig {
             clients,
         } = self;
         structure(
-            "::runner_esp32::config::RunnerConfig",
+            "::runner_embedded::config::RunnerConfig",
             &[("listen_port", listen_port), ("clients", clients)],
         )
     }
@@ -111,7 +111,7 @@ impl ToRust for ToolsConfig {
             shutdown,
         } = self;
         structure(
-            "::runner_esp32::config::ToolsConfig",
+            "::runner_embedded::config::ToolsConfig",
             &[
                 ("discover", discover),
                 ("scan", scan),
@@ -150,7 +150,7 @@ impl ToRust for FilesSettings {
     fn to_rust(&self) -> String {
         let FilesSettings { serve_ports } = self;
         structure(
-            "::runner_esp32::config::FilesSettings",
+            "::runner_embedded::config::FilesSettings",
             &[("serve_ports", serve_ports)],
         )
     }
@@ -158,7 +158,7 @@ impl ToRust for FilesSettings {
 
 impl ToRust for NoSettings {
     fn to_rust(&self) -> String {
-        "::runner_esp32::config::NoSettings {}".into()
+        "::runner_embedded::config::NoSettings {}".into()
     }
 }
 
@@ -166,7 +166,7 @@ impl ToRust for TimeSettings {
     fn to_rust(&self) -> String {
         let TimeSettings { server } = self;
         structure(
-            "::runner_esp32::config::TimeSettings",
+            "::runner_embedded::config::TimeSettings",
             &[("server", server)],
         )
     }
@@ -393,17 +393,17 @@ mod tests {
         };
         let none = "::core::option::Option::None";
         let expected = format!(
-            "::runner_esp32::config::Config {{ \
+            "::runner_embedded::config::Config {{ \
              agent: ::runner::config::AgentConfig {{ llm: {}, max_steps_per_turn: 3 }}, \
-             runner: ::runner_esp32::config::RunnerConfig {{ listen_port: 80, \
+             runner: ::runner_embedded::config::RunnerConfig {{ listen_port: 80, \
              clients: ::runner::clients::ClientsConfig {{ \
              allowed_origins: ::alloc::vec![::alloc::string::String::from(\"http://a\")] }} }}, \
-             tools: ::runner_esp32::config::ToolsConfig {{ discover: {none}, scan: {none}, \
-             sniff: ::core::option::Option::Some(::runner_esp32::config::NoSettings {{}}), \
+             tools: ::runner_embedded::config::ToolsConfig {{ discover: {none}, scan: {none}, \
+             sniff: ::core::option::Option::Some(::runner_embedded::config::NoSettings {{}}), \
              status: {none}, memory: {none}, \
-             files: ::core::option::Option::Some(::runner_esp32::config::FilesSettings {{ \
+             files: ::core::option::Option::Some(::runner_embedded::config::FilesSettings {{ \
              serve_ports: ::alloc::vec![8080] }}), network: {none}, agents: {none}, \
-             time: ::core::option::Option::Some(::runner_esp32::config::TimeSettings {{ \
+             time: ::core::option::Option::Some(::runner_embedded::config::TimeSettings {{ \
              server: ::alloc::string::String::from(\"t\") }}), shutdown: {none} }} }}",
             llm_config().to_rust()
         );
