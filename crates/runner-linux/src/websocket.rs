@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use runner::Hub;
 use runner::clients::ClientsConfig;
+use runner::tools::Toolbox;
 
 pub fn admit(clients: &ClientsConfig, headers: &HeaderMap) -> Result<(), StatusCode> {
     let origin = headers.get(ORIGIN).map(HeaderValue::as_bytes);
@@ -19,6 +20,11 @@ pub fn admit(clients: &ClientsConfig, headers: &HeaderMap) -> Result<(), StatusC
 pub async fn serve(hub: &'static Hub, socket: WebSocket) {
     let (sink, incoming) = socket.split();
     runner::connection::serve(hub, binary_sink(sink), frames(incoming)).await;
+}
+
+pub async fn serve_executor(toolbox: &'static Toolbox, socket: WebSocket) {
+    let (sink, incoming) = socket.split();
+    runner::executor::serve(toolbox, binary_sink(sink), frames(incoming)).await;
 }
 
 fn binary_sink<S: Sink<Message>>(sink: S) -> impl Sink<Vec<u8>, Error = S::Error> {

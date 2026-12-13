@@ -36,7 +36,14 @@ pub trait ToolKit: DeserializeOwned {
 }
 
 pub struct Deps {
-    pub hub: &'static Hub,
+    pub hub: Option<&'static Hub>,
+}
+
+impl Deps {
+    pub fn agent(&self, kit: &str) -> anyhow::Result<&'static Hub> {
+        self.hub
+            .ok_or_else(|| anyhow!("[tools.{kit}] needs an agent, which an executor does not have"))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -107,7 +114,10 @@ pub mod tests {
     pub async fn deps() -> Deps {
         let store = Box::new(MemoryStore::default());
         Deps {
-            hub: Hub::start(Session::load(store).await.unwrap(), EVENT_BACKLOG),
+            hub: Some(Hub::start(
+                Session::load(store).await.unwrap(),
+                EVENT_BACKLOG,
+            )),
         }
     }
 

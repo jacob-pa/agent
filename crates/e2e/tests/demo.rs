@@ -118,6 +118,30 @@ async fn the_demo_acts_on_keywords_and_cleans_up_when_stopped() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_drives_the_tools_of_two_executors_and_keeps_its_own() {
+    let demo = Demo::start(Front::Terminal).await.unwrap();
+
+    let (status, reply) = demo.driven_ask("list the files on alpha").await.unwrap();
+    assert!(status.success());
+    assert!(reply.contains("`alpha_file_list` returned"), "{reply}");
+    assert!(reply.contains("the top folder is empty."), "{reply}");
+    let (_, reply) = demo.driven_ask("what time is it on beta?").await.unwrap();
+    assert!(reply.contains("`beta_get_time` returned"), "{reply}");
+    assert!(reply.contains("(UTC, from the system clock)"), "{reply}");
+    let (_, reply) = demo.driven_ask("remember wifi is channel 6").await.unwrap();
+    assert!(reply.contains("Saved \"wifi\" (9 bytes)."), "{reply}");
+    let (_, reply) = demo.driven_ask("list the files").await.unwrap();
+    assert!(reply.contains("Try:"), "{reply}");
+    assert!(!reply.contains("- \"list the files\" or"), "{reply}");
+
+    let ports = demo.driven_ports();
+    demo.stop().await.unwrap();
+    for port in ports {
+        assert!(!listening(port));
+    }
+}
+
 fn listening(port: u16) -> bool {
     std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
 }

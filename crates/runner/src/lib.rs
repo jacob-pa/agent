@@ -28,6 +28,7 @@ pub mod calendar;
 pub mod clients;
 pub mod config;
 pub mod connection;
+pub mod executor;
 mod hub;
 pub mod peer;
 pub mod platform;

@@ -8,11 +8,12 @@ Each crate's entry file (`src/lib.rs` or `src/main.rs`) opens with a doc comment
 |---|---|
 | [`llm`](crates/llm/src/lib.rs) | The model interface and its providers |
 | [`runner`](crates/runner/src/lib.rs) | The agent, `no_std` |
-| [`runner-linux`](crates/runner-linux/src/main.rs) | The `runner` binary |
+| [`runner-linux`](crates/runner-linux/src/lib.rs) | The `runner` and `executor` binaries |
 | [`runner-embedded`](crates/runner-embedded/src/lib.rs) | The runner on any embassy chip, tested on the host |
 | [`runner-esp32`](crates/runner-esp32/src/main.rs) | The ESP32-C3 firmware |
 | [`ui-protocol`](crates/ui-protocol/src/lib.rs) | The messages between clients and runner |
 | [`ui-lib`](crates/ui-lib/src/lib.rs) | A client library for any transport |
+| [`ui-host`](crates/ui-host/src/lib.rs) | The tools of executors, for an agent that runs in a UI |
 | [`ui-linux`](crates/ui-linux/src/main.rs) | The `ui-linux` binary: terminal clients and the page's server |
 | [`ui-web`](crates/ui-web/src/main.rs) | The chat page, in wasm |
 | [`e2e`](crates/e2e/src/lib.rs) | End-to-end tests and the demo |

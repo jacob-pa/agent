@@ -6,6 +6,11 @@
 //! the page's origin in `[runner].allowed_origins`. Add `?runner=ws://<host>:<port>/ws` to the
 //! page's address to point it at another runner.
 //!
+//! `host` runs the agent in this process, with the model called from here, and uses the tools of the
+//! executors in the `[executors.<name>]` sections: `url = "ws://<host>:<port>/tools"` each. Their
+//! tools are offered to the model as `<name>_<tool>`. Chat and the page then connect to it like to
+//! any runner, at `[runner].listen`.
+//!
 //! In a terminal, `chat` is full screen: Enter sends a line, Ctrl+R starts a new session, Ctrl+D
 //! ends the session (the runner finishes and stops) and Ctrl+C only disconnects. A line sent
 //! while the agent works is queued and read before its next model call.
@@ -17,6 +22,7 @@
 
 mod chat;
 mod config;
+mod executors;
 #[cfg(test)]
 mod fake_runner;
 #[cfg(test)]
@@ -48,6 +54,8 @@ struct Cli {
 enum Mode {
     /// Serve the browser chat page, which then talks to the runner itself.
     Web,
+    /// Run the agent here and use the tools of the `[executors]` in the config file.
+    Host,
     /// Chat with the runner from this terminal.
     Chat,
     /// Send one message, print the reply and exit; the runner keeps running.
@@ -65,7 +73,7 @@ enum Mode {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if cli.mode == Mode::Web {
+    if matches!(cli.mode, Mode::Web | Mode::Host) {
         tracing_subscriber::fmt::init();
     }
     run(cli).await
@@ -74,11 +82,17 @@ async fn main() -> anyhow::Result<()> {
 async fn run(cli: Cli) -> anyhow::Result<()> {
     let config = UiConfig::load(&cli.config)?;
     match cli.mode {
+        Mode::Host => host(&cli.config).await,
         Mode::Web => web::serve(&config).await,
         Mode::Chat => chat::run(&config.runner_url).await,
         Mode::Ask { message } => ask(&config.runner_url, &message).await,
         Mode::Send { message } => send(&config.runner_url, &message).await,
     }
+}
+
+async fn host(config: &std::path::Path) -> anyhow::Result<()> {
+    let remote = executors::connect_all(&executors::load(config)?).await?;
+    runner_linux::drive(config, remote).await
 }
 
 async fn ask(runner_url: &str, message: &str) -> anyhow::Result<()> {
@@ -108,6 +122,41 @@ mod tests {
             Cli::try_parse_from(["ui-linux", "chat"]).unwrap().mode,
             Mode::Chat
         );
+    }
+
+    #[test]
+    fn host_is_a_mode() {
+        assert_eq!(
+            Cli::try_parse_from(["ui-linux", "host"]).unwrap().mode,
+            Mode::Host
+        );
+    }
+
+    #[tokio::test]
+    async fn host_mode_needs_a_readable_config() {
+        let cli = Cli {
+            config: PathBuf::from("/no/such/agent.toml"),
+            mode: Mode::Host,
+        };
+        let error = run(cli).await.unwrap_err();
+        assert!(error.to_string().starts_with("reading /no/such/agent.toml"));
+    }
+
+    #[tokio::test]
+    async fn host_mode_needs_the_agent_and_runner_sections() {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("agent.toml");
+        std::fs::write(
+            &config,
+            "[ui]\nlisten = \"x\"\nrunner_url = \"x\"\nstatic_dir = \"x\"\n",
+        )
+        .unwrap();
+        let cli = Cli {
+            config,
+            mode: Mode::Host,
+        };
+        let error = run(cli).await.unwrap_err();
+        assert!(error.to_string().contains("parsing config"), "{error:#}");
     }
 
     #[test]

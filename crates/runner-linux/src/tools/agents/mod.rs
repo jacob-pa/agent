@@ -24,7 +24,8 @@ impl ToolKit for AgentsKit {
         let peers = peers(&self.peers)?;
         let names: Vec<&String> = self.peers.keys().collect();
         tracing::info!(agents = ?names, "the agent may ask other agents and wait for them");
-        Ok(agent_tools(deps.hub, peers, Box::new(TokioLink(deps.hub))))
+        let hub = deps.agent(Self::NAME)?;
+        Ok(agent_tools(hub, peers, Box::new(TokioLink(hub))))
     }
 }
 
@@ -36,6 +37,16 @@ mod tests {
 
     fn kit(text: &str) -> AgentsKit {
         section(text).try_into().unwrap()
+    }
+
+    #[test]
+    fn needs_an_agent() {
+        let text = "[a]\nurl = \"ws://a/ws\"\ndescription = \"d\"";
+        let error = kit(text).build(&Deps { hub: None }).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "[tools.agents] needs an agent, which an executor does not have"
+        );
     }
 
     #[tokio::test]

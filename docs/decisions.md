@@ -193,6 +193,26 @@ No client crate fit: picoserve only serves, and the others need `std` or another
 **Everything on the ESP32 that is not the chip's own lives in `runner-embedded`, built and tested on the host; `runner-esp32` only opens the chip's parts.**
 `runner-embedded` holds the tools, the agents' client, the chat and website servers, the HTTPS client, the network adapters and `firmware::start`, which builds the agent and its servers from a `firmware::Board`. A board gives the stack, entropy, the `Radio` handoff, and opens memory, files, the chip sensors and the sniffer only when a kit asks. The socket code is tested on a real embassy-net stack over a loopback driver (`loopback.rs`), so its tests cover the same code the chip runs, not a mock of it. Embassy tasks cannot be generic, so `firmware::start` returns each server as a plain value and the chip crate gives each one a task; the Wi-Fi driver's runner task and the radio's owner stay in the chip crate too. Another embassy chip should then need only a `Board`, its tasks and a `build.rs`.
 
+## Driven mode
+
+**An executor is a separate build that only runs tools; the UI host runs the agent.**
+Executors have no `Agent`, `Hub`, session or `llm`, so the ESP32 image shrinks and the device needs no internet. Runner and executor are chosen at compile time: no runtime `mode`, and no "both". The UI host runs a full runner in-process. `ask_agent`, `wait_for_agents`, `wake_after`, `wake_at` and `memory_*` run there, so the same host code can run in the browser. A remote tool is a wrapper with the same spec as the tool it stands for, named `<executor>_<tool>`.
+
+**The executor link is its own lean protocol: `HostMsg` and `RunnerMsg` in `messages.proto`.**
+List tools, call, cancel and result, matched by call id. It is separate from `ClientMsg`/`ServerMsg`. No unsolicited executor messages until a tool needs them; `RunnerMsg` is a oneof, so they can be added.
+
+**A host dials its executors and lists their tools once, at startup.**
+An agent is given its tools when it is built, so the host waits up to 10 seconds for each executor to answer `ListTools` and fails if one does not. After that an executor that drops out is redialled every second, and its tools return an error naming it until it is back. A host never changes the tools the model is offered mid-session; an executor that comes back with different tools is not noticed until the host restarts.
+
+**An executor runs one call at a time, and a dropped call is cancelled.**
+The agent already runs its tool calls one after another, so an executor queues calls and runs them in order. `ExecutorLink::call` sends `CancelCall` when its future is dropped, which the executor answers by dropping the running tool (or removing a waiting call) and sending no result. A result for a call that was cancelled is ignored by the host.
+
+**`runner-linux` is a library with two binaries, so `ui-linux host` runs the agent in-process.**
+`runner` and `executor` are thin `main`s over `runner_linux`. `Deps.hub` is optional: the kits that need an agent (`agents`, `shutdown`) refuse to build for an executor, with an error naming the kit. `ui-host` holds the part a page can reuse (the link and the remote tools); it needs no tokio, only futures.
+
+**A page served over `https://` cannot reach a LAN executor.**
+Browsers block `ws://` from `https://` pages (mixed content); only `localhost` is exempt. The web agent must be served over `http://`, or use Web Serial.
+
 ## Targets
 
 **`rust-toolchain.toml` pins the repo to stable, with the wasm, ESP32-C3 and Pi targets.**

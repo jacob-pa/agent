@@ -1,6 +1,6 @@
 # As a developer I can connect UIs and runners, and runners to each other, over mutual TLS so that only paired devices can read or drive an agent
 
-Today the UI ↔ runner link and the runner ↔ runner link (`ask_agent`) are plain `ws://`, with no encryption or authentication ([`docs/architecture.md`](../../architecture.md), "Links"). Anyone on the path can read the conversation, and anyone who reaches a runner's port can drive it. Browsers are held back only by `[runner].allowed_origins`, and other clients are let in. That is fine on one machine, but not across a network. It matters more once a UI can drive runners and push firmware ([`ui-drives-runners.md`](ui-drives-runners.md), [`ota-updates.md`](ota-updates.md)). The provider link is already HTTPS and is out of scope: providers don't take client certificates.
+Today the UI ↔ runner link and the runner ↔ runner link (`ask_agent`) are plain `ws://`, with no encryption or authentication ([`docs/architecture.md`](../../architecture.md), "Links"). Anyone on the path can read the conversation, and anyone who reaches a runner's port can drive it. Browsers are held back only by `[runner].allowed_origins`, and other clients are let in. That is fine on one machine, but not across a network. It matters more once a UI can drive runners and push firmware ([`ui-drives-runners.md`](../done/ui-drives-runners.md), [`ota-updates.md`](ota-updates.md)). The provider link is already HTTPS and is out of scope: providers don't take client certificates.
 
 ## Design already decided
 

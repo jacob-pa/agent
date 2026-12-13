@@ -106,3 +106,49 @@ enum BlockKind {
   BLOCK_KIND_TEXT = 1;
   BLOCK_KIND_THINKING = 2;
 }
+
+// Tool-host link: a UI that runs the agent loop calls tools on a runner.
+message HostMsg {
+  oneof kind {
+    ListTools list_tools = 1;
+    CallTool call_tool = 2;
+    CancelCall cancel_call = 3;
+  }
+}
+
+message ListTools {}
+
+message CallTool {
+  uint64 id = 1;
+  string name = 2;
+  string input_json = 3;
+}
+
+message CancelCall {
+  uint64 id = 1;
+}
+
+message RunnerMsg {
+  oneof kind {
+    ToolList tools = 1;
+    ToolResult result = 2;
+  }
+}
+
+message ToolList {
+  repeated ToolInfo tools = 1;
+}
+
+message ToolInfo {
+  string name = 1;
+  string description = 2;
+  string input_schema_json = 3;
+}
+
+message ToolResult {
+  uint64 id = 1;
+  oneof outcome {
+    string output = 2;
+    string error = 3;
+  }
+}

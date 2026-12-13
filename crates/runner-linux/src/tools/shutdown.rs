@@ -14,7 +14,7 @@ impl ToolKit for ShutdownKit {
     const NAME: &'static str = "shutdown";
 
     fn build(self, deps: &Deps) -> anyhow::Result<Tools> {
-        Ok(vec![Box::new(ShutdownTool::new(deps.hub))])
+        Ok(vec![Box::new(ShutdownTool::new(deps.agent(Self::NAME)?))])
     }
 }
 
@@ -27,6 +27,16 @@ mod tests {
     async fn gives_shutdown() {
         let kit: ShutdownKit = section("").try_into().unwrap();
         assert_eq!(names(&kit.build(&deps().await).unwrap()), ["shutdown"]);
+    }
+
+    #[test]
+    fn needs_an_agent() {
+        let kit: ShutdownKit = section("").try_into().unwrap();
+        let error = kit.build(&Deps { hub: None }).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "[tools.shutdown] needs an agent, which an executor does not have"
+        );
     }
 
     #[test]

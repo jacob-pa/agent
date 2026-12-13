@@ -8,10 +8,10 @@ use tempfile::TempDir;
 use tokio::process::{Child, Command};
 
 use crate::fake_anthropic::FakeAnthropic;
-use crate::keyword_model::{HELPER, KeywordModel};
+use crate::keyword_model::{ALPHA, BETA, HELPER, KeywordModel};
 use crate::net::wait_for_port;
 use crate::system::{
-    Binaries, Ports, ask, build_web_page, runner_command, spawn_service, web_command,
+    Binaries, Ports, ask, build_web_page, host_command, runner_command, spawn_service, web_command,
 };
 
 const MODEL: &str = "demo-keyword-model";
@@ -20,6 +20,9 @@ const MODEL_NAME: &str = "keyword model";
 const HELPER_NAME: &str = "helper runner";
 const RUNNER_NAME: &str = "runner";
 const WEB_NAME: &str = "ui-linux web";
+const HOST_NAME: &str = "ui-linux host";
+const ALPHA_NAME: &str = "alpha executor";
+const BETA_NAME: &str = "beta executor";
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,6 +47,7 @@ pub struct Demo {
     config: PathBuf,
     ports: Ports,
     helper_port: u16,
+    driven: Driven,
     services: Vec<Service>,
     dir: TempDir,
 }
@@ -51,6 +55,11 @@ pub struct Demo {
 struct Service {
     name: &'static str,
     process: Child,
+}
+
+struct Driven {
+    config: PathBuf,
+    ports: [u16; 3],
 }
 
 impl Demo {
@@ -65,6 +74,7 @@ impl Demo {
         let config = write_config(dir.path(), &text)?;
         let runner = start_runner(&binaries.runner, &config, ports.runner, RUNNER_NAME).await?;
         let mut services = vec![helper, runner];
+        let driven = start_driven(&binaries, dir.path(), model.url(), &mut services).await?;
         if front == Front::Web {
             services.push(start_web(&binaries.ui_linux, &config, dir.path(), &ports).await?);
         }
@@ -74,6 +84,7 @@ impl Demo {
             config,
             ports,
             helper_port: helper_ports.runner,
+            driven,
             services,
             dir,
         })
@@ -102,6 +113,14 @@ impl Demo {
             self.ports.web,
             self.ports.site,
         ]
+    }
+
+    pub fn driven_ports(&self) -> [u16; 3] {
+        self.driven.ports
+    }
+
+    pub async fn driven_ask(&self, message: &str) -> anyhow::Result<(ExitStatus, String)> {
+        ask(&self.ui_linux, &self.driven.config, message).await
     }
 
     pub fn site_port(&self) -> u16 {
@@ -151,6 +170,117 @@ async fn start_helper(
     std::fs::create_dir(&helper_dir)?;
     let config = write_config(&helper_dir, &config_text(&helper_dir, model_url, ports))?;
     start_runner(runner, &config, ports.runner, HELPER_NAME).await
+}
+
+async fn start_driven(
+    binaries: &Binaries,
+    dir: &Path,
+    model_url: &str,
+    services: &mut Vec<Service>,
+) -> anyhow::Result<Driven> {
+    let driven_dir = dir.join("driven");
+    let (alpha, beta, host) = (Ports::pick()?, Ports::pick()?, Ports::pick()?);
+    let alpha_files = driven_dir.join(ALPHA);
+    std::fs::create_dir_all(&alpha_files)?;
+    let alpha_text = executor_config_text(alpha.runner, &files_tools(&alpha_files));
+    services.push(
+        start_executor(
+            &binaries.executor,
+            &driven_dir,
+            ALPHA,
+            ALPHA_NAME,
+            &alpha_text,
+            alpha.runner,
+        )
+        .await?,
+    );
+    let beta_text = executor_config_text(beta.runner, TIME_TOOLS);
+    services.push(
+        start_executor(
+            &binaries.executor,
+            &driven_dir,
+            BETA,
+            BETA_NAME,
+            &beta_text,
+            beta.runner,
+        )
+        .await?,
+    );
+    let text = driver_config_text(&driven_dir, model_url, &host, &[alpha.runner, beta.runner]);
+    let config = write_config(&driven_dir, &text)?;
+    let process = spawn_in_own_group(host_command(&binaries.ui_linux, &config), HOST_NAME)?;
+    wait_for_port(host.runner).await?;
+    services.push(Service {
+        name: HOST_NAME,
+        process,
+    });
+    Ok(Driven {
+        config,
+        ports: [alpha.runner, beta.runner, host.runner],
+    })
+}
+
+async fn start_executor(
+    binary: &Path,
+    dir: &Path,
+    name: &str,
+    service: &'static str,
+    text: &str,
+    port: u16,
+) -> anyhow::Result<Service> {
+    let config_dir = dir.join(format!("{name}-config"));
+    std::fs::create_dir_all(&config_dir)?;
+    let config = write_config(&config_dir, text)?;
+    start_runner(binary, &config, port, service).await
+}
+
+const TIME_TOOLS: &str = "[tools.time]\n";
+
+fn files_tools(folder: &Path) -> String {
+    format!("[tools.files]\nfolder = \"{}\"\n", folder.display())
+}
+
+fn executor_config_text(port: u16, tools: &str) -> String {
+    format!("[executor]\nlisten = \"127.0.0.1:{port}\"\n\n{tools}")
+}
+
+fn driver_config_text(dir: &Path, model_url: &str, ports: &Ports, executors: &[u16; 2]) -> String {
+    format!(
+        r#"
+[agent]
+model = "{MODEL}"
+api_base = "{model_url}"
+max_tokens = 1000
+fallbacks = false
+system_prompt = "You are a demo that drives executors."
+
+[runner]
+listen = "127.0.0.1:{runner}"
+session_file = "{session}"
+
+[tools.memory]
+folder = "{memory}"
+
+[executors.{ALPHA}]
+url = "ws://127.0.0.1:{alpha}/tools"
+
+[executors.{BETA}]
+url = "ws://127.0.0.1:{beta}/tools"
+
+[ui]
+listen = "127.0.0.1:{web}"
+runner_url = "{runner_url}"
+static_dir = "{dist}"
+"#,
+        runner = ports.runner,
+        web = ports.web,
+        runner_url = ports.runner_url(),
+        session = dir.join("session.jsonl").display(),
+        memory = dir.join("memory").display(),
+        dist = dir.join("dist").display(),
+        alpha = executors[0],
+        beta = executors[1],
+    )
 }
 
 async fn start_runner(
@@ -372,6 +502,71 @@ mod tests {
         assert_eq!(
             config["tools"]["files"]["folder"].as_str(),
             Some("/d/files")
+        );
+    }
+
+    fn driver_config() -> toml::Table {
+        let ports = Ports {
+            runner: 1111,
+            web: 2222,
+            site: 5555,
+        };
+        driver_config_text(Path::new("/d"), "http://model", &ports, &[7001, 7002])
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_driver_uses_both_executors_by_name() {
+        let executors = driver_config()["executors"].as_table().unwrap().clone();
+        assert_eq!(executors.len(), 2);
+        assert_eq!(
+            executors[ALPHA]["url"].as_str(),
+            Some("ws://127.0.0.1:7001/tools")
+        );
+        assert_eq!(
+            executors[BETA]["url"].as_str(),
+            Some("ws://127.0.0.1:7002/tools")
+        );
+    }
+
+    #[test]
+    fn the_driver_keeps_its_memory_and_has_no_other_tools_of_its_own() {
+        let config = driver_config();
+        let tools = config["tools"].as_table().unwrap();
+        assert_eq!(tools.keys().collect::<Vec<_>>(), ["memory"]);
+        assert_eq!(tools["memory"]["folder"].as_str(), Some("/d/memory"));
+    }
+
+    #[test]
+    fn the_driver_calls_the_keyword_model_and_listens_where_it_is_asked() {
+        let config = driver_config();
+        assert_eq!(config["agent"]["api_base"].as_str(), Some("http://model"));
+        assert_eq!(config["runner"]["listen"].as_str(), Some("127.0.0.1:1111"));
+        assert_eq!(
+            config["ui"]["runner_url"].as_str(),
+            Some("ws://127.0.0.1:1111/ws")
+        );
+    }
+
+    #[test]
+    fn an_executor_listens_on_its_port_with_the_tools_it_is_given() {
+        let config: toml::Table = executor_config_text(7001, TIME_TOOLS).parse().unwrap();
+        assert_eq!(
+            config["executor"]["listen"].as_str(),
+            Some("127.0.0.1:7001")
+        );
+        assert!(config["tools"].as_table().unwrap().contains_key("time"));
+    }
+
+    #[test]
+    fn the_alpha_executor_serves_one_folder() {
+        let config: toml::Table = executor_config_text(1, &files_tools(Path::new("/d/alpha")))
+            .parse()
+            .unwrap();
+        assert_eq!(
+            config["tools"]["files"]["folder"].as_str(),
+            Some("/d/alpha")
         );
     }
 

@@ -6,6 +6,10 @@ use serde_json::{Value, json};
 use crate::fake_anthropic::{Reply, Responder, ToolCall};
 
 pub const HELPER: &str = "helper";
+pub const ALPHA: &str = "alpha";
+pub const BETA: &str = "beta";
+const ALPHA_FILE_LIST: &str = "alpha_file_list";
+const BETA_GET_TIME: &str = "beta_get_time";
 const ASK_AGENT: &str = "ask_agent";
 const WAIT_FOR_AGENTS: &str = "wait_for_agents";
 const PEER_HEADER: &str = "[Reply from agent \"";
@@ -47,7 +51,19 @@ struct Plan {
     input: Value,
 }
 
-const RULES: [Rule; 19] = [
+const RULES: [Rule; 21] = [
+    Rule {
+        keywords: &[ALPHA],
+        tool: ALPHA_FILE_LIST,
+        example: "\"list the files on alpha\" lists a folder of the alpha executor",
+        plan: plan_list,
+    },
+    Rule {
+        keywords: &[BETA],
+        tool: BETA_GET_TIME,
+        example: "\"what time is it on beta?\" reads the clock of the beta executor",
+        plan: plan_get_time,
+    },
     Rule {
         keywords: &["ask", "helper", "delegate"],
         tool: ASK_AGENT,
@@ -679,7 +695,9 @@ fn text_of(content: &Value) -> String {
 mod tests {
     use super::*;
 
-    const ALL_TOOLS: [&str; 20] = [
+    const ALL_TOOLS: [&str; 22] = [
+        "alpha_file_list",
+        "beta_get_time",
         "ask_agent",
         "wait_for_agents",
         "service_status",
@@ -1193,6 +1211,35 @@ mod tests {
             called("[Reply from agent \"x status").name,
             "service_status"
         );
+    }
+
+    #[test]
+    fn alpha_is_asked_to_list_its_files() {
+        let call = called("list the files on alpha");
+        assert_eq!(call.name, "alpha_file_list");
+        assert_eq!(call.input, json!({"folder": "."}));
+    }
+
+    #[test]
+    fn beta_is_asked_for_the_time() {
+        let call = called("what time is it on beta?");
+        assert_eq!(call.name, "beta_get_time");
+        assert_eq!(call.input, json!({}));
+    }
+
+    #[test]
+    fn a_message_not_naming_an_executor_leaves_its_tools_alone() {
+        assert_eq!(called("list the files").name, "file_list");
+        assert_eq!(called("what time is it").name, "get_time");
+    }
+
+    #[test]
+    fn executor_tools_are_not_tried_when_not_offered() {
+        let request = request(
+            &["file_list"],
+            json!([{"role": "user", "content": [{"type": "text", "text": "list alpha"}]}]),
+        );
+        assert_eq!(respond(&request).tool_call.unwrap().name, "file_list");
     }
 
     fn example_of(tool: &str) -> &'static str {

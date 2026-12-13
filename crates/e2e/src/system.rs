@@ -142,6 +142,7 @@ fn typed_input(lines: &[&str]) -> String {
 
 pub struct Binaries {
     pub runner: PathBuf,
+    pub executor: PathBuf,
     pub ui_linux: PathBuf,
 }
 
@@ -164,6 +165,7 @@ impl Binaries {
         let messages = run_quietly(cargo.current_dir(workspace_root()), "cargo build").await?;
         Ok(Self {
             runner: built_executable(&messages, "runner")?,
+            executor: built_executable(&messages, "executor")?,
             ui_linux: built_executable(&messages, "ui-linux")?,
         })
     }
@@ -321,6 +323,18 @@ pub fn runner_command(binary: &Path, config: &Path) -> Command {
 
 fn spawn_web(binary: &Path, config: &Path) -> anyhow::Result<Child> {
     spawn_service(web_command(binary, config), "ui-linux web")
+}
+
+pub fn host_command(binary: &Path, config: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .arg("--config")
+        .arg(config)
+        .arg("host")
+        .env("ANTHROPIC_API_KEY", API_KEY)
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .env("RUST_LOG", "warn");
+    command
 }
 
 pub fn web_command(binary: &Path, config: &Path) -> Command {

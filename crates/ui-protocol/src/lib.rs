@@ -17,6 +17,7 @@ mod encode;
 pub mod page_config;
 pub mod reply;
 pub mod server;
+pub mod tool_host;
 mod wire;
 
 use alloc::string::String;

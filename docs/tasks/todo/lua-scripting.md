@@ -5,7 +5,7 @@ This is stage 2 of the path in [`docs/architecture.md`](../../architecture.md) (
 - the agent explores the device and writes small Lua tools for it
 - later, the scripts and their call log become the spec for plain Rust tools, flashed by [`ota-updates.md`](ota-updates.md)
 
-Scripts must run **with no compile step**, on the device itself, in autonomous mode. They must also work when a UI drives the runner ([`ui-drives-runners.md`](ui-drives-runners.md)).
+Scripts must run **with no compile step**, on the device itself, in autonomous mode. They must also work when a UI drives the runner ([`ui-drives-runners.md`](../done/ui-drives-runners.md)).
 
 ## Design already decided
 

@@ -1,0 +1,23 @@
+[package]
+name = "ui-host"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["send"]
+send = ["runner/send"]
+
+[dependencies]
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+futures-channel = { version = "0.3.34", features = ["sink"] }
+futures-util = { version = "0.3.34", features = ["sink"] }
+llm = { version = "0.1.0", path = "../llm", default-features = false }
+runner = { version = "0.1.0", path = "../runner", default-features = false }
+serde_json = "1.0.157"
+ui-protocol = { version = "0.1.0", path = "../ui-protocol" }
+
+[dev-dependencies]
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["macros", "rt", "time"] }

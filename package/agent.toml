@@ -92,6 +92,14 @@ allowed_origins = ["http://127.0.0.1:7800"]
 # description = "Reads the logs and status of this machine's services."
 # deadline_seconds = 600
 
+# executors: for `ui-linux host`, which runs the agent in its own process and offers the tools of
+# these executors, each under the name <executor>_<tool>. An executor is the `executor` binary,
+# started with a config file with an [executor] section (listen = "<address>:<port>", and
+# allowed_origins as for [runner]) and the [tools.*] it serves; it needs no [agent]. The host
+# waits up to 10 seconds for each executor at startup, then keeps reconnecting if one drops.
+# [executors.kitchen]
+# url = "ws://192.168.1.20:7821/tools"
+
 # Read by ui-linux. `web` serves the page and tells it runner_url; the page then talks to
 # the runner itself, so runner_url must be reachable from the browser's machine.
 [ui]
