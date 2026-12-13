@@ -75,7 +75,7 @@ pub trait Board {
     async fn open_memory(&mut self) -> anyhow::Result<&'static Self::Memory>;
     async fn open_files(&mut self) -> anyhow::Result<&'static Self::Files>;
     fn open_chip(&mut self) -> anyhow::Result<Self::Chip>;
-    fn open_sniffer(&mut self) -> Self::Sniffer;
+    fn open_sniffer(&mut self) -> anyhow::Result<Self::Sniffer>;
 }
 
 /// The agent, and the servers the chip's crate runs each in a task of its own.
@@ -162,7 +162,7 @@ async fn open_parts<B: Board>(board: &mut B, kits: &ToolsConfig) -> anyhow::Resu
         memory,
         files,
         chip: kits.status.as_ref().map(|_| board.open_chip()).transpose()?,
-        sniffer: kits.sniff.as_ref().map(|_| board.open_sniffer()),
+        sniffer: kits.sniff.as_ref().map(|_| board.open_sniffer()).transpose()?,
     })
 }
 

@@ -51,6 +51,7 @@ struct Failures {
     memory: bool,
     files: bool,
     chip: bool,
+    sniffer: bool,
 }
 
 struct FakeBoard {
@@ -93,9 +94,9 @@ impl Board for FakeBoard {
         Ok(ChipSpy::default())
     }
 
-    fn open_sniffer(&mut self) -> Self::Sniffer {
-        self.opened.borrow_mut().push("sniffer");
-        SnifferSpy::default()
+    fn open_sniffer(&mut self) -> anyhow::Result<Self::Sniffer> {
+        self.open("sniffer", self.failures.sniffer)?;
+        Ok(SnifferSpy::default())
     }
 }
 
@@ -278,6 +279,18 @@ async fn a_chip_that_will_not_open_stops_the_start() {
     assert_eq!(
         start_error("[tools.status]\n", failures).await,
         "the chip would not open"
+    );
+}
+
+#[tokio::test]
+async fn a_sniffer_that_will_not_open_stops_the_start() {
+    let failures = Failures {
+        sniffer: true,
+        ..Failures::default()
+    };
+    assert_eq!(
+        start_error("[tools.sniff]\n", failures).await,
+        "the sniffer would not open"
     );
 }
 
