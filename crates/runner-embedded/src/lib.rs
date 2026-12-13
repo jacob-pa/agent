@@ -22,4 +22,5 @@ mod ram_flash;
 pub mod secrets;
 pub mod time;
 pub mod tools;
+pub mod websocket;
 pub mod window;
