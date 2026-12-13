@@ -88,7 +88,8 @@ mod tests {
         on_stack(async |stack| {
             let known = [("printer.lan", Ipv4Addr::new(10, 0, 0, 9))];
             let (network, host) = (EmbassyNetwork::new(stack), Host::parse(name).unwrap());
-            let Either::Second(found) = select(serve_dns(stack, &known), network.lookup(&host)).await;
+            let Either::Second(found) =
+                select(serve_dns(stack, &known), network.lookup(&host)).await;
             found
         })
         .await
@@ -113,7 +114,10 @@ mod tests {
     #[tokio::test]
     async fn a_name_the_server_does_not_know_fails_the_lookup() {
         let error = lookup("nowhere.lan").await.unwrap_err();
-        assert_eq!(error.to_string(), "looking up nowhere.lan: the lookup failed");
+        assert_eq!(
+            error.to_string(),
+            "looking up nowhere.lan: the lookup failed"
+        );
     }
 
     #[tokio::test]
@@ -131,7 +135,10 @@ mod tests {
     #[tokio::test]
     async fn a_ping_that_cannot_be_sent_says_why() {
         let error = echo(IpAddr::V4(Ipv4Addr::UNSPECIFIED)).await.unwrap_err();
-        assert_eq!(error.to_string(), "pinging 0.0.0.0: SocketSendError(NoRoute)");
+        assert_eq!(
+            error.to_string(),
+            "pinging 0.0.0.0: SocketSendError(NoRoute)"
+        );
     }
 
     #[tokio::test]

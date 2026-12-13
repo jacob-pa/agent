@@ -72,4 +72,3 @@ pub fn answering() -> Vec<u8> {
         ServerMsg::TurnDone,
     ])
 }
-

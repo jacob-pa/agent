@@ -79,10 +79,8 @@ mod tests {
     use super::*;
     use crate::loopback::{ADDRESS, on_stack, serve_dns, serve_udp};
 
-    const KNOWN: [(&str, Ipv4Addr); 2] = [
-        ("time.lan", ADDRESS),
-        ("zero.lan", Ipv4Addr::UNSPECIFIED),
-    ];
+    const KNOWN: [(&str, Ipv4Addr); 2] =
+        [("time.lan", ADDRESS), ("zero.lan", Ipv4Addr::UNSPECIFIED)];
 
     async fn exchange(host: &str, answer: Vec<u8>) -> Result<Vec<u8>, String> {
         on_stack(async |stack| {

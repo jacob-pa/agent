@@ -109,7 +109,10 @@ mod tests {
     ) -> anyhow::Result<Vec<Datagram>> {
         on_stack(async |stack| {
             let lan = EmbassyMulticast::new(stack);
-            let found = select(serve_udp(stack, PORT, replies), lan.exchange(exchange(group)));
+            let found = select(
+                serve_udp(stack, PORT, replies),
+                lan.exchange(exchange(group)),
+            );
             let Either::Second(found) = found.await;
             found
         })
@@ -141,9 +144,11 @@ mod tests {
 
     #[tokio::test]
     async fn stops_listening_once_it_holds_as_many_as_it_keeps() {
-        let found = run(ADDRESS.octets(), |_| vec![b"me".to_vec(); MAX_DATAGRAMS + 4])
-            .await
-            .unwrap();
+        let found = run(ADDRESS.octets(), |_| {
+            vec![b"me".to_vec(); MAX_DATAGRAMS + 4]
+        })
+        .await
+        .unwrap();
         assert_eq!(found.len(), MAX_DATAGRAMS);
     }
 

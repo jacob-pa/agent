@@ -95,7 +95,10 @@ mod tests {
             wifi_ssid: None,
             ..built()
         };
-        assert_eq!(refusal(built), "WIFI_SSID was not set when the firmware was built");
+        assert_eq!(
+            refusal(built),
+            "WIFI_SSID was not set when the firmware was built"
+        );
     }
 
     #[test]
@@ -104,7 +107,10 @@ mod tests {
             wifi_password: Some(""),
             ..built()
         };
-        assert_eq!(refusal(built), "WIFI_PASSWORD was not set when the firmware was built");
+        assert_eq!(
+            refusal(built),
+            "WIFI_PASSWORD was not set when the firmware was built"
+        );
     }
 
     #[test]
@@ -113,7 +119,10 @@ mod tests {
             api_key: "",
             ..built()
         };
-        assert_eq!(refusal(built), "ANTHROPIC_API_KEY was not set when the firmware was built");
+        assert_eq!(
+            refusal(built),
+            "ANTHROPIC_API_KEY was not set when the firmware was built"
+        );
     }
 
     #[test]

@@ -305,8 +305,8 @@ mod tests {
     #[tokio::test]
     async fn stops_reading_when_the_sink_has_enough() {
         let body = vec![b'x'; 3 * CHUNK_BUFFER];
-        let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len())
-            .into_bytes();
+        let mut response =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
         response.extend_from_slice(&body);
         let sink = Collect {
             chunks_before_stopping: Some(0),
@@ -377,7 +377,11 @@ mod tests {
     async fn an_error_body_cut_short_says_it_could_not_be_read() {
         let response = b"HTTP/1.1 400 Bad Request\r\nContent-Length: 50\r\n\r\nshort";
         let exchange = post_ending(URL, (response, Ending::Reset), Collect::default()).await;
-        assert!(failure(exchange).body.starts_with("(the error body could not be read: "));
+        assert!(
+            failure(exchange)
+                .body
+                .starts_with("(the error body could not be read: ")
+        );
     }
 
     #[tokio::test]

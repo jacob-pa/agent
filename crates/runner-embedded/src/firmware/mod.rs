@@ -161,8 +161,16 @@ async fn open_parts<B: Board>(board: &mut B, kits: &ToolsConfig) -> anyhow::Resu
     Ok(Parts {
         memory,
         files,
-        chip: kits.status.as_ref().map(|_| board.open_chip()).transpose()?,
-        sniffer: kits.sniff.as_ref().map(|_| board.open_sniffer()).transpose()?,
+        chip: kits
+            .status
+            .as_ref()
+            .map(|_| board.open_chip())
+            .transpose()?,
+        sniffer: kits
+            .sniff
+            .as_ref()
+            .map(|_| board.open_sniffer())
+            .transpose()?,
     })
 }
 
@@ -200,7 +208,9 @@ fn device_tools<B: Board>(
 fn network_tools<B: Board>(board: &B, kits: &ToolsConfig) -> Vec<Box<dyn AnyTool>> {
     let mut tools: Vec<Box<dyn AnyTool>> = Vec::new();
     if kits.discover.is_some() {
-        tools.push(Box::new(DiscoverTool::new(EmbassyMulticast::new(board.stack()))));
+        tools.push(Box::new(DiscoverTool::new(EmbassyMulticast::new(
+            board.stack(),
+        ))));
     }
     if kits.network.is_some() {
         let network = leak(EmbassyNetwork::new(board.stack()));

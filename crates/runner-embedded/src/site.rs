@@ -146,7 +146,8 @@ mod tests {
 
     #[tokio::test]
     async fn answers_other_methods_with_what_respond_decides() {
-        let request = b"POST / HTTP/1.1\r\nHost: device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let request =
+            b"POST / HTTP/1.1\r\nHost: device\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let (served, _) = while_served(request).await;
         let served = served.unwrap();
         assert!(served.starts_with("HTTP/1.1 405"));

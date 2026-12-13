@@ -1,7 +1,7 @@
 //! The runner on a microcontroller, for any chip embassy-net runs on. It holds the agent's tools,
 //! its client for the [`agents`] it may ask, its [`config`], the servers for chats and websites
-//! and the [`firmware`] that starts them all; a chip's crate supplies only a [`board::Board`] and
-//! the tasks embassy needs. It builds and tests on the host, the sockets on a real embassy-net
+//! and the [`firmware`] that starts them all; a chip's crate supplies only a
+//! [`firmware::Board`] and the tasks embassy needs. It builds and tests on the host, the sockets on a real embassy-net
 //! stack over a loopback driver. Use the network tools only on networks you own or may test.
 
 #![cfg_attr(not(test), no_std)]

@@ -132,10 +132,7 @@ fn secrets() -> Secrets {
 }
 
 /// Starts the firmware with `tools` and `failures`, giving what it started and the parts opened.
-async fn started(
-    tools: &str,
-    failures: Failures,
-) -> (anyhow::Result<Firmware>, Vec<&'static str>) {
+async fn started(tools: &str, failures: Failures) -> (anyhow::Result<Firmware>, Vec<&'static str>) {
     let config = config(tools);
     on_stack(async |stack| {
         let board = FakeBoard::new(stack, failures);
@@ -236,8 +233,8 @@ async fn every_kit_opens_its_part_and_starts_its_servers() {
 async fn ports_to_serve_are_not_listened_on_without_the_files_kit() {
     let config = config("[tools.files]\nserve_ports = [80]\n");
     let sites = leak(Sites::new(config.site_ports().to_vec()));
-    let servers = on_stack(async |stack| site_servers::<FlashFiles<RamFlash>>(stack, sites, None))
-        .await;
+    let servers =
+        on_stack(async |stack| site_servers::<FlashFiles<RamFlash>>(stack, sites, None)).await;
     assert!(servers.is_empty());
 }
 

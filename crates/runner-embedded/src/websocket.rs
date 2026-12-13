@@ -46,8 +46,7 @@ impl ClientServer {
         let (mut rx, mut tx) = ([0; TCP_BUFFER], [0; TCP_BUFFER]);
         match Server::new(&router, &config, &mut http)
             .listen_and_serve(task, self.stack, self.port, &mut rx, &mut tx)
-            .await
-        {}
+            .await {}
     }
 }
 
@@ -177,11 +176,16 @@ mod tests {
         request: &[u8],
         client: impl AsyncFnOnce(&mut TcpSocket<'static>) -> T,
     ) -> T {
-        beside_server(hub, async |stack| client(&mut open(stack, request).await).await).await
+        beside_server(hub, async |stack| {
+            client(&mut open(stack, request).await).await
+        })
+        .await
     }
 
     fn upgrade(origin: Option<&str>) -> Vec<u8> {
-        let origin = origin.map_or(String::new(), |origin| alloc::format!("Origin: {origin}\r\n"));
+        let origin = origin.map_or(String::new(), |origin| {
+            alloc::format!("Origin: {origin}\r\n")
+        });
         alloc::format!(
             "GET /ws HTTP/1.1\r\nHost: runner\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{origin}\r\n"
@@ -200,7 +204,12 @@ mod tests {
             }
         }
         frame.extend_from_slice(&mask);
-        frame.extend(payload.iter().zip(mask.iter().cycle()).map(|(byte, key)| byte ^ key));
+        frame.extend(
+            payload
+                .iter()
+                .zip(mask.iter().cycle())
+                .map(|(byte, key)| byte ^ key),
+        );
         frame
     }
 
@@ -211,7 +220,13 @@ mod tests {
             socket.read_exact(&mut byte).await.unwrap();
             head.push(byte[0]);
         }
-        String::from_utf8(head).unwrap().lines().next().unwrap().trim_end().into()
+        String::from_utf8(head)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .trim_end()
+            .into()
     }
 
     async fn read_message(socket: &mut TcpSocket<'static>) -> ServerMsg {
