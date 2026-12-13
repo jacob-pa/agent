@@ -15,12 +15,11 @@
 //! chip. The serial log prints the device's address once DHCP is done; point a client at
 //! `ws://<address>:<listen_port>/ws`, with the port from `[runner]`.
 //!
-//! Without a CA certificate the device refuses to call the API. The certificate is the DER root
-//! of the API host's chain: run `openssl s_client -connect <api host>:443 -showcerts` on a
-//! network without a TLS-inspecting proxy and convert the last certificate with
-//! `openssl x509 -outform der`. embedded-tls checks the chain and checks the host against the
-//! certificate's Common Name only, so Gemini's wildcard `*.googleapis.com` may be rejected. The
-//! chip has no clock of its own, so expiry is not checked. TLS 1.3 only. With `[tools.time]` the
+//! Without a CA certificate the device refuses to call the API; `script/deploy-esp32.sh` fetches
+//! it. embedded-tls checks that it signed the last certificate the API host sends, which is often
+//! cross-signed by an older root, so it is that certificate's issuer, in DER. It checks the host
+//! against the server certificate's Common Name only, and Gemini's names another host
+//! (`upload.video.google.com`), so Gemini is rejected. The chip has no clock of its own, so expiry is not checked. TLS 1.3 only. With `[tools.time]` the
 //! firmware asks an SNTP server for the time in the background, every few hours.
 //!
 //! The agent's memory notes and files live in the `memory` and `files` partitions of
