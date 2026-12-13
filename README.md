@@ -33,6 +33,8 @@ Settings, including the provider, ports and which tools the agent gets, are in [
 
 To try it without an API key, run `script/demo.sh` (the web page) or `script/demo.sh term` (the terminal chat); [`crates/e2e/src/bin/demo.rs`](crates/e2e/src/bin/demo.rs) says what it does.
 
+To run it on an ESP32-C3 plugged into USB, run [`script/deploy-esp32.sh`](script/deploy-esp32.sh): it builds and flashes the firmware, waits for the board to report its address and opens the terminal chat with it. Under WSL it shares the board from Windows with usbipd-win first. `script/deploy-esp32.sh --connect` reopens the chat with the chip still running, without flashing it. It reads the Wi-Fi and API secrets from the environment or from `~/.config/agent/esp32.env`, as `NAME=value` lines; the script's header lists them.
+
 ## Where to look
 
 - Tools: each module under `crates/runner/src/tools/`, `crates/runner-linux/src/tools/` and `crates/runner-esp32/src/tools/` describes its tool to the model in its `Tool` impl: a description and a typed `Input` whose schema is generated. Adding one: the `runner` crate docs.
