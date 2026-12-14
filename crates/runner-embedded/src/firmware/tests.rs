@@ -153,7 +153,8 @@ async fn tool_names(tools: &str) -> Vec<String> {
         let clock = time.map(|time| time.clock as &'static dyn WallClock);
         let sites = leak(Sites::new(config.site_ports().to_vec()));
         let parts = open_parts(&mut board, &config.tools).await.unwrap();
-        let mut tools = device_tools(&board, hub, &config.tools, parts, sites, clock);
+        let mut tools = device_tools(&board, &config.tools, parts, sites, clock);
+        tools.extend(agent_tools_of_the_hub(hub, &config.tools, clock));
         peer_links(&board, hub, &config.tools, &mut tools).unwrap();
         Toolbox::new(tools)
             .definitions()
@@ -326,4 +327,82 @@ async fn the_time_keeper_asks_its_server_for_the_time() {
     })
     .await;
     assert_eq!(asked, crate::time::sntp::PACKET_BYTES);
+}
+
+const EXECUTOR: &str = "[executor]\nlisten_port = 7821\nallowed_origins = [\"http://host.lan\"]\n";
+
+fn executor_config(tools: &str) -> ExecutorConfig {
+    let config: ExecutorConfig = toml::from_str(&format!("{EXECUTOR}{tools}")).unwrap();
+    config.check().unwrap();
+    config
+}
+
+async fn executor_firmware(tools: &str, failures: Failures) -> anyhow::Result<ExecutorFirmware> {
+    let config = executor_config(tools);
+    on_stack(async |stack| start_executor(FakeBoard::new(stack, failures), config).await).await
+}
+
+fn names_of(firmware: &ExecutorFirmware) -> Vec<String> {
+    let mut names: Vec<String> = firmware
+        .tools
+        .toolbox
+        .definitions()
+        .into_iter()
+        .map(|spec| spec.name)
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn an_executor_with_no_kits_has_no_tools() {
+    let firmware = executor_firmware("", Failures::default()).await.unwrap();
+    assert!(names_of(&firmware).is_empty());
+    assert!(firmware.sites.is_empty());
+    assert!(firmware.time.is_none());
+}
+
+#[tokio::test]
+async fn an_executor_serves_the_tools_of_the_kits_and_none_of_the_agents() {
+    let tools = "[tools.status]\n[tools.memory]\n[tools.files]\n[tools.time]\n";
+    let firmware = executor_firmware(tools, Failures::default()).await.unwrap();
+    let names = names_of(&firmware);
+    assert!(names.contains(&"chip_status".to_string()), "{names:?}");
+    assert!(names.contains(&"get_time".to_string()), "{names:?}");
+    assert!(names.contains(&"file_read".to_string()), "{names:?}");
+    assert!(names.contains(&"memory_get".to_string()), "{names:?}");
+    for agents_only in ["wake_after", "wake_at", "shutdown", "ask_agent"] {
+        assert!(!names.contains(&agents_only.to_string()), "{names:?}");
+    }
+    assert!(firmware.time.is_some());
+}
+
+#[tokio::test]
+async fn an_executor_listens_on_its_port_for_its_origins() {
+    let firmware = executor_firmware("", Failures::default()).await.unwrap();
+    assert_eq!(firmware.tools.port, 7821);
+    assert_eq!(firmware.tools.clients.allowed_origins, ["http://host.lan"]);
+}
+
+#[tokio::test]
+async fn an_executor_serves_a_site_for_each_port() {
+    let tools = "[tools.files]\nserve_ports = [80, 8080]\n";
+    let firmware = executor_firmware(tools, Failures::default()).await.unwrap();
+    let ports: Vec<u16> = firmware.sites.iter().map(|site| site.port).collect();
+    assert_eq!(ports, [80, 8080]);
+}
+
+#[tokio::test]
+async fn an_executor_part_that_will_not_open_stops_it_starting() {
+    let failures = Failures {
+        chip: true,
+        ..Failures::default()
+    };
+    let error = executor_firmware("[tools.status]\n", failures).await.err();
+    assert_eq!(error.unwrap().to_string(), "the chip would not open");
+}
+
+#[test]
+fn the_executor_needs_no_more_sockets_than_the_chat_server() {
+    assert_eq!(crate::executor::SOCKETS, crate::websocket::SOCKETS);
 }

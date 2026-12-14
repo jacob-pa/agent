@@ -6,7 +6,7 @@ How the provider, the runner and the UIs connect, and who runs the agent in each
 
 - **Provider**: the model's API (Anthropic, OpenAI or Gemini), reached over HTTPS through the `llm` crate.
 - **Runner**: a device that has tools and runs the agent loop on them: a Linux machine (`runner-linux`) or an ESP32-C3 (`runner-esp32`, on `runner-embedded`). It holds the session (`runner`).
-- **Executor**: a device that only runs tools for an agent somewhere else: the `executor` binary of `runner-linux`. It has no session, model or provider key.
+- **Executor**: a device that only runs tools for an agent somewhere else: the `executor` binary of `runner-linux`, or the ESP32 firmware built with `--features executor` (`package/esp32-executor.toml`). It has no session, model or provider key.
 - **UI**: the terminal chat and the web page (`ui-linux`, `ui-web`, sharing `ui-lib`). They show what a runner sends. `ui-linux host` also runs the agent itself, with executors' tools (`ui-host`).
 - **Peers**: other runners that a runner asks for help with `ask_agent`, as one client of theirs.
 

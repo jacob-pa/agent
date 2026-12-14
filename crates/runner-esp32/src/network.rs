@@ -20,11 +20,11 @@ pub fn random_u64() -> u64 {
     (u64::from(rng.random()) << 32) | u64::from(rng.random())
 }
 
-pub async fn announce(stack: Stack<'static>, port: u16) {
+pub async fn announce(stack: Stack<'static>, port: u16, path: &str) {
     stack.wait_config_up().await;
     if let Some(config) = stack.config_v4() {
         log::info!(
-            "runner listening on ws://{}:{port}/ws",
+            "runner listening on ws://{}:{port}/{path}",
             config.address.address()
         );
     }

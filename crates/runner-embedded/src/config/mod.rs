@@ -37,6 +37,16 @@ pub struct Config {
     pub tools: ToolsConfig,
 }
 
+/// The settings of the executor firmware, from `package/esp32-executor.toml`: an executor serves
+/// its tools to a host that runs the agent, so it has no agent, provider or key.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutorConfig {
+    pub executor: RunnerConfig,
+    #[serde(default)]
+    pub tools: ToolsConfig,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RunnerConfig {
     pub listen_port: u16,
@@ -95,29 +105,55 @@ impl Config {
     }
 
     pub fn site_ports(&self) -> &[u16] {
-        self.tools
-            .files
-            .as_ref()
-            .map_or(&[], |files| &files.serve_ports)
+        self.tools.site_ports()
     }
 
     fn check_site_ports(&self) -> Result<(), String> {
-        let ports = self.site_ports();
-        if ports.len() > MAX_SITE_PORTS {
+        check_site_ports(self.site_ports(), self.runner.listen_port)
+    }
+}
+
+impl ExecutorConfig {
+    pub fn check(&self) -> Result<(), String> {
+        if self.tools.agents.is_some() {
+            return Err(refused_without_an_agent("agents"));
+        }
+        if self.tools.shutdown.is_some() {
+            return Err(refused_without_an_agent("shutdown"));
+        }
+        check_site_ports(self.site_ports(), self.executor.listen_port)
+    }
+
+    pub fn site_ports(&self) -> &[u16] {
+        self.tools.site_ports()
+    }
+}
+
+fn refused_without_an_agent(kit: &str) -> String {
+    format!("[tools.{kit}] needs an agent, which an executor does not have")
+}
+
+impl ToolsConfig {
+    fn site_ports(&self) -> &[u16] {
+        self.files.as_ref().map_or(&[], |files| &files.serve_ports)
+    }
+}
+
+fn check_site_ports(ports: &[u16], listen_port: u16) -> Result<(), String> {
+    if ports.len() > MAX_SITE_PORTS {
+        return Err(format!(
+            "[tools.files].serve_ports lists {} ports, but the chip serves at most {MAX_SITE_PORTS}",
+            ports.len()
+        ));
+    }
+    for (index, port) in ports.iter().enumerate() {
+        if *port == listen_port || ports[..index].contains(port) {
             return Err(format!(
-                "[tools.files].serve_ports lists {} ports, but the chip serves at most {MAX_SITE_PORTS}",
-                ports.len()
+                "[tools.files].serve_ports lists port {port} twice or as the runner's listen_port"
             ));
         }
-        for (index, port) in ports.iter().enumerate() {
-            if *port == self.runner.listen_port || ports[..index].contains(port) {
-                return Err(format!(
-                    "[tools.files].serve_ports lists port {port} twice or as the runner's listen_port"
-                ));
-            }
-        }
-        Ok(())
     }
+    Ok(())
 }
 
 fn check_agents(agents: &BTreeMap<String, PeerSettings>) -> Result<(), String> {
@@ -339,5 +375,61 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../package/esp32.toml");
         let config = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(config.check(), Ok(()));
+    }
+
+    const EXECUTOR: &str = "[executor]\nlisten_port = 7821\n";
+
+    fn executor(tools: &str) -> Result<ExecutorConfig, toml::de::Error> {
+        toml::from_str(&format!("{EXECUTOR}{tools}"))
+    }
+
+    #[test]
+    fn an_executor_needs_only_a_port() {
+        let config = executor("").unwrap();
+        assert_eq!(config.executor.listen_port, 7821);
+        assert_eq!(config.tools, ToolsConfig::default());
+        assert_eq!(config.check(), Ok(()));
+    }
+
+    #[test]
+    fn an_executor_has_no_agent_section() {
+        let error =
+            toml::from_str::<ExecutorConfig>("[agent]\nmodel = \"m\"\n[executor]\nlisten_port = 1")
+                .unwrap_err();
+        assert!(error.to_string().contains("unknown field `agent`"));
+    }
+
+    #[test]
+    fn an_executor_without_a_port_is_refused() {
+        assert!(toml::from_str::<ExecutorConfig>("[executor]\n").is_err());
+    }
+
+    #[test]
+    fn an_executor_serves_the_tools_it_lists() {
+        let config = executor("[tools.network]\n[tools.files]\nserve_ports = [80]\n").unwrap();
+        assert!(config.tools.network.is_some());
+        assert_eq!(config.site_ports(), [80]);
+        assert_eq!(config.check(), Ok(()));
+    }
+
+    #[test]
+    fn an_executor_refuses_the_kits_that_need_an_agent() {
+        let agents = executor("[tools.agents.a]\nurl = \"ws://a:1/ws\"\ndescription = \"d\"\n");
+        assert_eq!(
+            agents.unwrap().check(),
+            Err("[tools.agents] needs an agent, which an executor does not have".into())
+        );
+        assert_eq!(
+            executor("[tools.shutdown]\n").unwrap().check(),
+            Err("[tools.shutdown] needs an agent, which an executor does not have".into())
+        );
+    }
+
+    #[test]
+    fn an_executor_refuses_site_ports_that_clash_or_are_too_many() {
+        let own = executor("[tools.files]\nserve_ports = [7821]\n").unwrap();
+        assert!(own.check().unwrap_err().contains("port 7821 twice"));
+        let many = executor("[tools.files]\nserve_ports = [1, 2, 3]\n").unwrap();
+        assert!(many.check().unwrap_err().contains("lists 3 ports"));
     }
 }

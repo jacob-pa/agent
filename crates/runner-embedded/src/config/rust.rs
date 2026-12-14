@@ -12,7 +12,9 @@ use runner::clients::ClientsConfig;
 use runner::config::AgentConfig;
 use runner::tools::ask_agent::PeerSettings;
 
-use super::{Config, FilesSettings, NoSettings, RunnerConfig, TimeSettings, ToolsConfig};
+use super::{
+    Config, ExecutorConfig, FilesSettings, NoSettings, RunnerConfig, TimeSettings, ToolsConfig,
+};
 
 pub trait ToRust {
     fn to_rust(&self) -> String;
@@ -28,6 +30,16 @@ impl ToRust for Config {
         structure(
             "::runner_embedded::config::Config",
             &[("agent", agent), ("runner", runner), ("tools", tools)],
+        )
+    }
+}
+
+impl ToRust for ExecutorConfig {
+    fn to_rust(&self) -> String {
+        let ExecutorConfig { executor, tools } = self;
+        structure(
+            "::runner_embedded::config::ExecutorConfig",
+            &[("executor", executor), ("tools", tools)],
         )
     }
 }
@@ -408,5 +420,20 @@ mod tests {
             llm_config().to_rust()
         );
         assert_eq!(config.to_rust(), expected);
+    }
+
+    #[test]
+    fn an_executor_config_is_written_field_by_field() {
+        let config = ExecutorConfig {
+            executor: RunnerConfig {
+                listen_port: 7821,
+                clients: ClientsConfig::default(),
+            },
+            tools: ToolsConfig::default(),
+        };
+        let rust = config.to_rust();
+        assert!(rust.starts_with("::runner_embedded::config::ExecutorConfig { executor: "));
+        assert!(rust.contains("listen_port: 7821"));
+        assert!(rust.contains("tools: ::runner_embedded::config::ToolsConfig {"));
     }
 }

@@ -6,6 +6,11 @@ publish = false
 
 build = "build.rs"
 
+[features]
+# Builds the executor firmware, which serves its tools to a host that runs the agent, from
+# package/esp32-executor.toml, with no agent or provider code and no API key or CA certificate.
+executor = []
+
 [[bin]]
 name = "runner-esp32"
 path = "src/main.rs"

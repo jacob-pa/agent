@@ -2,6 +2,7 @@
 //! its peripherals and gives each server a task.
 
 use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use embassy_net::Stack;
@@ -24,7 +25,8 @@ use runner::tools::{AnyTool, Toolbox};
 use runner::{Hub, leak};
 
 use crate::agents::{LINK_SOCKETS, PeerLink, Requests};
-use crate::config::{Config, TimeSettings, ToolsConfig};
+use crate::config::{Config, ExecutorConfig, TimeSettings, ToolsConfig};
+use crate::executor::ToolServer;
 use crate::platform::clock::EmbassyClock;
 use crate::platform::credentials::ApiKey;
 use crate::platform::entropy::Entropy;
@@ -87,6 +89,13 @@ pub struct Firmware {
     pub time: Option<TimeKeeper>,
 }
 
+/// The tool server and the servers beside it, for a device that only runs tools for a host.
+pub struct ExecutorFirmware {
+    pub tools: ToolServer,
+    pub sites: Vec<SiteServer>,
+    pub time: Option<TimeKeeper>,
+}
+
 /// Keeps the agent's wall clock in step with an SNTP server.
 #[derive(Clone, Copy)]
 pub struct TimeKeeper {
@@ -112,7 +121,8 @@ pub async fn start<B: Board>(
     let parts = open_parts(&mut board, &config.tools).await?;
     let site_files = parts.files;
     let clock = time.map(|time| time.clock as &'static dyn WallClock);
-    let mut tools = device_tools(&board, hub, &config.tools, parts, sites, clock);
+    let mut tools = device_tools(&board, &config.tools, parts, sites, clock);
+    tools.extend(agent_tools_of_the_hub(hub, &config.tools, clock));
     let peers = peer_links(&board, hub, &config.tools, &mut tools)?;
     Ok(Firmware {
         clients: ClientServer {
@@ -125,6 +135,29 @@ pub async fn start<B: Board>(
         peers,
         time,
         agent: build_agent(&board, hub, config, secrets, Toolbox::new(tools)),
+    })
+}
+
+pub async fn start_executor<B: Board>(
+    mut board: B,
+    config: ExecutorConfig,
+) -> anyhow::Result<ExecutorFirmware> {
+    let stack = board.stack();
+    let time = start_clock(stack, &config.tools);
+    let sites = leak(Sites::new(config.site_ports().to_vec()));
+    let parts = open_parts(&mut board, &config.tools).await?;
+    let site_files = parts.files;
+    let clock = time.map(|time| time.clock as &'static dyn WallClock);
+    let tools = device_tools(&board, &config.tools, parts, sites, clock);
+    Ok(ExecutorFirmware {
+        tools: ToolServer {
+            stack,
+            toolbox: leak(Toolbox::new(tools)),
+            clients: leak(config.executor.clients),
+            port: config.executor.listen_port,
+        },
+        sites: site_servers(stack, sites, site_files),
+        time,
     })
 }
 
@@ -176,7 +209,6 @@ async fn open_parts<B: Board>(board: &mut B, kits: &ToolsConfig) -> anyhow::Resu
 
 fn device_tools<B: Board>(
     board: &B,
-    hub: &'static Hub,
     kits: &ToolsConfig,
     parts: Parts<B>,
     sites: &'static Sites,
@@ -187,12 +219,7 @@ fn device_tools<B: Board>(
     if let Some(chip) = parts.chip {
         tools.push(Box::new(status_tool(chip, clock)));
     }
-    tools.push(Box::new(WakeAfterTool::new(hub)));
-    if kits.shutdown.is_some() {
-        tools.push(Box::new(RestartableShutdownTool::new(hub)));
-    }
     if let Some(clock) = clock {
-        tools.push(Box::new(WakeAtTool::new(hub, clock)));
         tools.push(Box::new(GetTimeTool::new(clock)));
     }
     if let Some(memory) = parts.memory {
@@ -201,6 +228,22 @@ fn device_tools<B: Board>(
     if let Some(files) = parts.files {
         tools.extend(file_tools(files, Access::ReadWrite));
         tools.extend(site_tools(files, sites));
+    }
+    tools
+}
+
+// The tools that need the agent's session: they stay with the agent, so a host has its own.
+fn agent_tools_of_the_hub(
+    hub: &'static Hub,
+    kits: &ToolsConfig,
+    clock: Option<&'static dyn WallClock>,
+) -> Vec<Box<dyn AnyTool>> {
+    let mut tools: Vec<Box<dyn AnyTool>> = vec![Box::new(WakeAfterTool::new(hub))];
+    if kits.shutdown.is_some() {
+        tools.push(Box::new(RestartableShutdownTool::new(hub)));
+    }
+    if let Some(clock) = clock {
+        tools.push(Box::new(WakeAtTool::new(hub, clock)));
     }
     tools
 }

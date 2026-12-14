@@ -11,7 +11,7 @@ Done:
 - The e2e demo: executors `alpha` and `beta` driven by a `ui-linux host`, with keyword rules in `keyword_model.rs` and a test in `tests/demo.rs`.
 
 Left for other tasks:
-- [`esp32-executor.md`](../todo/esp32-executor.md): the chip's executor build, and the image size against the autonomous build.
+- [`esp32-executor.md`](esp32-executor.md): the chip's executor build, and the image size against the autonomous build.
 - [`web-agent-loop.md`](../todo/web-agent-loop.md): the same host in the page (wasm), with `localStorage` for the session.
 - An executor dialling out to the host, for NATs and the C3's client-only TLS stack ([`mutual-tls.md`](../todo/mutual-tls.md)). The link code takes any sink and stream of frames, so this needs only a listener on the host.
 

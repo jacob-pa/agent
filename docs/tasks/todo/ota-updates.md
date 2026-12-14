@@ -13,7 +13,7 @@ This is the step that turns a scripted prototype into its final form ([`docs/arc
 - **One partition table for every stage, set now.** OTA swaps app slots but cannot safely move partition boundaries. So the seed, scripted and final images must all boot on the same layout: `nvs`, `phy_init`, `otadata`, `ota_0`, `ota_1`, `files`, `memory`.
 - **Space is tight.** Two slots sized for today's image, plus 1 MB of `files` and 256 KB of `memory`, overshoot 4 MB by about 64 KB. Choose and record in `docs/decisions.md` one of:
   - shrink `files`
-  - shrink the image (an executor build, with no provider TLS, is much smaller; see [`esp32-executor.md`](esp32-executor.md))
+  - shrink the image (an executor build, with no provider TLS, is much smaller; see [`esp32-executor.md`](../done/esp32-executor.md))
   - target 8 MB boards
 - **Signed images.** Images are signed with ed25519. The private key stays with the developer or UI host. The public key is built into the firmware. The board refuses any image whose signature fails. The signing key stays outside the repo, like the API keys today.
 - **Safe swap.** The board:

@@ -60,6 +60,7 @@ lint_esp32() {
     RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy "${ESP32_CRATES[@]}" --target "$ESP32_TARGET" -- -D warnings
     RUSTFLAGS="$ESP32_LINT_FLAGS" cargo clippy -p llm -p runner --no-default-features --target "$ESP32_TARGET" -- -D warnings
     (cd "$ESP32_FIRMWARE" && cargo clippy --release -p runner-embedded -p runner-esp32 -- -D warnings)
+    (cd "$ESP32_FIRMWARE" && cargo clippy --release -p runner-esp32 --features executor -- -D warnings)
 }
 
 check_docs() {
@@ -100,10 +101,23 @@ build_wasm() {
 
 build_esp32() {
     step "Building the ESP32 firmware and checking it fits its partition"
-    (cd "$ESP32_FIRMWARE" && cargo build --release)
+    build_esp32_image runner-esp32.bin
+    step "Building the ESP32 executor firmware and checking it is smaller"
+    build_esp32_image runner-esp32-executor.bin --features executor
+    local release="$ESP32_FIRMWARE/target/$ESP32_TARGET/release"
+    if (( $(stat -c %s "$release/runner-esp32-executor.bin") >= $(stat -c %s "$release/runner-esp32.bin") )); then
+        echo "The executor firmware is not smaller than the autonomous one: it exists to shrink the image."
+        return 1
+    fi
+}
+
+build_esp32_image() {
+    local image=$1
+    shift
+    (cd "$ESP32_FIRMWARE" && cargo build --release "$@")
     (cd "$ESP32_FIRMWARE" && espflash save-image --chip esp32c3 \
-        "target/$ESP32_TARGET/release/runner-esp32" "target/$ESP32_TARGET/release/runner-esp32.bin")
-    check_esp32_image_fits "$ESP32_FIRMWARE/target/$ESP32_TARGET/release/runner-esp32.bin"
+        "target/$ESP32_TARGET/release/runner-esp32" "target/$ESP32_TARGET/release/$image")
+    check_esp32_image_fits "$ESP32_FIRMWARE/target/$ESP32_TARGET/release/$image"
 }
 
 check_esp32_image_fits() {

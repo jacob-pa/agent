@@ -1,0 +1,34 @@
+# The ESP32 executor firmware's settings: build it with `cargo build --release --features
+# executor` in crates/runner-esp32. An executor serves its tools to a host that runs the agent
+# (`ui-linux host`, with an [executors.<name>] url = "ws://<address>:<listen_port>/tools"), so it
+# has no [agent] section and needs no provider key or CA certificate, only WIFI_SSID and
+# WIFI_PASSWORD. Settings are read when the firmware is built, so a wrong or misspelt one fails
+# the build. See package/esp32.toml for what each kit does.
+
+[executor]
+# Required. The chip listens on every address it has, so anyone on its network who reaches this
+# port can use its tools. The host connects to ws://<address>:<port>/tools.
+listen_port = 7821
+# Browser pages (their origin) allowed to connect; clients that are not browsers send none and are
+# let in. No browser is let in unless listed.
+# allowed_origins = ["http://127.0.0.1:7800"]
+
+# The kits are those of package/esp32.toml, except agents and shutdown: they need an agent, and the
+# executor has none. Each [tools.<name>] section present gives the host that kit's tools.
+
+# status: chip_status reports the chip's temperature, heap, uptime, last reset and Wi-Fi link.
+[tools.status]
+
+# discover, scan, sniff, network: list them only on networks you own or may test.
+# [tools.discover]
+# [tools.scan]
+# [tools.sniff]
+# [tools.network]
+
+# time: asks an SNTP server for the time in the background, and gives get_time.
+# [tools.time]
+
+# memory, files: notes and files kept on the chip's flash.
+# [tools.memory]
+# [tools.files]
+# serve_ports = [80]

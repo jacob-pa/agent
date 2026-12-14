@@ -8,25 +8,25 @@ use esp_radio::wifi::{
     WifiController, WifiError,
 };
 use runner_embedded::radio::Radio;
-use runner_embedded::secrets::Secrets;
+use runner_embedded::secrets::WifiCredentials;
 
 const RECONNECT_DELAY_SECONDS: u64 = 5;
 
 pub fn start(
     wifi: WIFI<'static>,
-    secrets: &Secrets,
+    credentials: &WifiCredentials,
 ) -> anyhow::Result<(WifiController<'static>, Interface)> {
-    let config = ControllerConfig::default().with_initial_config(station_config(secrets)?);
+    let config = ControllerConfig::default().with_initial_config(station_config(credentials)?);
     let controller =
         WifiController::new(wifi, config).map_err(|error| anyhow!("starting Wi-Fi: {error:?}"))?;
     let station = Interface::try_station().ok_or_else(|| anyhow!("the Wi-Fi station is taken"))?;
     Ok((controller, station))
 }
 
-fn station_config(secrets: &Secrets) -> anyhow::Result<Config> {
-    let ssid = Ssid::try_from(secrets.wifi_ssid)
+fn station_config(credentials: &WifiCredentials) -> anyhow::Result<Config> {
+    let ssid = Ssid::try_from(credentials.ssid)
         .map_err(|error| anyhow!("WIFI_SSID is not a valid SSID: {error:?}"))?;
-    let password = Password::try_from(secrets.wifi_password)
+    let password = Password::try_from(credentials.password)
         .map_err(|error| anyhow!("WIFI_PASSWORD is not a valid password: {error:?}"))?;
     Ok(Config::Station(
         StationConfig::default()

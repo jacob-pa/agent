@@ -20,8 +20,8 @@ use runner::clients::ClientsConfig;
 
 pub const SERVER_TASKS: usize = 2;
 pub const SOCKETS: usize = SERVER_TASKS;
-const HTTP_BUFFER: usize = 2048;
-const TCP_BUFFER: usize = 2048;
+pub const HTTP_BUFFER: usize = 2048;
+pub const TCP_BUFFER: usize = 2048;
 const MESSAGE_BUFFER: usize = 8192;
 
 pub struct ClientServer {
@@ -50,7 +50,7 @@ impl ClientServer {
     }
 }
 
-fn admit(clients: &ClientsConfig, origin: &Origin) -> Result<(), StatusCode> {
+pub fn admit(clients: &ClientsConfig, origin: &Origin) -> Result<(), StatusCode> {
     if clients.admits(origin.0.as_deref()) {
         return Ok(());
     }
@@ -58,7 +58,7 @@ fn admit(clients: &ClientsConfig, origin: &Origin) -> Result<(), StatusCode> {
     Err(StatusCode::FORBIDDEN)
 }
 
-struct Origin(Option<Vec<u8>>);
+pub struct Origin(Option<Vec<u8>>);
 
 impl<'r, State> FromRequestParts<'r, State> for Origin {
     type Rejection = Infallible;
@@ -85,13 +85,13 @@ impl WebSocketCallback for Client {
     }
 }
 
-fn binary_sink<W: Write>(tx: SocketTx<W>) -> impl Sink<Vec<u8>, Error = W::Error> {
+pub fn binary_sink<W: Write>(tx: SocketTx<W>) -> impl Sink<Vec<u8>, Error = W::Error> {
     futures_util::sink::unfold(tx, async |mut tx, bytes: Vec<u8>| {
         tx.send_binary(&bytes).await.map(|()| tx)
     })
 }
 
-fn frames<R: Read>(rx: SocketRx<R>) -> impl Stream<Item = Vec<u8>> {
+pub fn frames<R: Read>(rx: SocketRx<R>) -> impl Stream<Item = Vec<u8>> {
     futures_util::stream::unfold(
         (rx, vec![0; MESSAGE_BUFFER]),
         async |(mut rx, mut buffer)| {
@@ -114,23 +114,18 @@ async fn next_frame<R: Read>(rx: &mut SocketRx<R>, buffer: &mut [u8]) -> Option<
 #[cfg(test)]
 mod tests {
     use alloc::boxed::Box;
-    use alloc::string::String;
 
     use embassy_futures::select::{Either, select};
     use embassy_net::tcp::TcpSocket;
-    use embedded_io_async::Write as _;
     use runner::EVENT_BACKLOG;
     use runner::platform::store::MemoryStore;
     use runner::session::Session;
     use ui_protocol::{ClientMsg, ServerMsg};
 
     use super::*;
-    use crate::loopback::{ADDRESS, on_stack};
+    use crate::loopback::on_stack;
 
-    const PORT: u16 = 80;
-    const BINARY: u8 = 0x2;
-    const CLOSE: u8 = 0x8;
-    const PING: u8 = 0x9;
+    use crate::ws_client::{self, BINARY, CLOSE, PING, PORT, closed, frame, open, read_status};
 
     async fn hub() -> &'static Hub {
         let store = Box::new(MemoryStore::default());
@@ -161,15 +156,6 @@ mod tests {
         .await
     }
 
-    async fn open(stack: Stack<'static>, request: &[u8]) -> TcpSocket<'static> {
-        let rx = Box::leak(vec![0; 16384].into_boxed_slice());
-        let tx = Box::leak(vec![0; 16384].into_boxed_slice());
-        let mut socket = TcpSocket::new(stack, rx, tx);
-        socket.connect((ADDRESS, PORT)).await.unwrap();
-        socket.write_all(request).await.unwrap();
-        socket
-    }
-
     /// Opens a connection to the server, sends `request`, and runs `client` on it.
     async fn connect<T>(
         hub: &'static Hub,
@@ -183,76 +169,11 @@ mod tests {
     }
 
     fn upgrade(origin: Option<&str>) -> Vec<u8> {
-        let origin = origin.map_or(String::new(), |origin| {
-            alloc::format!("Origin: {origin}\r\n")
-        });
-        alloc::format!(
-            "GET /ws HTTP/1.1\r\nHost: runner\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
-             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{origin}\r\n"
-        )
-        .into_bytes()
-    }
-
-    fn frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
-        let mask = [1, 2, 3, 4];
-        let mut frame = vec![0x80 | opcode];
-        match payload.len() {
-            length @ 0..126 => frame.push(0x80 | length as u8),
-            length => {
-                frame.push(0x80 | 126);
-                frame.extend_from_slice(&(length as u16).to_be_bytes());
-            }
-        }
-        frame.extend_from_slice(&mask);
-        frame.extend(
-            payload
-                .iter()
-                .zip(mask.iter().cycle())
-                .map(|(byte, key)| byte ^ key),
-        );
-        frame
-    }
-
-    async fn read_status(socket: &mut TcpSocket<'static>) -> String {
-        let mut head = Vec::new();
-        let mut byte = [0];
-        while !head.ends_with(b"\r\n\r\n") {
-            socket.read_exact(&mut byte).await.unwrap();
-            head.push(byte[0]);
-        }
-        String::from_utf8(head)
-            .unwrap()
-            .lines()
-            .next()
-            .unwrap()
-            .trim_end()
-            .into()
+        ws_client::upgrade("/ws", origin)
     }
 
     async fn read_message(socket: &mut TcpSocket<'static>) -> ServerMsg {
-        let mut header = [0; 2];
-        socket.read_exact(&mut header).await.unwrap();
-        let length = match header[1] {
-            126 => {
-                let mut extended = [0; 2];
-                socket.read_exact(&mut extended).await.unwrap();
-                usize::from(u16::from_be_bytes(extended))
-            }
-            length => usize::from(length),
-        };
-        let mut payload = vec![0; length];
-        socket.read_exact(&mut payload).await.unwrap();
-        ServerMsg::decode(&payload).unwrap()
-    }
-
-    async fn closed(socket: &mut TcpSocket<'static>) -> bool {
-        let mut rest = [0; 64];
-        loop {
-            match socket.read(&mut rest).await {
-                Ok(0) | Err(_) => return true,
-                Ok(_) => {}
-            }
-        }
+        ServerMsg::decode(&ws_client::read_payload(socket).await).unwrap()
     }
 
     #[tokio::test]

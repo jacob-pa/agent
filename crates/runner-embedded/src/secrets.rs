@@ -7,6 +7,13 @@ pub struct Secrets {
     pub ca_certificate: &'static [u8],
 }
 
+/// What a device needs to join the network, which is all an executor needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WifiCredentials {
+    pub ssid: &'static str,
+    pub password: &'static str,
+}
+
 /// The secrets as the firmware's build left them, each possibly missing.
 pub struct BuiltIn {
     pub wifi_ssid: Option<&'static str>,
@@ -33,7 +40,26 @@ macro_rules! built_in_secrets {
     };
 }
 
+impl WifiCredentials {
+    pub fn check(
+        ssid: Option<&'static str>,
+        password: Option<&'static str>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            ssid: required("WIFI_SSID", ssid)?,
+            password: required("WIFI_PASSWORD", password)?,
+        })
+    }
+}
+
 impl Secrets {
+    pub fn wifi(&self) -> WifiCredentials {
+        WifiCredentials {
+            ssid: self.wifi_ssid,
+            password: self.wifi_password,
+        }
+    }
+
     pub fn check(built: BuiltIn) -> anyhow::Result<Self> {
         Ok(Self {
             wifi_ssid: required("WIFI_SSID", built.wifi_ssid)?,
@@ -134,6 +160,34 @@ mod tests {
         assert_eq!(
             refusal(built),
             "ANTHROPIC_CA_CERT was not set when the firmware was built, so the API cannot be verified"
+        );
+    }
+
+    #[test]
+    fn wifi_credentials_need_both_values() {
+        let credentials = WifiCredentials::check(Some("home"), Some("hunter22")).unwrap();
+        assert_eq!(
+            (credentials.ssid, credentials.password),
+            ("home", "hunter22")
+        );
+        let missing = WifiCredentials::check(None, Some("hunter22")).unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "WIFI_SSID was not set when the firmware was built"
+        );
+        let empty = WifiCredentials::check(Some("home"), Some("")).unwrap_err();
+        assert_eq!(
+            empty.to_string(),
+            "WIFI_PASSWORD was not set when the firmware was built"
+        );
+    }
+
+    #[test]
+    fn the_wifi_credentials_are_taken_from_the_secrets() {
+        let secrets = Secrets::check(built()).unwrap();
+        assert_eq!(
+            secrets.wifi(),
+            WifiCredentials::check(Some("home"), Some("hunter22")).unwrap()
         );
     }
 }

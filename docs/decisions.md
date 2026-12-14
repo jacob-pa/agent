@@ -210,6 +210,9 @@ The agent already runs its tool calls one after another, so an executor queues c
 **`runner-linux` is a library with two binaries, so `ui-linux host` runs the agent in-process.**
 `runner` and `executor` are thin `main`s over `runner_linux`. `Deps.hub` is optional: the kits that need an agent (`agents`, `shutdown`) refuse to build for an executor, with an error naming the kit. `ui-host` holds the part a page can reuse (the link and the remote tools); it needs no tokio, only futures.
 
+**The ESP32 executor is a Cargo feature of `runner-esp32`, with its own config file.**
+`cargo build --release --features executor` builds a firmware that serves `/tools` (`runner_embedded::executor::ToolServer`, over `runner::executor`) and has no agent, hub, session or provider code. It reads `package/esp32-executor.toml` (`ExecutorConfig`: `[executor]` and `[tools.*]`, no `[agent]`; `agents` and `shutdown` are refused) instead of `package/esp32.toml`, and needs only `WIFI_SSID` and `WIFI_PASSWORD`: no API key or CA certificate. `device_tools` no longer takes the hub; the tools that need it (`wake_after`, `wake_at`, `shutdown`) come from `agent_tools_of_the_hub`, so the executor shares all the rest. Images (`espflash save-image`): autonomous 1,155,008 bytes, executor 919,312 bytes (20% smaller). The autonomous size stays the upper bound for the executor; `script/check.sh` fails if the executor image is not smaller, and checks both fit the factory partition.
+
 **A page served over `https://` cannot reach a LAN executor.**
 Browsers block `ws://` from `https://` pages (mixed content); only `localhost` is exempt. The web agent must be served over `http://`, or use Web Serial.
 

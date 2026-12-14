@@ -15,21 +15,56 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow};
 use llm::providers::Profile;
 
-use config::{Config, ToRust};
+use config::{Config, ExecutorConfig, ToRust};
 
 const WIFI_SECRETS: [&str; 2] = ["WIFI_SSID", "WIFI_PASSWORD"];
 const ESP32_TOML: &str = "../../package/esp32.toml";
+const EXECUTOR_TOML: &str = "../../package/esp32-executor.toml";
 
 fn main() -> anyhow::Result<()> {
-    println!("cargo::rerun-if-changed={ESP32_TOML}");
+    println!("cargo::rerun-if-env-changed=CARGO_FEATURE_EXECUTOR");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").context("OUT_DIR is not set")?);
+    if std::env::var_os("CARGO_FEATURE_EXECUTOR").is_some() {
+        return build_executor(&out);
+    }
+    build_agent(&out)
+}
+
+// An executor calls no provider, so it needs no key or certificate, only the Wi-Fi secrets.
+fn build_executor(out: &Path) -> anyhow::Result<()> {
+    println!("cargo::rerun-if-changed={EXECUTOR_TOML}");
+    let config = read_executor_config()?;
+    let rust = format!(
+        "pub fn built_in() -> ::runner_embedded::config::ExecutorConfig {{ {} }}\n",
+        config.to_rust()
+    );
+    std::fs::write(out.join("config.rs"), rust)?;
+    for name in WIFI_SECRETS {
+        println!("cargo::rerun-if-env-changed={name}");
+    }
+    Ok(())
+}
+
+fn read_executor_config() -> anyhow::Result<ExecutorConfig> {
+    let text = std::fs::read_to_string(EXECUTOR_TOML)
+        .with_context(|| format!("reading {EXECUTOR_TOML}"))?;
+    let config: ExecutorConfig =
+        toml::from_str(&text).with_context(|| format!("parsing {EXECUTOR_TOML}"))?;
+    config
+        .check()
+        .map_err(|error| anyhow!("{EXECUTOR_TOML}: {error}"))?;
+    Ok(config)
+}
+
+fn build_agent(out: &Path) -> anyhow::Result<()> {
+    println!("cargo::rerun-if-changed={ESP32_TOML}");
     let config = read_config()?;
-    embed_config(&out, &config)?;
+    embed_config(out, &config)?;
     let profile = config.agent.llm.provider.profile();
     let api_key_variable = api_key_variable(profile)?;
     watch_secrets(api_key_variable, profile.ca_certificate_variable);
     embed_api_key(api_key_variable, profile.ca_certificate_variable);
-    embed_ca_certificate(&out, profile.ca_certificate_variable)
+    embed_ca_certificate(out, profile.ca_certificate_variable)
 }
 
 // The chip cannot run a TOML parser (it needs atomics the C3 lacks), so the config is parsed and

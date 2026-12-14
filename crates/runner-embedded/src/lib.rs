@@ -11,6 +11,7 @@ extern crate alloc;
 pub mod agents;
 pub mod config;
 mod elapsed;
+pub mod executor;
 pub mod files;
 pub mod firmware;
 #[cfg(test)]
@@ -26,3 +27,5 @@ pub mod time;
 pub mod tools;
 pub mod websocket;
 pub mod window;
+#[cfg(test)]
+mod ws_client;
